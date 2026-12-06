@@ -414,12 +414,32 @@ def action_screenshot() -> str:
     fname = f"xiaozhi_{time.strftime('%Y%m%d_%H%M%S')}.png"
     out_path = os.path.join(out_dir, fname)
     ok = False
-    if shutil.which("gnome-screenshot"):
-        res = subprocess.run(["gnome-screenshot", "-f", out_path], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
-        ok = res.returncode == 0 and os.path.isfile(out_path)
-    elif shutil.which("grim"):
-        res = subprocess.run(["grim", out_path], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
-        ok = res.returncode == 0 and os.path.isfile(out_path)
+    proc = None
+    try:
+        if shutil.which("gnome-screenshot"):
+            proc = subprocess.Popen(
+                ["gnome-screenshot", "-f", out_path],
+                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            # On GNOME Wayland, gnome-screenshot writes the PNG quickly (~0.5s) then may linger.
+            for _ in range(30):
+                if os.path.isfile(out_path) and os.path.getsize(out_path) > 1024:
+                    time.sleep(0.15)
+                    ok = True
+                    break
+                if proc.poll() is not None:
+                    ok = os.path.isfile(out_path) and os.path.getsize(out_path) > 1024
+                    break
+                time.sleep(0.15)
+        elif shutil.which("grim"):
+            res = subprocess.run(["grim", out_path], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+            ok = res.returncode == 0 and os.path.isfile(out_path)
+    finally:
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
     if ok:
         if shutil.which("notify-send"):
             subprocess.Popen(["notify-send", "Xiaozhi Screenshot", f"Đã lưu {fname}"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -577,8 +597,11 @@ class PcAgentHandler(BaseHTTPRequestHandler):
         except Exception:
             self._send_json({"ok": False, "message": "JSON không hợp lệ"}, 400)
             return
-        code, res = dispatch_command(payload)
-        self._send_json(res, code)
+        try:
+            code, res = dispatch_command(payload)
+            self._send_json(res, code)
+        except Exception as exc:
+            self._send_json({"ok": False, "message": f"Lỗi thực thi trên máy tính: {exc}"}, 500)
 
 
 if __name__ == "__main__":
