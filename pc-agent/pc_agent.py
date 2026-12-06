@@ -407,27 +407,6 @@ def action_brightness(value: str) -> str:
         return "Giá trị độ sáng không hợp lệ (nhập 5 đến 100, hoặc up/down)."
 
 
-def action_screenshot() -> str:
-    env = _desktop_env()
-    out_dir = os.path.join(HOME_DIR, "Pictures", "Screenshots")
-    os.makedirs(out_dir, exist_ok=True)
-    fname = f"xiaozhi_{time.strftime('%Y%m%d_%H%M%S')}.png"
-    out_path = os.path.join(out_dir, fname)
-    if shutil.which("grim"):
-        res = subprocess.run(["grim", out_path], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
-        if res.returncode == 0 and os.path.isfile(out_path):
-            return f"Đã chụp màn hình máy tính và lưu vào Pictures/Screenshots/{fname}."
-    if shutil.which("gnome-screenshot"):
-        # On GNOME Wayland, gnome-screenshot opens the official portal confirmation dialog;
-        # launch non-blocking so the HTTP response returns immediately without timing out.
-        subprocess.Popen(
-            ["gnome-screenshot", "-f", out_path],
-            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
-        return f"Đã mở chụp màn hình máy tính, bạn bấm xác nhận trên màn hình để lưu vào Pictures/Screenshots/{fname}."
-    return "Máy tính chưa có công cụ chụp màn hình (gnome-screenshot/grim)."
-
-
 def action_close_app(target: str) -> str:
     t = target.strip().lower()
     if not t:
@@ -498,8 +477,6 @@ def dispatch_command(payload: dict) -> tuple[int, dict]:
         return 200, {"ok": True, "message": action_read_clipboard()}
     if act == "brightness":
         return 200, {"ok": True, "message": action_brightness(value or target)}
-    if act == "screenshot":
-        return 200, {"ok": True, "message": action_screenshot()}
     if act == "close_app":
         return 200, {"ok": True, "message": action_close_app(target or value)}
     if act == "focus_mode":
@@ -514,7 +491,7 @@ def dispatch_command(payload: dict) -> tuple[int, dict]:
         return 200, {"ok": True, "message": action_power(target or value, value)}
     if act == "find_file":
         return 200, {"ok": True, "message": action_find_file(target or value)}
-    return 400, {"ok": False, "message": "Hành động hợp lệ: status, open, play_youtube, open_file, web_search, clipboard, read_clipboard, brightness, screenshot, close_app, focus_mode, notify, volume, media, power, find_file."}
+    return 400, {"ok": False, "message": "Hành động hợp lệ: status, open, play_youtube, open_file, web_search, clipboard, read_clipboard, brightness, close_app, focus_mode, notify, volume, media, power, find_file."}
 
 
 def _udp_discovery_loop() -> None:
