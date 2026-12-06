@@ -413,38 +413,19 @@ def action_screenshot() -> str:
     os.makedirs(out_dir, exist_ok=True)
     fname = f"xiaozhi_{time.strftime('%Y%m%d_%H%M%S')}.png"
     out_path = os.path.join(out_dir, fname)
-    ok = False
-    proc = None
-    try:
-        if shutil.which("gnome-screenshot"):
-            proc = subprocess.Popen(
-                ["gnome-screenshot", "-f", out_path],
-                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            )
-            # On GNOME Wayland, gnome-screenshot writes the PNG quickly (~0.5s) then may linger.
-            for _ in range(30):
-                if os.path.isfile(out_path) and os.path.getsize(out_path) > 1024:
-                    time.sleep(0.15)
-                    ok = True
-                    break
-                if proc.poll() is not None:
-                    ok = os.path.isfile(out_path) and os.path.getsize(out_path) > 1024
-                    break
-                time.sleep(0.15)
-        elif shutil.which("grim"):
-            res = subprocess.run(["grim", out_path], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
-            ok = res.returncode == 0 and os.path.isfile(out_path)
-    finally:
-        if proc is not None and proc.poll() is None:
-            try:
-                proc.terminate()
-            except Exception:
-                pass
-    if ok:
-        if shutil.which("notify-send"):
-            subprocess.Popen(["notify-send", "Xiaozhi Screenshot", f"Đã lưu {fname}"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        return f"Đã chụp màn hình máy tính và lưu vào Pictures/Screenshots/{fname}."
-    return "Không chụp được màn hình máy tính."
+    if shutil.which("grim"):
+        res = subprocess.run(["grim", out_path], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+        if res.returncode == 0 and os.path.isfile(out_path):
+            return f"Đã chụp màn hình máy tính và lưu vào Pictures/Screenshots/{fname}."
+    if shutil.which("gnome-screenshot"):
+        # On GNOME Wayland, gnome-screenshot opens the official portal confirmation dialog;
+        # launch non-blocking so the HTTP response returns immediately without timing out.
+        subprocess.Popen(
+            ["gnome-screenshot", "-f", out_path],
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        return f"Đã mở chụp màn hình máy tính, bạn bấm xác nhận trên màn hình để lưu vào Pictures/Screenshots/{fname}."
+    return "Máy tính chưa có công cụ chụp màn hình (gnome-screenshot/grim)."
 
 
 def action_close_app(target: str) -> str:
