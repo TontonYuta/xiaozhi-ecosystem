@@ -27,10 +27,20 @@ class TestPcAgent(unittest.TestCase):
         self.assertIn("Chưa có từ khóa", res["message"])
 
     def test_new_actions_validation(self):
-        for act in ("play_youtube", "open_file", "web_search", "clipboard", "notify"):
+        for act in ("play_youtube", "open_file", "web_search", "clipboard", "notify", "close_app"):
             code, res = pc_agent.dispatch_command({"action": act, "target": "", "value": ""})
             self.assertEqual(code, 200)
             self.assertIn("Chưa có", res["message"])
+
+    def test_close_unknown_app_rejected(self):
+        code, res = pc_agent.dispatch_command({"action": "close_app", "target": "systemd"})
+        self.assertEqual(code, 200)
+        self.assertIn("Chỉ hỗ trợ đóng an toàn", res["message"])
+
+    def test_brightness_invalid(self):
+        code, res = pc_agent.dispatch_command({"action": "brightness", "value": "abc"})
+        self.assertEqual(code, 200)
+        self.assertIn("không hợp lệ", res["message"])
 
 
 if __name__ == "__main__":

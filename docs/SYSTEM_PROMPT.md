@@ -47,4 +47,4 @@ Quy tắc gọi công cụ bắt buộc:
 | 15 | `gdoc_tool` | Đọc / ghi thêm nội dung vào Google Docs |
 | 16 | `web_search` | Tra cứu web thời gian thực (DuckDuckGo Lite + Wikipedia, timeout `4.5s`, `<= 450` ký tự) |
 | 17 | `memory_manage` | Trí nhớ cá nhân dài hạn (`save` / `recall` / `list` / `delete`) |
-| 18 | `pc_control` | Điều khiển nhiều máy tính Linux (`list_pcs`, `status`, `play_youtube`, `open`, `open_file`, `web_search`, `clipboard`, `notify`, `volume`, `media`, `power`, `find_file`) |
+| 18 | `pc_control` | Điều khiển nhiều máy tính Linux (`list_pcs`, `status`, `play_youtube`, `open`, `close_app`, `open_file`, `web_search`, `clipboard`, `read_clipboard`, `brightness`, `screenshot`, `focus_mode`, `notify`, `volume`, `media`, `power`, `find_file`) |

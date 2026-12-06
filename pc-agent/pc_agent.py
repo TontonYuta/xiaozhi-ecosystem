@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import threading
@@ -348,6 +349,133 @@ def action_notify(text: str) -> str:
     return "Máy tính không có notify-send."
 
 
+CLOSEABLE_APPS: dict[str, tuple[str, ...]] = {
+    "chrome": ("chrome",),
+    "google chrome": ("chrome",),
+    "trình duyệt": ("chrome", "firefox"),
+    "firefox": ("firefox", "firefox-bin"),
+    "code": ("code",),
+    "vscode": ("code",),
+    "vlc": ("vlc",),
+    "mpv": ("mpv",),
+    "spotify": ("spotify",),
+    "files": ("nautilus",),
+    "thư mục": ("nautilus",),
+}
+
+
+def action_read_clipboard() -> str:
+    env = _desktop_env()
+    for cmd in (["wl-paste", "--no-newline"], ["xclip", "-selection", "clipboard", "-o"], ["xsel", "--clipboard", "--output"]):
+        if shutil.which(cmd[0]):
+            try:
+                res = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=3)
+                if res.returncode == 0:
+                    txt = re.sub(r"\s+", " ", res.stdout).strip()
+                    if not txt:
+                        return "Clipboard máy tính hiện đang trống."
+                    if len(txt) > 1200:
+                        txt = txt[:1197].rsplit(" ", 1)[0] + "..."
+                    return f"Nội dung trong clipboard máy tính: {txt}"
+            except Exception:
+                continue
+    return "Không đọc được clipboard máy tính (trống hoặc thiếu wl-paste)."
+
+
+def action_brightness(value: str) -> str:
+    v = str(value).strip().lower()
+    if not shutil.which("brightnessctl"):
+        return "Máy tính chưa cài brightnessctl."
+    if not v or v in ("get", "status"):
+        res = subprocess.run(["brightnessctl", "-m"], capture_output=True, text=True, timeout=3)
+        if res.returncode == 0 and "," in res.stdout:
+            parts = res.stdout.strip().split(",")
+            if len(parts) >= 4:
+                return f"Độ sáng màn hình máy tính hiện tại là {parts[3]}."
+        return "Không đọc được độ sáng màn hình."
+    if v in ("up", "tăng", "+"):
+        subprocess.run(["brightnessctl", "set", "+15%"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+        return "Đã tăng độ sáng màn hình máy tính thêm 15%."
+    if v in ("down", "giảm", "-"):
+        subprocess.run(["brightnessctl", "set", "15%-"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+        return "Đã giảm độ sáng màn hình máy tính 15%."
+    try:
+        pct = max(5, min(100, int(float(v.replace("%", "")))))
+        subprocess.run(["brightnessctl", "set", f"{pct}%"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+        return f"Đã đặt độ sáng màn hình máy tính thành {pct}%."
+    except ValueError:
+        return "Giá trị độ sáng không hợp lệ (nhập 5 đến 100, hoặc up/down)."
+
+
+def action_screenshot() -> str:
+    env = _desktop_env()
+    out_dir = os.path.join(HOME_DIR, "Pictures", "Screenshots")
+    os.makedirs(out_dir, exist_ok=True)
+    fname = f"xiaozhi_{time.strftime('%Y%m%d_%H%M%S')}.png"
+    out_path = os.path.join(out_dir, fname)
+    ok = False
+    if shutil.which("gnome-screenshot"):
+        res = subprocess.run(["gnome-screenshot", "-f", out_path], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
+        ok = res.returncode == 0 and os.path.isfile(out_path)
+    elif shutil.which("grim"):
+        res = subprocess.run(["grim", out_path], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
+        ok = res.returncode == 0 and os.path.isfile(out_path)
+    if ok:
+        if shutil.which("notify-send"):
+            subprocess.Popen(["notify-send", "Xiaozhi Screenshot", f"Đã lưu {fname}"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return f"Đã chụp màn hình máy tính và lưu vào Pictures/Screenshots/{fname}."
+    return "Không chụp được màn hình máy tính."
+
+
+def action_close_app(target: str) -> str:
+    t = target.strip().lower()
+    if not t:
+        return "Chưa có tên ứng dụng cần đóng."
+    if t not in CLOSEABLE_APPS:
+        return f"Chỉ hỗ trợ đóng an toàn các ứng dụng: {', '.join(sorted(set(CLOSEABLE_APPS.keys())))}."
+    comms = CLOSEABLE_APPS[t]
+    closed = 0
+    try:
+        out = subprocess.check_output(["ps", "-eo", "pid=,comm="], text=True, timeout=3)
+        me = os.getpid()
+        for line in out.splitlines():
+            parts = line.strip().split(None, 1)
+            if len(parts) != 2:
+                continue
+            pid = int(parts[0])
+            comm = parts[1].strip().lower()
+            if pid != me and comm in comms:
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                    closed += 1
+                except OSError:
+                    pass
+    except Exception:
+        pass
+    if closed:
+        return f"Đã đóng {target} trên máy tính."
+    return f"Không thấy {target} đang chạy trên máy tính."
+
+
+def action_focus_mode(value: str) -> str:
+    v = str(value).strip().lower()
+    enable = v not in ("off", "tắt", "0", "false", "disable")
+    env = _desktop_env()
+    if shutil.which("gsettings"):
+        banner_val = "false" if enable else "true"
+        subprocess.run(
+            ["gsettings", "set", "org.gnome.desktop.notifications", "show-banners", banner_val],
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
+        )
+    if enable:
+        if shutil.which("brightnessctl"):
+            subprocess.run(["brightnessctl", "set", "45%"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+        return "Đã bật chế độ tập trung trên máy tính (tắt thông báo pop-up, hạ độ sáng dịu 45%)."
+    if shutil.which("notify-send"):
+        subprocess.Popen(["notify-send", "Xiaozhi", "Đã tắt chế độ tập trung"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return "Đã tắt chế độ tập trung và bật lại thông báo trên máy tính."
+
+
 def dispatch_command(payload: dict) -> tuple[int, dict]:
     act = str(payload.get("action", "")).strip().lower()
     target = str(payload.get("target", "")).strip()
@@ -365,6 +493,16 @@ def dispatch_command(payload: dict) -> tuple[int, dict]:
         return 200, {"ok": True, "message": action_web_search(target or value)}
     if act == "clipboard":
         return 200, {"ok": True, "message": action_clipboard(value or target)}
+    if act == "read_clipboard":
+        return 200, {"ok": True, "message": action_read_clipboard()}
+    if act == "brightness":
+        return 200, {"ok": True, "message": action_brightness(value or target)}
+    if act == "screenshot":
+        return 200, {"ok": True, "message": action_screenshot()}
+    if act == "close_app":
+        return 200, {"ok": True, "message": action_close_app(target or value)}
+    if act == "focus_mode":
+        return 200, {"ok": True, "message": action_focus_mode(value or target)}
     if act == "notify":
         return 200, {"ok": True, "message": action_notify(value or target)}
     if act == "volume":
@@ -375,7 +513,7 @@ def dispatch_command(payload: dict) -> tuple[int, dict]:
         return 200, {"ok": True, "message": action_power(target or value, value)}
     if act == "find_file":
         return 200, {"ok": True, "message": action_find_file(target or value)}
-    return 400, {"ok": False, "message": "Hành động hợp lệ: status, open, play_youtube, open_file, web_search, clipboard, notify, volume, media, power, find_file."}
+    return 400, {"ok": False, "message": "Hành động hợp lệ: status, open, play_youtube, open_file, web_search, clipboard, read_clipboard, brightness, screenshot, close_app, focus_mode, notify, volume, media, power, find_file."}
 
 
 def _udp_discovery_loop() -> None:
