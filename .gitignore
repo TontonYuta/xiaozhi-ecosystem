@@ -1,0 +1,32 @@
+# Secrets & local runtime state (NEVER commit)
+.env
+*.env
+!.env.example
+*.secret
+*.key
+*.pem
+
+# Python & caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Runtime logs, audio caches & user data
+*.log
+*.mp3
+*.wav
+*.tmp
+*.bin
+*.elf
+music_cache/
+notes.json
+memory.json
+watchdog.pid
+last_robot_ip.txt
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/

@@ -1,0 +1,1656 @@
+#!/usr/bin/env python3
+"""Fast Termux MP3 music server for Xiaozhi ESP32-S3 and Mi 10S speaker.
+
+Features:
+- Zero-wait live pipe streaming (yt-dlp -> ffmpeg -> HTTP) while teeing to cache.
+- Video-ID deduplicated cache with query alias index and automatic LRU eviction (<= 500 MB).
+- UDP LAN discovery responder (port 8889) so ESP32 finds Mi 10S on both Hotspot and Home Wi-Fi.
+"""
+
+import concurrent.futures
+import hashlib
+import json
+import os
+import random
+import re
+import signal
+import socket
+import subprocess
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, unquote, urlparse
+import http.client
+import urllib.request
+
+try:
+    import yt_dlp  # type: ignore
+except ImportError:
+    yt_dlp = None
+
+HOST = os.environ.get("MUSIC_HOST", "0.0.0.0")
+PORT = int(os.environ.get("MUSIC_PORT", "8888"))
+DISCOVERY_PORT = int(os.environ.get("MUSIC_DISCOVERY_PORT", "8889"))
+CACHE_DIR = os.environ.get(
+    "MUSIC_CACHE_DIR",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "music_cache"),
+)
+BITRATE = os.environ.get("MUSIC_BITRATE", "64k")
+AUDIO_DSP_FILTER = os.environ.get("MUSIC_DSP_FILTER", "highpass=f=120,dynaudnorm=f=150:g=15:p=0.9")
+MAX_CACHE_BYTES = int(os.environ.get("MUSIC_MAX_CACHE_MB", "500")) * 1024 * 1024
+
+os.makedirs(CACHE_DIR, exist_ok=True)
+QUERY_INDEX_PATH = os.path.join(CACHE_DIR, "query_index.json")
+
+_STATE_LOCK = threading.Lock()
+_PENDING: dict[str, dict] = {}
+_QUERY_INDEX: dict[str, str] = {}
+_START_TIME = time.time()
+_LAST_ROBOT_IP = ""
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+UI_HTML_PATH = os.path.join(BASE_DIR, "companion_ui.html")
+NOTES_PATH = os.path.join(BASE_DIR, "notes.json")
+FAVORITES_PATH = os.path.join(CACHE_DIR, "favorites.json")
+LAST_ROBOT_IP_PATH = os.path.join(CACHE_DIR, "last_robot_ip.txt")
+ALARM_WAV = os.path.join(BASE_DIR, "alarm.wav")
+_SCAN_LOCK = threading.Lock()
+_SCAN_IN_PROGRESS = False
+_LAST_SCAN_TS = 0.0
+_NOTES_LOCK = threading.Lock()
+_REMINDERS_LOCK = threading.Lock()
+_REMINDERS: dict[str, dict] = {}
+_PHONE_PROCS: list[subprocess.Popen] = []
+_FAVORITES: set[str] = set()
+_PL_LOCK = threading.Lock()
+_PL_STATE: dict = {
+    "active": False,
+    "shuffle": False,
+    "repeat_one": False,
+    "queue": [],
+    "index": 0,
+    "skip": False,
+    "stop": False,
+}
+_STREAM_GEN = 0
+_ACTIVE_STREAMS = 0
+_LAST_PLAYED_VID = ""
+CURRENT_AUDIO_FORMAT = "24k_mono_64k_dsp"
+
+
+def _abort_active_streams() -> None:
+    global _STREAM_GEN
+    _STREAM_GEN += 1
+
+ICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">'
+    '<rect width="128" height="128" rx="28" fill="#0f172a"/>'
+    '<rect x="22" y="42" width="84" height="54" rx="20" fill="#1e293b" stroke="#3b82f6" stroke-width="6"/>'
+    '<line x1="64" y1="42" x2="64" y2="22" stroke="#3b82f6" stroke-width="6" stroke-linecap="round"/>'
+    '<circle cx="64" cy="18" r="6" fill="#10b981"/>'
+    '<circle cx="48" cy="69" r="7" fill="#3b82f6"/>'
+    '<circle cx="80" cy="69" r="7" fill="#3b82f6"/>'
+    '</svg>'
+).encode("utf-8")
+
+MANIFEST_JSON = json.dumps({
+    "name": "Xiaozhi Companion",
+    "short_name": "Xiaozhi",
+    "start_url": "/",
+    "display": "standalone",
+    "background_color": "#090b10",
+    "theme_color": "#090b10",
+    "icons": [{"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"}],
+}).encode("utf-8")
+
+
+def _load_ui_html() -> bytes:
+    if os.path.isfile(UI_HTML_PATH):
+        with open(UI_HTML_PATH, "rb") as f:
+            return f.read()
+    return b"<h1>Xiaozhi Companion</h1><p>companion_ui.html not found</p>"
+
+
+def _is_bridge_running() -> bool:
+    try:
+        out = subprocess.check_output(["ps", "-ef"], text=True, timeout=2)
+        return any("termux_bridge.py" in line and "python" in line for line in out.splitlines())
+    except Exception:
+        return False
+
+
+_ROBOT_HTTP_LOCK = threading.Lock()
+_ROBOT_CONN: http.client.HTTPConnection | None = None
+_ROBOT_CONN_IP: str = ""
+_ROBOT_CACHE_DATA: dict | None = None
+_ROBOT_CACHE_TS: float = 0.0
+
+
+def _close_robot_conn() -> None:
+    global _ROBOT_CONN, _ROBOT_CONN_IP
+    if _ROBOT_CONN is not None:
+        try:
+            _ROBOT_CONN.close()
+        except Exception:
+            pass
+    _ROBOT_CONN = None
+    _ROBOT_CONN_IP = ""
+
+
+def _robot_request(ip: str, method: str, path: str, body_bytes: bytes | None = None, timeout: float = 2.5) -> tuple[int, str]:
+    """Serialized short-lived HTTP client for ESP32-S3 (never holds idle httpd sockets open)."""
+    headers = {"Connection": "close"}
+    if body_bytes is not None:
+        headers["Content-Type"] = "application/json"
+        headers["Content-Length"] = str(len(body_bytes))
+
+    with _ROBOT_HTTP_LOCK:
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            conn = None
+            try:
+                conn = http.client.HTTPConnection(ip, 80, timeout=timeout)
+                conn.request(method, path, body=body_bytes, headers=headers)
+                resp = conn.getresponse()
+                text = resp.read().decode("utf-8", "ignore")
+                return resp.status, text
+            except Exception as exc:
+                last_exc = exc
+                if attempt == 0:
+                    time.sleep(0.2)
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+        raise last_exc or RuntimeError("robot connection failed")
+
+
+def _save_last_robot_ip(ip: str) -> None:
+    global _LAST_ROBOT_IP
+    if not ip:
+        return
+    if _LAST_ROBOT_IP != ip:
+        _LAST_ROBOT_IP = ip
+        try:
+            with open(LAST_ROBOT_IP_PATH, "w", encoding="utf-8") as f:
+                f.write(ip)
+        except OSError:
+            pass
+
+
+def _load_last_robot_ip() -> None:
+    global _LAST_ROBOT_IP
+    if os.path.isfile(LAST_ROBOT_IP_PATH):
+        try:
+            ip = open(LAST_ROBOT_IP_PATH, encoding="utf-8").read().strip()
+            if re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", ip):
+                _LAST_ROBOT_IP = ip
+        except OSError:
+            pass
+
+
+def _get_local_lan_prefixes() -> tuple[list[str], set[str]]:
+    """Detect active Wi-Fi/Hotspot /24 prefixes on Mi 10S (ignoring loopback and mobile rmnet)."""
+    prefixes: list[str] = []
+    own_ips: set[str] = set()
+    cmds = [["ip", "-4", "-brief", "addr"], ["ifconfig"]]
+    out = ""
+    for cmd in cmds:
+        try:
+            out = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=2)
+            if out.strip():
+                break
+        except Exception:
+            continue
+    # Parse both `ip -4 -brief addr` and `ifconfig` formats
+    cur_iface = ""
+    for line in out.splitlines():
+        if line and not line[0].isspace():
+            cur_iface = line.split()[0].rstrip(":")
+        if cur_iface.startswith(("lo", "rmnet", "dummy", "tun")):
+            continue
+        for m in re.finditer(r"\b((?:192\.168|10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3})\.(\d{1,3})\b", line):
+            prefix = m.group(1)
+            full_ip = m.group(0)
+            if full_ip.endswith(".255") or full_ip.endswith(".0"):
+                continue
+            own_ips.add(full_ip)
+            if prefix not in prefixes:
+                prefixes.append(prefix)
+    return prefixes, own_ips
+
+
+def scan_for_robot(force: bool = False) -> dict | None:
+    """Fast parallel /24 scan on active Wi-Fi/Hotspot interfaces to auto-locate Xiaozhi ESP32-S3."""
+    global _SCAN_IN_PROGRESS, _LAST_SCAN_TS, _ROBOT_CACHE_DATA, _ROBOT_CACHE_TS
+    now = time.time()
+    with _SCAN_LOCK:
+        if _SCAN_IN_PROGRESS:
+            return None
+        if not force and (now - _LAST_SCAN_TS) < 25.0:
+            return None
+        _SCAN_IN_PROGRESS = True
+        _LAST_SCAN_TS = now
+
+    try:
+        prefixes, own_ips = _get_local_lan_prefixes()
+        if not prefixes:
+            return None
+        t0 = time.time()
+        targets = [f"{p}.{i}" for p in prefixes for i in range(2, 255) if f"{p}.{i}" not in own_ips]
+        found_ip = None
+        found_data = None
+        stop_ev = threading.Event()
+
+        def _probe(ip: str):
+            if stop_ev.is_set():
+                return None
+            try:
+                s = socket.create_connection((ip, 80), timeout=0.35)
+                s.close()
+            except Exception:
+                return None
+            if stop_ev.is_set():
+                return None
+            try:
+                conn = http.client.HTTPConnection(ip, 80, timeout=1.2)
+                conn.request("GET", "/api/status", headers={"Connection": "close"})
+                r = conn.getresponse()
+                txt = r.read().decode("utf-8", "ignore")
+                conn.close()
+                if r.status == 200 and '"free_sram_kb"' in txt and '"ssid"' in txt:
+                    stop_ev.set()
+                    return ip, json.loads(txt)
+            except Exception:
+                return None
+            return None
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=48) as ex:
+            for res in ex.map(_probe, targets):
+                if res:
+                    found_ip, found_data = res
+                    break
+
+        if found_ip and found_data:
+            _save_last_robot_ip(found_ip)
+            _ROBOT_CACHE_DATA = found_data
+            _ROBOT_CACHE_TS = time.time()
+            print(f"[{_ts()}] [ROBOT AUTO-DISCOVERED] {found_ip} in {time.time()-t0:.2f}s", flush=True)
+            return found_data
+        print(f"[{_ts()}] [ROBOT SCAN] Not found on {prefixes} ({time.time()-t0:.2f}s)", flush=True)
+        return None
+    finally:
+        with _SCAN_LOCK:
+            _SCAN_IN_PROGRESS = False
+
+
+def _trigger_bg_robot_scan() -> None:
+    if not _SCAN_IN_PROGRESS and (time.time() - _LAST_SCAN_TS) >= 25.0:
+        threading.Thread(target=scan_for_robot, args=(False,), daemon=True).start()
+
+
+def _fetch_robot_status(force: bool = False) -> dict | None:
+    global _ROBOT_CACHE_DATA, _ROBOT_CACHE_TS
+    now = time.time()
+    if not force and _ROBOT_CACHE_DATA is not None and (now - _ROBOT_CACHE_TS) < 8.0:
+        return _ROBOT_CACHE_DATA
+
+    candidates = []
+    if _LAST_ROBOT_IP:
+        candidates.append(_LAST_ROBOT_IP)
+    # Also try same-subnet .169 or .43 only if matching current active prefix
+    prefixes, _ = _get_local_lan_prefixes()
+    for p in prefixes:
+        for host in (169, 43):
+            cand = f"{p}.{host}"
+            if cand not in candidates:
+                candidates.append(cand)
+
+    for ip in candidates:
+        try:
+            status, text = _robot_request(ip, "GET", "/api/status", None, timeout=1.8)
+            if status == 200 and text:
+                data = json.loads(text)
+                _save_last_robot_ip(ip)
+                _ROBOT_CACHE_DATA = data
+                _ROBOT_CACHE_TS = time.time()
+                return data
+        except Exception:
+            continue
+
+    # Not reachable at previous IP -> trigger fast background subnet scan (throttled 25s)
+    _trigger_bg_robot_scan()
+
+    # Grace period: avoid UI flickering "offline" on brief Wi-Fi/buffering hiccups
+    if _ROBOT_CACHE_DATA is not None and (now - _ROBOT_CACHE_TS) < 25.0:
+        return _ROBOT_CACHE_DATA
+    return None
+
+
+def proxy_robot_control(payload: dict) -> tuple[int, dict]:
+    global _ROBOT_CACHE_TS
+    if not _LAST_ROBOT_IP:
+        _fetch_robot_status(force=True)
+    if not _LAST_ROBOT_IP:
+        return 503, {"ok": False, "error": "Chưa tìm thấy IP robot trên mạng"}
+    # Normalize action names to match ESP32 ota_server.cc exact contract
+    norm_payload = dict(payload)
+    act = str(norm_payload.get("action", "")).strip()
+    if act == "stop":
+        norm_payload["action"] = "stop_media"
+    elif act == "volume":
+        norm_payload["action"] = "set_volume"
+    elif act in ("play_music", "play_radio"):
+        try:
+            _robot_request(_LAST_ROBOT_IP, "POST", "/api/control", b'{"action":"stop_media"}', timeout=3.0)
+            _abort_active_streams()
+            time.sleep(0.2)
+        except Exception:
+            _abort_active_streams()
+    try:
+        raw = json.dumps(norm_payload, ensure_ascii=False).encode("utf-8")
+        status, text = _robot_request(_LAST_ROBOT_IP, "POST", "/api/control", raw, timeout=4.0)
+        body = json.loads(text) if text else {}
+        body.setdefault("ok", bool(body.get("success", status == 200)))
+        _ROBOT_CACHE_TS = 0.0  # force next poll to fetch fresh state
+        return status, body
+    except Exception as exc:
+        return 502, {"ok": False, "error": f"Không gọi được robot ({_LAST_ROBOT_IP}): {exc}"}
+
+
+def phone_stop_song() -> None:
+    global _PHONE_PROCS
+    for p in _PHONE_PROCS:
+        try:
+            p.terminate()
+        except Exception:
+            pass
+    _PHONE_PROCS = []
+
+
+def phone_play_song(song: str) -> dict:
+    def _bg() -> None:
+        phone_stop_song()
+        try:
+            meta = resolve_metadata(song, "")
+            vid = meta["audio_url"].split("/")[-1][:-4]
+            fpath = os.path.join(CACHE_DIR, f"{vid}.mp3")
+            if os.path.isfile(fpath) and os.path.getsize(fpath) > 4096:
+                p = subprocess.Popen(["mpv", "--no-video", "--really-quiet", fpath])
+                _PHONE_PROCS.append(p)
+                return
+            with _STATE_LOCK:
+                pending = _PENDING.get(vid)
+            if not pending:
+                return
+            dl = subprocess.Popen(
+                ["yt-dlp", "--no-playlist", "--js-runtimes", "node", "-q", "-f", "bestaudio/best", "-o", "-", pending["video_url"]],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            )
+            mpv = subprocess.Popen(["mpv", "--no-video", "--really-quiet", "-"], stdin=dl.stdout)
+            if dl.stdout:
+                dl.stdout.close()
+            _PHONE_PROCS.extend([dl, mpv])
+        except Exception as exc:
+            print(f"[{_ts()}] [PHONE PLAY ERR] {exc}", flush=True)
+
+    threading.Thread(target=_bg, daemon=True).start()
+    return {"ok": True, "message": f"Đang phát '{song}' trên loa Mi 10S..."}
+
+
+def _load_notes() -> list[dict]:
+    if not os.path.isfile(NOTES_PATH):
+        return []
+    try:
+        with open(NOTES_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def _save_notes(notes: list[dict]) -> None:
+    tmp = NOTES_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(notes[-50:], f, ensure_ascii=False, indent=2)
+    os.replace(tmp, NOTES_PATH)
+
+
+def mutate_notes(payload: dict) -> dict:
+    action = str(payload.get("action", "")).strip()
+    with _NOTES_LOCK:
+        notes = _load_notes()
+        if action == "add":
+            text = str(payload.get("text", "")).strip()
+            if text:
+                notes.append({"time": time.strftime("%d/%m %H:%M"), "text": text})
+                _save_notes(notes)
+        elif action == "delete":
+            idx = int(payload.get("index", -1))
+            if 0 <= idx < len(notes):
+                notes.pop(idx)
+                _save_notes(notes)
+        elif action == "clear":
+            _save_notes([])
+            notes = []
+    return {"ok": True, "items": notes}
+
+
+def list_reminders() -> list[dict]:
+    with _REMINDERS_LOCK:
+        items = [
+            {"id": rid, "message": r["message"], "due_str": r["due_str"], "due_ts": r["due_ts"]}
+            for rid, r in _REMINDERS.items()
+        ]
+    items.sort(key=lambda x: x["due_ts"])
+    return items
+
+
+def mutate_reminders(payload: dict) -> dict:
+    action = str(payload.get("action", "")).strip()
+    if action == "delete":
+        rid = str(payload.get("id", ""))
+        with _REMINDERS_LOCK:
+            rem = _REMINDERS.pop(rid, None)
+        if rem and rem.get("timer"):
+            rem["timer"].cancel()
+        return {"ok": True, "items": list_reminders()}
+
+    if action == "add":
+        message = str(payload.get("message", "")).strip()
+        try:
+            minutes = float(payload.get("minutes", 0))
+        except (TypeError, ValueError):
+            minutes = 0
+        if not message or minutes <= 0 or minutes > 1440:
+            return {"ok": False, "error": "Nội dung trống hoặc phút không hợp lệ (1-1440)"}
+        rid = hashlib.sha1(f"{time.time()}:{message}".encode()).hexdigest()[:10]
+        due_ts = time.time() + minutes * 60
+        due_str = time.strftime("%H:%M", time.localtime(due_ts))
+
+        def _fire() -> None:
+            with _REMINDERS_LOCK:
+                _REMINDERS.pop(rid, None)
+            print(f"[{_ts()}] [APP REMINDER FIRED] {message}", flush=True)
+            cmds = [
+                ["termux-vibrate", "-f", "-d", "1500"],
+                ["termux-notification", "--title", "Nhắc việc Xiaozhi", "--content", message, "--priority", "max", "--vibrate", "500,300,500", "--sound"],
+            ]
+            if os.path.isfile(ALARM_WAV):
+                cmds.append(["mpv", "--no-video", "--really-quiet", ALARM_WAV])
+            for c in cmds:
+                try:
+                    subprocess.Popen(c, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except Exception:
+                    pass
+
+        t = threading.Timer(minutes * 60, _fire)
+        t.daemon = True
+        t.start()
+        with _REMINDERS_LOCK:
+            _REMINDERS[rid] = {"message": message, "due_str": due_str, "due_ts": due_ts, "timer": t}
+        return {"ok": True, "message": f"Đã hẹn nhắc lúc {due_str}: {message}", "items": list_reminders()}
+
+    return {"ok": False, "error": "action không hợp lệ"}
+
+
+def _load_favorites() -> None:
+    global _FAVORITES
+    if os.path.isfile(FAVORITES_PATH):
+        try:
+            with open(FAVORITES_PATH, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, list):
+                _FAVORITES = {str(x) for x in data}
+        except Exception:
+            _FAVORITES = set()
+
+
+def _save_favorites() -> None:
+    tmp = FAVORITES_PATH + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(sorted(_FAVORITES), f, ensure_ascii=False)
+        os.replace(tmp, FAVORITES_PATH)
+    except Exception:
+        pass
+
+
+def _is_protected(vid: str) -> bool:
+    if vid in _FAVORITES:
+        return True
+    meta_path = os.path.join(CACHE_DIR, f"{vid}.json")
+    if os.path.isfile(meta_path):
+        try:
+            with open(meta_path, encoding="utf-8") as f:
+                return bool(json.load(f).get("uploaded"))
+        except Exception:
+            pass
+    return False
+
+
+def _list_cached_items() -> tuple[list[dict], int, int]:
+    songs = []
+    seen_titles = set()
+    total_bytes = 0
+    raw_count = 0
+    for name in os.listdir(CACHE_DIR):
+        if name.endswith(".mp3") and ".tmp" not in name:
+            fpath = os.path.join(CACHE_DIR, name)
+            vid = name[:-4]
+            try:
+                st = os.stat(fpath)
+                total_bytes += st.st_size
+                raw_count += 1
+                meta_path = fpath[:-4] + ".json"
+                title, artist, duration, uploaded = vid, "", 0, False
+                if os.path.isfile(meta_path):
+                    with open(meta_path, encoding="utf-8") as f:
+                        m = json.load(f)
+                        title = m.get("title") or title
+                        artist = m.get("artist") or ""
+                        duration = int(m.get("duration") or 0)
+                        uploaded = bool(m.get("uploaded"))
+                fav = vid in _FAVORITES
+                songs.append((
+                    1 if fav else 0,
+                    st.st_mtime,
+                    {
+                        "id": vid,
+                        "title": title,
+                        "artist": artist,
+                        "duration": duration,
+                        "favorite": fav,
+                        "uploaded": uploaded,
+                    },
+                ))
+            except Exception:
+                pass
+    songs.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    dedup_items = []
+    for _, _, item in songs:
+        key = item["title"].strip().lower()
+        if key not in seen_titles:
+            seen_titles.add(key)
+            dedup_items.append(item)
+    return dedup_items, raw_count, total_bytes
+
+
+def _is_youtube_url(text: str) -> bool:
+    return bool(re.match(r"^https?://(www\.|m\.)?(youtube\.com|youtu\.be)/", text.strip(), re.I))
+
+
+def _score_entry(entry: dict, query: str) -> int:
+    q = query.lower()
+    title = str(entry.get("title") or "").lower()
+    dur = int(entry.get("duration") or 0)
+    score = 0
+    if 90 <= dur <= 540:
+        score += 30
+    elif 0 < dur < 60 or dur > 900:
+        score -= 25
+    for good in ("official", "mv", "audio", "lyric", "lyrics", "zing mp3"):
+        if good in title:
+            score += 12
+    for bad in ("vũ đoàn", "karaoke", "reaction", "live", "cover", "remix", "1 hour", "sped up", "slowed"):
+        if bad in title and bad not in q:
+            score -= 22
+    return score
+
+
+def search_youtube(query: str, limit: int = 5) -> list[dict]:
+    q = query.strip()
+    if not q:
+        return []
+    target = q if _is_youtube_url(q) else f"ytsearch{limit}:{q}"
+    info = None
+    if yt_dlp is not None:
+        try:
+            opts = {
+                "quiet": True,
+                "no_warnings": True,
+                "noplaylist": True,
+                "extract_flat": "in_playlist",
+            }
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(target, download=False)
+        except Exception:
+            info = None
+    if info is None:
+        cmd = [
+            "yt-dlp",
+            "--no-playlist",
+            "--dump-single-json",
+            "--flat-playlist",
+            target,
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        if res.returncode != 0 or not res.stdout.strip():
+            raise RuntimeError(f"yt-dlp search failed: {res.stderr[-180:]}")
+        info = json.loads(res.stdout)
+    entries = info.get("entries") if isinstance(info.get("entries"), list) else [info]
+    results = []
+    for e in entries:
+        if not isinstance(e, dict):
+            continue
+        raw_id = str(e.get("id") or "")
+        vid = _safe_id(raw_id, f"{q}:{len(results)}")
+        url = e.get("url") or e.get("webpage_url") or (f"https://www.youtube.com/watch?v={raw_id}" if raw_id else "")
+        if url and not url.startswith("http"):
+            url = f"https://www.youtube.com/watch?v={url}"
+        if not url:
+            continue
+        results.append({
+            "id": vid,
+            "title": e.get("title") or q,
+            "artist": e.get("artist") or e.get("uploader") or e.get("channel") or "YouTube",
+            "duration": int(e.get("duration") or 0),
+            "url": url,
+        })
+    return results[:limit]
+
+
+def _extract_direct_audio_url(video_url: str) -> str:
+    """Fast in-process audio stream URL extraction using Android/iOS YouTube client (no node JS overhead)."""
+    if yt_dlp is None:
+        return ""
+    try:
+        opts = {
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": True,
+            "format": "bestaudio/best",
+            "extractor_args": {"youtube": {"player_client": ["android", "ios"]}},
+        }
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(video_url, download=False)
+        if isinstance(info, dict):
+            return str(info.get("url") or "")
+    except Exception:
+        return ""
+    return ""
+
+
+def play_exact_item(payload: dict) -> tuple[int, dict]:
+    vid = _safe_id(str(payload.get("id") or ""), str(payload.get("title") or "song"))
+    title = str(payload.get("title") or vid).strip()
+    artist = str(payload.get("artist") or "YouTube").strip()
+    duration = int(payload.get("duration") or 0)
+    url = str(payload.get("url") or "").strip()
+    target = str(payload.get("target") or "robot").strip().lower()
+
+    meta = {
+        "title": title,
+        "artist": artist,
+        "duration": duration,
+        "audio_url": f"/stream/{vid}.mp3",
+    }
+    meta_path = os.path.join(CACHE_DIR, f"{vid}.json")
+    if not os.path.isfile(meta_path):
+        with open(meta_path, "w", encoding="utf-8") as f:
+            json.dump(meta, f, ensure_ascii=False)
+    if url:
+        with _STATE_LOCK:
+            _PENDING[vid] = {"video_url": url, "meta": meta, "ts": time.time()}
+
+    if target == "phone":
+        return 200, phone_play_song(f"vid:{vid}")
+    return proxy_robot_control({"action": "play_music", "song": f"vid:{vid}", "artist": ""})
+
+
+def _robot_playlist_worker() -> None:
+    first_loop = True
+    while True:
+        with _PL_LOCK:
+            if _PL_STATE["stop"] or (not _PL_STATE["active"] and not _PL_STATE["repeat_one"]):
+                _PL_STATE["active"] = False
+                return
+            repeat_one = _PL_STATE["repeat_one"]
+            if _PL_STATE["queue"]:
+                idx = _PL_STATE["index"] % len(_PL_STATE["queue"])
+                _PL_STATE["index"] = idx
+                item = _PL_STATE["queue"][idx]
+                vid = item["id"]
+                title = item["title"]
+            elif repeat_one and _LAST_PLAYED_VID:
+                vid = _LAST_PLAYED_VID
+                title = vid
+            else:
+                _PL_STATE["active"] = False
+                return
+            _PL_STATE["skip"] = False
+            just_monitor = first_loop and repeat_one and not _PL_STATE["active"]
+            first_loop = False
+
+        if not just_monitor:
+            print(f"[{_ts()}] [PLAYLIST] Playing ({'repeat-1' if repeat_one else 'queue'}): {title}", flush=True)
+            proxy_robot_control({"action": "play_music", "song": f"vid:{vid}", "artist": ""})
+
+        started_playing = just_monitor
+        if not started_playing:
+            for _ in range(18):
+                time.sleep(1.0)
+                with _PL_LOCK:
+                    if _PL_STATE["stop"] or _PL_STATE["skip"]:
+                        break
+                st = _fetch_robot_status(force=True)
+                if st and st.get("is_playing"):
+                    started_playing = True
+                    break
+
+        idle_ticks = 0
+        while started_playing:
+            time.sleep(3.0)
+            with _PL_LOCK:
+                if _PL_STATE["stop"] or _PL_STATE["skip"] or (not _PL_STATE["active"] and not _PL_STATE["repeat_one"]):
+                    break
+            st = _fetch_robot_status(force=True)
+            if st and not st.get("is_playing"):
+                idle_ticks += 1
+                if idle_ticks >= 2:
+                    break
+            else:
+                idle_ticks = 0
+
+        with _PL_LOCK:
+            if _PL_STATE["stop"] or (not _PL_STATE["active"] and not _PL_STATE["repeat_one"]):
+                _PL_STATE["active"] = False
+                return
+            if not _PL_STATE["repeat_one"] or _PL_STATE["skip"]:
+                if _PL_STATE["queue"]:
+                    _PL_STATE["index"] = (_PL_STATE["index"] + 1) % max(1, len(_PL_STATE["queue"]))
+
+
+def stop_everything() -> dict:
+    with _PL_LOCK:
+        _PL_STATE["stop"] = True
+        _PL_STATE["active"] = False
+        _PL_STATE["repeat_one"] = False
+    phone_stop_song()
+    status, body = proxy_robot_control({"action": "stop_media"})
+    _abort_active_streams()
+    if status == 200 and body.get("ok"):
+        return {"ok": True, "message": "Đã dừng phát nhạc"}
+    return {"ok": True, "message": "Đã ngắt luồng nhạc"}
+
+
+def control_playlist(payload: dict) -> dict:
+    action = str(payload.get("action", "")).strip().lower()
+    if action == "stop":
+        return stop_everything()
+
+    if action == "repeat_one":
+        with _PL_LOCK:
+            new_val = not _PL_STATE["repeat_one"]
+            _PL_STATE["repeat_one"] = new_val
+            _PL_STATE["stop"] = False
+            need_worker = new_val and not _PL_STATE["active"]
+        if need_worker:
+            threading.Thread(target=_robot_playlist_worker, daemon=True).start()
+        return {
+            "ok": True,
+            "repeat_one": new_val,
+            "message": "Đã bật lặp lại 1 bài 🔁" if new_val else "Đã tắt lặp lại 1 bài",
+        }
+
+    if action == "next":
+        with _PL_LOCK:
+            if not _PL_STATE["active"]:
+                return {"ok": False, "error": "Chưa bật chế độ playlist"}
+            _PL_STATE["skip"] = True
+        return {"ok": True, "message": "Đang chuyển sang bài tiếp theo..."}
+
+    if action == "start":
+        shuffle = bool(payload.get("shuffle", False))
+        fav_only = bool(payload.get("favorites_only", False))
+        items, _, _ = _list_cached_items()
+        if fav_only:
+            items = [i for i in items if i["favorite"]]
+        if not items:
+            return {"ok": False, "error": "Kho nhạc chưa có bài nào để phát"}
+        if shuffle:
+            random.shuffle(items)
+        with _PL_LOCK:
+            was_running = _PL_STATE["active"] or _PL_STATE["repeat_one"]
+            _PL_STATE["queue"] = items
+            _PL_STATE["index"] = 0
+            _PL_STATE["shuffle"] = shuffle
+            _PL_STATE["repeat_one"] = False
+            _PL_STATE["stop"] = False
+            _PL_STATE["skip"] = True
+            _PL_STATE["active"] = True
+        if not was_running:
+            threading.Thread(target=_robot_playlist_worker, daemon=True).start()
+        mode = "trộn bài" if shuffle else "phát lần lượt"
+        return {"ok": True, "message": f"Đang {mode} {len(items)} bài trên loa Robot"}
+
+    return {"ok": False, "error": "action không hợp lệ"}
+
+
+def mutate_library(payload: dict) -> dict:
+    action = str(payload.get("action", "")).strip().lower()
+    vid = str(payload.get("id", "")).strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{6,32}", vid):
+        return {"ok": False, "error": "ID bài hát không hợp lệ"}
+
+    if action == "favorite":
+        with _STATE_LOCK:
+            if vid in _FAVORITES:
+                _FAVORITES.remove(vid)
+                fav = False
+            else:
+                _FAVORITES.add(vid)
+                fav = True
+            _save_favorites()
+        return {"ok": True, "favorite": fav, "message": "Đã ghim yêu thích ★" if fav else "Đã bỏ ghim ★"}
+
+    if action == "delete":
+        with _STATE_LOCK:
+            _FAVORITES.discard(vid)
+            _save_favorites()
+            _PENDING.pop(vid, None)
+            for k in [k for k, v in _QUERY_INDEX.items() if v == vid]:
+                _QUERY_INDEX.pop(k, None)
+            _save_query_index()
+            for ext in (".mp3", ".json"):
+                p = os.path.join(CACHE_DIR, vid + ext)
+                if os.path.isfile(p):
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
+        return {"ok": True, "message": "Đã xóa bài hát khỏi kho"}
+
+    return {"ok": False, "error": "action không hợp lệ"}
+
+
+def handle_upload_mp3(filename: str, raw_bytes: bytes) -> dict:
+    if not raw_bytes or len(raw_bytes) < 1024:
+        return {"ok": False, "error": "File âm thanh trống hoặc quá nhỏ"}
+    clean_name = os.path.splitext(os.path.basename(unquote(filename or "Bai_hat")))[0].strip() or "Nhạc Offline"
+    vid = "upl_" + hashlib.sha1(raw_bytes[:65536] + clean_name.encode("utf-8", "ignore")).hexdigest()[:12]
+    tmp_in = os.path.join(CACHE_DIR, f"{vid}.in.tmp")
+    tmp_out = os.path.join(CACHE_DIR, f"{vid}.mp3.tmp")
+    mp3_path = os.path.join(CACHE_DIR, f"{vid}.mp3")
+    meta_path = os.path.join(CACHE_DIR, f"{vid}.json")
+
+    try:
+        with open(tmp_in, "wb") as f:
+            f.write(raw_bytes)
+        ff_cmd = [
+            "ffmpeg", "-y", "-loglevel", "error", "-i", tmp_in,
+            "-vn", "-af", AUDIO_DSP_FILTER,
+            "-acodec", "libmp3lame", "-ab", BITRATE, "-ar", "24000", "-ac", "1",
+            "-map_metadata", "-1", "-id3v2_version", "0", "-write_id3v1", "0", "-write_xing", "0",
+            "-f", "mp3", tmp_out,
+        ]
+        res = subprocess.run(ff_cmd, capture_output=True, text=True, timeout=90)
+        if res.returncode != 0 or not os.path.isfile(tmp_out) or os.path.getsize(tmp_out) < 2048:
+            return {"ok": False, "error": f"Không chuyển đổi được file âm thanh: {res.stderr[-120:]}"}
+        os.replace(tmp_out, mp3_path)
+        size = os.path.getsize(mp3_path)
+        duration = max(1, int(size / 8000))
+        meta = {
+            "title": clean_name,
+            "artist": "Nhạc Offline",
+            "duration": duration,
+            "audio_url": f"/stream/{vid}.mp3",
+            "uploaded": True,
+            "format": CURRENT_AUDIO_FORMAT,
+        }
+        with open(meta_path, "w", encoding="utf-8") as f:
+            json.dump(meta, f, ensure_ascii=False)
+        with _STATE_LOCK:
+            _FAVORITES.add(vid)
+            _save_favorites()
+        return {"ok": True, "id": vid, "title": clean_name, "message": f"Đã lưu '{clean_name}' vào kho Offline ★"}
+    finally:
+        for p in (tmp_in, tmp_out):
+            if os.path.exists(p):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+
+
+def get_brain_status() -> dict:
+    dedup_items, raw_count, total_bytes = _list_cached_items()
+    robot = _fetch_robot_status()
+    with _PL_LOCK:
+        pl_info = {
+            "active": _PL_STATE["active"],
+            "shuffle": _PL_STATE["shuffle"],
+            "repeat_one": _PL_STATE["repeat_one"],
+            "index": _PL_STATE["index"] + 1 if _PL_STATE["active"] else 0,
+            "total": len(_PL_STATE["queue"]) if _PL_STATE["active"] else 0,
+        }
+    return {
+        "music_ok": True,
+        "bitrate": BITRATE,
+        "bridge_running": _is_bridge_running(),
+        "cache_songs": raw_count,
+        "cache_mb": round(total_bytes / (1024 * 1024), 1),
+        "max_cache_mb": MAX_CACHE_BYTES // (1024 * 1024),
+        "last_robot_ip": _LAST_ROBOT_IP,
+        "robot": robot,
+        "playlist": pl_info,
+        "uptime_sec": int(time.time() - _START_TIME),
+        "cached_items": dedup_items[:40],
+        "recent_songs": [i["title"] for i in dedup_items[:8]],
+    }
+
+
+def clear_music_cache() -> dict:
+    deleted = 0
+    freed = 0
+    with _STATE_LOCK:
+        for name in os.listdir(CACHE_DIR):
+            if name in ("favorites.json", "query_index.json"):
+                continue
+            full = os.path.join(CACHE_DIR, name)
+            if not os.path.isfile(full):
+                continue
+            base = name[:-4] if name.endswith(".mp3") else (name[:-5] if name.endswith(".json") else "")
+            if base and _is_protected(base):
+                continue
+            try:
+                freed += os.path.getsize(full)
+                os.remove(full)
+                deleted += 1
+            except OSError:
+                pass
+        _QUERY_INDEX.clear()
+        _save_query_index()
+        _PENDING.clear()
+    return {"ok": True, "deleted_files": deleted, "freed_mb": round(freed / (1024 * 1024), 1)}
+
+
+def trigger_restart_brain() -> None:
+    def _do_restart() -> None:
+        time.sleep(0.4)
+        try:
+            out = subprocess.check_output(["ps", "-ef"], text=True, timeout=2)
+            for line in out.splitlines():
+                if "termux_bridge.py" in line and "python" in line:
+                    os.kill(int(line.split()[1]), signal.SIGTERM)
+        except Exception:
+            pass
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    threading.Thread(target=_do_restart, daemon=True).start()
+
+
+def _ts() -> str:
+    return time.strftime("%H:%M:%S")
+
+
+def _norm_query(song: str, artist: str) -> str:
+    return re.sub(r"\s+", " ", f"{song} {artist}".strip().lower())
+
+
+def _safe_id(raw_id: str, fallback_text: str) -> str:
+    if raw_id and re.fullmatch(r"[A-Za-z0-9_-]{6,32}", raw_id):
+        return raw_id
+    return hashlib.sha1(fallback_text.encode("utf-8")).hexdigest()[:16]
+
+
+def _load_query_index() -> None:
+    global _QUERY_INDEX
+    if os.path.isfile(QUERY_INDEX_PATH):
+        try:
+            with open(QUERY_INDEX_PATH, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                _QUERY_INDEX = {str(k): str(v) for k, v in data.items()}
+        except Exception:
+            _QUERY_INDEX = {}
+
+
+def _save_query_index() -> None:
+    tmp = QUERY_INDEX_PATH + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(_QUERY_INDEX, f, ensure_ascii=False)
+        os.replace(tmp, QUERY_INDEX_PATH)
+    except Exception:
+        pass
+
+
+def cleanup_cache() -> None:
+    """Remove leftover .tmp files and evict oldest MP3 entries if cache exceeds MAX_CACHE_BYTES."""
+    entries = []
+    total = 0
+    for name in os.listdir(CACHE_DIR):
+        full = os.path.join(CACHE_DIR, name)
+        if not os.path.isfile(full):
+            continue
+        if ".tmp" in name:
+            # Only delete tmp files older than 3 minutes (or at startup)
+            try:
+                if time.time() - os.path.getmtime(full) > 180:
+                    os.remove(full)
+            except OSError:
+                pass
+            continue
+        if name.endswith(".mp3"):
+            try:
+                st = os.stat(full)
+                entries.append((st.st_mtime, st.st_size, full))
+                total += st.st_size
+            except OSError:
+                pass
+
+    if total <= MAX_CACHE_BYTES:
+        return
+
+    entries.sort(key=lambda x: x[0])  # oldest mtime first
+    for _, size, mp3_path in entries:
+        if total <= MAX_CACHE_BYTES:
+            break
+        base = mp3_path[:-4]
+        vid = os.path.basename(base)
+        if _is_protected(vid):
+            continue
+        try:
+            os.remove(mp3_path)
+            total -= size
+            if os.path.isfile(base + ".json"):
+                os.remove(base + ".json")
+            print(f"[{_ts()}] [CACHE EVICT] {os.path.basename(mp3_path)} ({size//1024} KB)", flush=True)
+        except OSError:
+            pass
+
+
+def _startup_cleanup() -> None:
+    """Clean any orphaned .tmp files from previous runs immediately on startup."""
+    for name in os.listdir(CACHE_DIR):
+        if ".tmp" in name:
+            try:
+                os.remove(os.path.join(CACHE_DIR, name))
+            except OSError:
+                pass
+    _load_favorites()
+    _load_last_robot_ip()
+    _load_query_index()
+    cleanup_cache()
+
+
+def _touch(path: str) -> None:
+    try:
+        os.utime(path, None)
+    except OSError:
+        pass
+
+
+def resolve_metadata(song: str, artist: str = "") -> dict:
+    song_s = song.strip()
+    if song_s.startswith("vid:"):
+        vid = song_s[4:].strip()
+        if re.fullmatch(r"[A-Za-z0-9_-]{6,32}", vid):
+            mp3_path = os.path.join(CACHE_DIR, f"{vid}.mp3")
+            meta_path = os.path.join(CACHE_DIR, f"{vid}.json")
+            if os.path.isfile(meta_path):
+                with open(meta_path, encoding="utf-8") as f:
+                    meta = json.load(f)
+                if os.path.isfile(mp3_path):
+                    _touch(mp3_path)
+                print(f"[{_ts()}] [MUSIC DIRECT VID] {meta.get('title')} ({vid})", flush=True)
+                return meta
+
+    norm = _norm_query(song, artist)
+
+    with _STATE_LOCK:
+        cached_vid = _QUERY_INDEX.get(norm)
+    if cached_vid:
+        mp3_path = os.path.join(CACHE_DIR, f"{cached_vid}.mp3")
+        meta_path = os.path.join(CACHE_DIR, f"{cached_vid}.json")
+        if os.path.isfile(mp3_path) and os.path.getsize(mp3_path) > 4096 and os.path.isfile(meta_path):
+            _touch(mp3_path)
+            with open(meta_path, encoding="utf-8") as f:
+                meta = json.load(f)
+            print(f"[{_ts()}] [MUSIC CACHE HIT] {meta.get('title')} ({cached_vid})", flush=True)
+            return meta
+
+    query = f"{song} {artist}".strip()
+    started = time.time()
+    if _is_youtube_url(song_s):
+        print(f"[{_ts()}] [MUSIC URL] {song_s}", flush=True)
+        entries = search_youtube(song_s, limit=1)
+    else:
+        print(f"[{_ts()}] [MUSIC SMART SEARCH] ytsearch3: {query}", flush=True)
+        entries = search_youtube(query, limit=3)
+
+    if not entries:
+        raise RuntimeError("Không tìm thấy bài hát phù hợp")
+
+    best = max(entries, key=lambda e: _score_entry(e, query)) if len(entries) > 1 else entries[0]
+    vid = best["id"]
+    title = best["title"]
+    uploader = artist or best["artist"]
+    duration = int(best["duration"] or 0)
+    video_url = best["url"]
+
+    mp3_path = os.path.join(CACHE_DIR, f"{vid}.mp3")
+    meta_path = os.path.join(CACHE_DIR, f"{vid}.json")
+    meta = {
+        "title": title,
+        "artist": uploader,
+        "duration": duration,
+        "audio_url": f"/stream/{vid}.mp3",
+        "format": CURRENT_AUDIO_FORMAT,
+    }
+
+    with _STATE_LOCK:
+        _QUERY_INDEX[norm] = vid
+        _save_query_index()
+        _PENDING[vid] = {"video_url": video_url, "meta": meta, "ts": time.time()}
+
+    if os.path.isfile(mp3_path) and os.path.getsize(mp3_path) > 4096:
+        _touch(mp3_path)
+        print(f"[{_ts()}] [MUSIC DEDUP HIT] {title} ({vid}) in {time.time()-started:.1f}s", flush=True)
+        if not os.path.isfile(meta_path):
+            with open(meta_path, "w", encoding="utf-8") as f:
+                json.dump(meta, f, ensure_ascii=False)
+        return meta
+
+    with open(meta_path, "w", encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False)
+
+    print(f"[{_ts()}] [MUSIC RESOLVED] {title} ({vid}) in {time.time()-started:.1f}s -> live pipe ready", flush=True)
+    return meta
+
+
+def _udp_discovery_loop() -> None:
+    """Respond to ESP32 LAN UDP broadcasts so robot finds Mi 10S on any Wi-Fi (Hotspot or Home Router)."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        sock.bind(("0.0.0.0", DISCOVERY_PORT))
+    except OSError as exc:
+        print(f"[{_ts()}] [UDP DISCOVERY] Failed to bind port {DISCOVERY_PORT}: {exc}", flush=True)
+        return
+    print(f"[{_ts()}] [UDP DISCOVERY] Listening on 0.0.0.0:{DISCOVERY_PORT}", flush=True)
+    reply = f"XIAOZHI_MUSIC_SERVER:{PORT}".encode("ascii")
+    while True:
+        try:
+            data, addr = sock.recvfrom(256)
+            if data.strip().startswith(b"XIAOZHI_MUSIC_DISCOVER"):
+                global _LAST_ROBOT_IP
+                if addr[0] not in ("127.0.0.1", "0.0.0.0"):
+                    _LAST_ROBOT_IP = addr[0]
+                sock.sendto(reply, addr)
+                print(f"[{_ts()}] [UDP DISCOVERY] Replied to {addr[0]}:{addr[1]}", flush=True)
+        except Exception:
+            time.sleep(0.2)
+
+
+class MusicHandler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        print(f"[{_ts()}] [MUSIC] {self.client_address[0]} {fmt % args}", flush=True)
+
+    def _send_json(self, obj: dict, status: int = 200) -> None:
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _serve_cached_mp3(self, fpath: str) -> None:
+        global _ACTIVE_STREAMS
+        _touch(fpath)
+        file_size = os.path.getsize(fpath)
+        range_hdr = self.headers.get("Range", "")
+        start, end = 0, file_size - 1
+        status = 200
+        if range_hdr.startswith("bytes="):
+            m = re.match(r"bytes=(\d+)-(\d*)", range_hdr)
+            if m:
+                start = int(m.group(1))
+                if m.group(2):
+                    end = min(int(m.group(2)), file_size - 1)
+                if start >= file_size:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{file_size}")
+                    self.end_headers()
+                    return
+                status = 206
+
+        length = end - start + 1
+        self.send_response(status)
+        self.send_header("Content-Type", "audio/mpeg")
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(length))
+        if status == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+        self.end_headers()
+
+        my_gen = _STREAM_GEN
+        sent_bytes = 0
+        _ACTIVE_STREAMS += 1
+        try:
+            with open(fpath, "rb") as f:
+                f.seek(start)
+                remaining = length
+                while remaining > 0:
+                    if _STREAM_GEN != my_gen:
+                        break
+                    chunk = f.read(min(8192, remaining))
+                    if not chunk:
+                        break
+                    try:
+                        self.wfile.write(chunk)
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        break
+                    sent_bytes += len(chunk)
+                    remaining -= len(chunk)
+                    # Burst first 128 KB for instant start, then pace to ~100 KB/s (8.3x realtime)
+                    # so ESP32 Core 0 stays responsive to Stop/Volume/Status HTTP commands.
+                    if sent_bytes > 131072 and remaining > 0:
+                        time.sleep(0.08)
+        finally:
+            _ACTIVE_STREAMS = max(0, _ACTIVE_STREAMS - 1)
+
+    def _stream_live_and_cache(self, vid: str, video_url: str, mp3_path: str) -> None:
+        """Stream fast direct-URL -> ffmpeg (or fallback yt-dlp | ffmpeg) while teeing to cache."""
+        started = time.time()
+        tmp_path = f"{mp3_path}.tmp.{threading.get_ident()}"
+
+        def _make_ff_cmd(input_src: str) -> list[str]:
+            return [
+                "ffmpeg",
+                "-loglevel",
+                "error",
+                "-i",
+                input_src,
+                "-vn",
+                "-af",
+                AUDIO_DSP_FILTER,
+                "-acodec",
+                "libmp3lame",
+                "-ab",
+                BITRATE,
+                "-ar",
+                "24000",
+                "-ac",
+                "1",
+                "-map_metadata",
+                "-1",
+                "-id3v2_version",
+                "0",
+                "-write_id3v1",
+                "0",
+                "-write_xing",
+                "0",
+                "-f",
+                "mp3",
+                "pipe:1",
+            ]
+
+        dl_proc = None
+        ff_proc = None
+        first_chunk = b""
+
+        # Fast path: in-process Android/iOS direct audio URL -> ffmpeg directly (no node subprocess)
+        direct_url = _extract_direct_audio_url(video_url)
+        if direct_url:
+            ff_proc = subprocess.Popen(
+                _make_ff_cmd(direct_url), stdout=subprocess.PIPE, stderr=subprocess.PIPE
+            )
+            assert ff_proc.stdout is not None
+            first_chunk = ff_proc.stdout.read(8192)
+            if not first_chunk:
+                try:
+                    ff_proc.terminate()
+                    ff_proc.wait(timeout=3)
+                except Exception:
+                    pass
+                ff_proc = None
+
+        # Safe fallback: yt-dlp --js-runtimes node | ffmpeg
+        if not first_chunk:
+            dl_cmd = [
+                "yt-dlp",
+                "--no-playlist",
+                "--js-runtimes",
+                "node",
+                "-q",
+                "-f",
+                "bestaudio/best",
+                "-o",
+                "-",
+                video_url,
+            ]
+            dl_proc = subprocess.Popen(dl_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            ff_proc = subprocess.Popen(
+                _make_ff_cmd("pipe:0"), stdin=dl_proc.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+            )
+            assert dl_proc.stdout is not None and ff_proc.stdout is not None
+            dl_proc.stdout.close()
+            first_chunk = ff_proc.stdout.read(8192)
+
+        client_aborted = False
+        total_bytes = 0
+        try:
+            if not first_chunk or ff_proc is None or ff_proc.stdout is None:
+                self._send_json({"error": "live transcode returned no data"}, 500)
+                return
+
+            mode_tag = "DIRECT" if dl_proc is None else "FALLBACK"
+            print(
+                f"[{_ts()}] [LIVE PIPE {mode_tag}] First audio chunk ({vid}) ready in {time.time()-started:.1f}s",
+                flush=True,
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/mpeg")
+            self.send_header("Connection", "close")
+            self.end_headers()
+
+            my_gen = _STREAM_GEN
+            with open(tmp_path, "wb") as cache_f:
+                chunk = first_chunk
+                while chunk:
+                    if _STREAM_GEN != my_gen:
+                        client_aborted = True
+                        break
+                    cache_f.write(chunk)
+                    total_bytes += len(chunk)
+                    try:
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        client_aborted = True
+                        break
+                    chunk = ff_proc.stdout.read(8192)
+        finally:
+            if ff_proc and ff_proc.stdout:
+                try:
+                    ff_proc.stdout.close()
+                except Exception:
+                    pass
+            procs = [p for p in (ff_proc, dl_proc) if p is not None]
+            if client_aborted:
+                for p in procs:
+                    try:
+                        p.terminate()
+                    except Exception:
+                        pass
+            for p in procs:
+                try:
+                    p.wait(timeout=10)
+                except Exception:
+                    try:
+                        p.kill()
+                    except Exception:
+                        pass
+
+        if not client_aborted and ff_proc.returncode == 0 and total_bytes > 4096:
+            try:
+                os.replace(tmp_path, mp3_path)
+                print(
+                    f"[{_ts()}] [LIVE CACHED] {vid} ({total_bytes//1024} KB) in {time.time()-started:.1f}s",
+                    flush=True,
+                )
+                cleanup_cache()
+            except OSError:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+        else:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+
+    def _read_json_body(self) -> dict:
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            return json.loads(raw.decode("utf-8", "ignore"))
+        except Exception:
+            return {}
+
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        path = re.sub(r"/+", "/", parsed.path)
+        if path == "/api/robot_control":
+            st, body = proxy_robot_control(self._read_json_body())
+            self._send_json(body, st)
+            return
+        if path == "/api/phone_play":
+            song = str(self._read_json_body().get("song", "")).strip()
+            if not song:
+                self._send_json({"ok": False, "error": "Chưa có tên bài hát"}, 400)
+                return
+            self._send_json(phone_play_song(song), 200)
+            return
+        if path == "/api/phone_stop":
+            phone_stop_song()
+            self._send_json({"ok": True}, 200)
+            return
+        if path == "/api/play_item":
+            st, body = play_exact_item(self._read_json_body())
+            self._send_json(body, st)
+            return
+        if path == "/api/stop_all":
+            self._send_json(stop_everything(), 200)
+            return
+        if path == "/api/scan_robot":
+            data = scan_for_robot(force=True)
+            if data and _LAST_ROBOT_IP:
+                self._send_json({"ok": True, "ip": _LAST_ROBOT_IP, "message": f"Đã tìm thấy Robot tại {_LAST_ROBOT_IP}"}, 200)
+            else:
+                self._send_json({"ok": False, "error": "Chưa tìm thấy Robot trên mạng hiện tại"}, 200)
+            return
+        if path == "/api/playlist":
+            self._send_json(control_playlist(self._read_json_body()), 200)
+            return
+        if path == "/api/library":
+            self._send_json(mutate_library(self._read_json_body()), 200)
+            return
+        if path == "/api/upload_mp3":
+            length = int(self.headers.get("Content-Length", "0"))
+            if length <= 0 or length > 35 * 1024 * 1024:
+                self._send_json({"ok": False, "error": "File quá lớn (tối đa 35 MB)"}, 400)
+                return
+            raw = self.rfile.read(length)
+            fname = self.headers.get("X-Filename", "Nhac_Offline.mp3")
+            self._send_json(handle_upload_mp3(fname, raw), 200)
+            return
+        if path == "/api/notes":
+            self._send_json(mutate_notes(self._read_json_body()), 200)
+            return
+        if path == "/api/reminders":
+            self._send_json(mutate_reminders(self._read_json_body()), 200)
+            return
+        if path == "/api/clear_cache":
+            self._send_json(clear_music_cache(), 200)
+            return
+        if path == "/api/restart_brain":
+            self._send_json({"ok": True, "message": "restarting"}, 200)
+            trigger_restart_brain()
+            return
+        self._send_json({"error": "not found"}, 404)
+
+    def do_GET(self):
+        global _LAST_ROBOT_IP
+        parsed = urlparse(self.path)
+        path = re.sub(r"/+", "/", parsed.path)
+
+        if path == "/" or path == "/index.html":
+            html = _load_ui_html()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(html)))
+            self.end_headers()
+            self.wfile.write(html)
+            return
+
+        if path == "/icon.svg":
+            self.send_response(200)
+            self.send_header("Content-Type", "image/svg+xml")
+            self.send_header("Content-Length", str(len(ICON_SVG)))
+            self.end_headers()
+            self.wfile.write(ICON_SVG)
+            return
+
+        if path == "/manifest.json":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/manifest+json; charset=utf-8")
+            self.send_header("Content-Length", str(len(MANIFEST_JSON)))
+            self.end_headers()
+            self.wfile.write(MANIFEST_JSON)
+            return
+
+        if path == "/api/brain_status":
+            self._send_json(get_brain_status(), 200)
+            return
+
+        if path == "/api/search":
+            qs = parse_qs(parsed.query)
+            q = (qs.get("q") or [""])[0].strip()
+            if not q:
+                self._send_json({"ok": False, "items": [], "error": "Chưa nhập từ khóa"}, 400)
+                return
+            try:
+                items = search_youtube(q, limit=5)
+                self._send_json({"ok": True, "items": items}, 200)
+            except Exception as exc:
+                self._send_json({"ok": False, "items": [], "error": str(exc)}, 500)
+            return
+
+        if path == "/api/notes":
+            self._send_json({"ok": True, "items": _load_notes()}, 200)
+            return
+
+        if path == "/api/reminders":
+            self._send_json({"ok": True, "items": list_reminders()}, 200)
+            return
+
+        if path == "/health":
+            self._send_json({"ok": True, "bitrate": BITRATE, "live_pipe": True, "dsp": True})
+            return
+
+        if path == "/stream_pcm":
+            if self.client_address[0] not in ("127.0.0.1", "0.0.0.0"):
+                _LAST_ROBOT_IP = self.client_address[0]
+            qs = parse_qs(parsed.query)
+            song = (qs.get("song") or [""])[0].strip()
+            artist = (qs.get("artist") or [""])[0].strip()
+            if not song:
+                self._send_json({"error": "missing song"}, 400)
+                return
+            try:
+                global _LAST_PLAYED_VID
+                meta = resolve_metadata(song, artist)
+                aud = str(meta.get("audio_url") or "")
+                if aud.startswith("/stream/") and aud.endswith(".mp3"):
+                    _LAST_PLAYED_VID = aud[len("/stream/"):-4]
+                self._send_json(meta, 200)
+            except Exception as exc:
+                print(f"[{_ts()}] [MUSIC ERROR] {exc}", flush=True)
+                self._send_json({"error": str(exc)}, 500)
+            return
+
+        if path.startswith("/stream/") and path.endswith(".mp3"):
+            fname = os.path.basename(path)
+            vid = fname[:-4]
+            if not re.fullmatch(r"[A-Za-z0-9_-]{6,32}", vid):
+                self._send_json({"error": "invalid"}, 400)
+                return
+            fpath = os.path.join(CACHE_DIR, fname)
+            if os.path.isfile(fpath) and os.path.getsize(fpath) > 4096:
+                self._serve_cached_mp3(fpath)
+                return
+
+            with _STATE_LOCK:
+                pending = _PENDING.get(vid)
+            if pending and pending.get("video_url"):
+                self._stream_live_and_cache(vid, pending["video_url"], fpath)
+                return
+
+            self._send_json({"error": "not found"}, 404)
+            return
+
+        self._send_json({"error": "not found"}, 404)
+
+
+def _trim_large_logs() -> None:
+    """Keep music.log and bridge.log <= 1 MB (last 500 lines) to prevent disk/IO bloat."""
+    for fname in ("music.log", "bridge.log"):
+        path = os.path.join(BASE_DIR, fname)
+        try:
+            if os.path.isfile(path) and os.path.getsize(path) > 1024 * 1024:
+                with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                    lines = f.readlines()[-500:]
+                with open(path, "w", encoding="utf-8") as f:
+                    f.writelines(lines)
+        except Exception:
+            pass
+
+
+def _optimize_legacy_cache_once() -> int:
+    """Re-encode legacy 44.1kHz Stereo cached MP3s to lightweight 24kHz Mono 64k + DSP when idle."""
+    converted = 0
+    for name in sorted(os.listdir(CACHE_DIR)):
+        if not name.endswith(".mp3") or ".tmp" in name:
+            continue
+        while _ACTIVE_STREAMS > 0:
+            time.sleep(2.0)
+        mp3_path = os.path.join(CACHE_DIR, name)
+        meta_path = mp3_path[:-4] + ".json"
+        if not os.path.isfile(meta_path):
+            continue
+        try:
+            with open(meta_path, encoding="utf-8") as f:
+                meta = json.load(f)
+            if meta.get("format") == CURRENT_AUDIO_FORMAT:
+                continue
+            old_kb = os.path.getsize(mp3_path) // 1024
+            tmp_out = mp3_path + ".opt.tmp"
+            cmd = [
+                "nice", "-n", "15", "ffmpeg", "-y", "-loglevel", "error", "-i", mp3_path,
+                "-vn", "-af", AUDIO_DSP_FILTER,
+                "-acodec", "libmp3lame", "-ab", BITRATE, "-ar", "24000", "-ac", "1",
+                "-map_metadata", "-1", "-id3v2_version", "0", "-write_id3v1", "0", "-write_xing", "0",
+                "-f", "mp3", tmp_out,
+            ]
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+            if res.returncode == 0 and os.path.isfile(tmp_out) and os.path.getsize(tmp_out) > 2048:
+                os.replace(tmp_out, mp3_path)
+                new_kb = os.path.getsize(mp3_path) // 1024
+                meta["format"] = CURRENT_AUDIO_FORMAT
+                with open(meta_path, "w", encoding="utf-8") as f:
+                    json.dump(meta, f, ensure_ascii=False)
+                converted += 1
+                print(f"[{_ts()}] [AUTO-OPT] {name}: {old_kb} KB -> {new_kb} KB (24k Mono + DSP)", flush=True)
+            elif os.path.exists(tmp_out):
+                os.remove(tmp_out)
+        except Exception:
+            pass
+        time.sleep(0.5)
+    return converted
+
+
+def _auto_maintenance_loop() -> None:
+    """Zero-impact background maintenance on Mi 10S (never touches robot)."""
+    time.sleep(5.0)
+    _optimize_legacy_cache_once()
+    while True:
+        time.sleep(300.0)
+        if _ACTIVE_STREAMS == 0:
+            cleanup_cache()
+            _trim_large_logs()
+
+
+if __name__ == "__main__":
+    _startup_cleanup()
+    threading.Thread(target=_udp_discovery_loop, daemon=True).start()
+    threading.Thread(target=_auto_maintenance_loop, daemon=True).start()
+    print(
+        f"Termux Music Server listening on http://{HOST}:{PORT} ({BITRATE}, live-pipe, max {MAX_CACHE_BYTES//(1024*1024)}MB)",
+        flush=True,
+    )
+    ThreadingHTTPServer((HOST, PORT), MusicHandler).serve_forever()

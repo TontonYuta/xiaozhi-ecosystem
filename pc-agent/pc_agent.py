@@ -1,0 +1,452 @@
+#!/usr/bin/env python3
+"""Safe LAN/Tailscale PC Control Agent for Xiaozhi Robot (Ubuntu GNOME).
+
+Listens on HTTP 0.0.0.0:8765 (Bearer token protected) and UDP 0.0.0.0:8766 (auto-discovery).
+"""
+
+import glob
+import hmac
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import quote
+
+HOST = os.environ.get("PC_AGENT_HOST", "0.0.0.0")
+PORT = int(os.environ.get("PC_AGENT_PORT", "8765"))
+DISCOVERY_PORT = int(os.environ.get("PC_AGENT_DISCOVERY_PORT", "8766"))
+PC_NAME = os.environ.get("PC_AGENT_NAME", socket.gethostname()).strip() or "linux-pc"
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+HOME_DIR = os.path.expanduser("~")
+
+APP_COMMANDS: dict[str, list[str]] = {
+    "chrome": ["google-chrome"],
+    "google chrome": ["google-chrome"],
+    "trình duyệt": ["google-chrome"],
+    "browser": ["google-chrome"],
+    "firefox": ["firefox"],
+    "code": ["code"],
+    "vscode": ["code"],
+    "vs code": ["code"],
+    "terminal": ["kitty"],
+    "kitty": ["kitty"],
+    "files": ["nautilus"],
+    "thư mục": ["nautilus"],
+    "settings": ["gnome-control-center"],
+    "cài đặt": ["gnome-control-center"],
+}
+
+SHORTCUT_URLS: dict[str, str] = {
+    "youtube": "https://www.youtube.com",
+    "facebook": "https://www.facebook.com",
+    "gmail": "https://mail.google.com",
+    "github": "https://github.com",
+    "chatgpt": "https://chatgpt.com",
+    "gemini": "https://gemini.google.com",
+    "drive": "https://drive.google.com",
+    "google": "https://www.google.com",
+}
+
+
+def _ts() -> str:
+    return time.strftime("%H:%M:%S")
+
+
+def _load_token() -> str:
+    tok = os.environ.get("PC_AGENT_TOKEN", "").strip()
+    if tok:
+        return tok
+    env_path = os.path.join(BASE_DIR, ".env")
+    if os.path.isfile(env_path):
+        with open(env_path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                if k.strip() == "PC_AGENT_TOKEN":
+                    return v.strip().strip("'\"")
+    return ""
+
+
+def _desktop_env() -> dict[str, str]:
+    env = os.environ.copy()
+    uid = os.getuid()
+    env.setdefault("DISPLAY", ":0")
+    env.setdefault("WAYLAND_DISPLAY", "wayland-0")
+    env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+    env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{uid}/bus")
+    return env
+
+
+def action_status() -> str:
+    parts: list[str] = []
+    try:
+        la = os.getloadavg()[0]
+        parts.append(f"CPU load {la:.2f}")
+    except Exception:
+        pass
+    try:
+        mem_total = mem_avail = 0
+        with open("/proc/meminfo", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("MemTotal:"):
+                    mem_total = int(line.split()[1])
+                elif line.startswith("MemAvailable:"):
+                    mem_avail = int(line.split()[1])
+        if mem_total > 0:
+            used_gb = (mem_total - mem_avail) / (1024 * 1024)
+            tot_gb = mem_total / (1024 * 1024)
+            parts.append(f"RAM {used_gb:.1f}/{tot_gb:.1f} GB")
+    except Exception:
+        pass
+    for bat in sorted(glob.glob("/sys/class/power_supply/BAT*")):
+        try:
+            with open(os.path.join(bat, "capacity"), encoding="utf-8") as f:
+                cap = f.read().strip()
+            with open(os.path.join(bat, "status"), encoding="utf-8") as f:
+                st = f.read().strip()
+            parts.append(f"Pin laptop {cap}% ({st})")
+            break
+        except Exception:
+            pass
+    try:
+        with open("/proc/uptime", encoding="utf-8") as f:
+            up = int(float(f.read().split()[0]))
+        parts.append(f"đã chạy {up // 3600} giờ {(up % 3600) // 60} phút")
+    except Exception:
+        pass
+    return f"Trạng thái máy tính ({PC_NAME}): " + (", ".join(parts) if parts else "đang hoạt động bình thường") + "."
+
+
+def action_open(target: str) -> str:
+    t = target.strip()
+    if not t:
+        return "Chưa có tên ứng dụng hoặc trang web cần mở."
+    low = t.lower()
+    env = _desktop_env()
+
+    if low in SHORTCUT_URLS:
+        url = SHORTCUT_URLS[low]
+        subprocess.Popen(["xdg-open", url], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return f"Đã mở {low} trên máy tính."
+
+    if re.match(r"^https?://", low):
+        subprocess.Popen(["xdg-open", t], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return f"Đã mở trang web trên máy tính."
+
+    if low in APP_COMMANDS:
+        cmd = APP_COMMANDS[low]
+        if shutil.which(cmd[0]):
+            subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return f"Đã mở {t} trên máy tính."
+        return f"Máy tính chưa cài đặt {cmd[0]}."
+
+    # Allow YouTube search directly on laptop browser if user says "mở youtube <từ khóa>"
+    if low.startswith("youtube "):
+        q = t[8:].strip()
+        from urllib.parse import quote
+        url = f"https://www.youtube.com/results?search_query={quote(q)}"
+        subprocess.Popen(["xdg-open", url], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return f"Đã mở tìm kiếm YouTube '{q}' trên máy tính."
+
+    return f"Chưa hỗ trợ mở '{t}'. Các ứng dụng sẵn có: Chrome, Firefox, VS Code, Terminal, Files, YouTube, Gmail, GitHub, Gemini."
+
+
+def action_volume(value: str) -> str:
+    v = str(value).strip().lower()
+    env = _desktop_env()
+    if not shutil.which("wpctl"):
+        return "Máy tính không có wpctl để chỉnh âm lượng."
+    if v in ("mute", "tắt tiếng", "im lặng"):
+        subprocess.run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "1"], env=env, timeout=4)
+        return "Đã tắt tiếng loa máy tính."
+    if v in ("unmute", "bật tiếng"):
+        subprocess.run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0"], env=env, timeout=4)
+        return "Đã bật tiếng loa máy tính."
+    if v in ("up", "tăng", "+"):
+        subprocess.run(["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "10%+"], env=env, timeout=4)
+        return "Đã tăng âm lượng máy tính thêm 10%."
+    if v in ("down", "giảm", "-"):
+        subprocess.run(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "10%-"], env=env, timeout=4)
+        return "Đã giảm âm lượng máy tính 10%."
+    try:
+        pct = max(0, min(100, int(float(v.replace("%", "")))))
+        subprocess.run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0"], env=env, timeout=4)
+        subprocess.run(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{pct}%"], env=env, timeout=4)
+        return f"Đã đặt âm lượng máy tính thành {pct}%."
+    except ValueError:
+        return "Giá trị âm lượng không hợp lệ (nhập 0 đến 100, hoặc mute/up/down)."
+
+
+def action_media(value: str) -> str:
+    v = str(value).strip().lower()
+    env = _desktop_env()
+    if not shutil.which("playerctl"):
+        return "Máy tính chưa cài playerctl."
+    mapping = {
+        "play_pause": ("play-pause", "Đã chuyển trạng thái phát/tạm dừng media trên máy tính."),
+        "pause": ("pause", "Đã tạm dừng media trên máy tính."),
+        "play": ("play", "Đã phát tiếp media trên máy tính."),
+        "resume": ("play", "Đã phát tiếp media trên máy tính."),
+        "next": ("next", "Đã chuyển bài tiếp theo trên máy tính."),
+        "previous": ("previous", "Đã quay lại bài trước trên máy tính."),
+        "prev": ("previous", "Đã quay lại bài trước trên máy tính."),
+    }
+    if v not in mapping:
+        return "Lệnh media hợp lệ: play_pause, pause, play, next, previous."
+    cmd, msg = mapping[v]
+    subprocess.run(["playerctl", cmd], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4)
+    return msg
+
+
+def action_power(target: str, value: str) -> str:
+    t = target.strip().lower()
+    env = _desktop_env()
+    if t in ("lock", "khóa", "khóa màn hình"):
+        subprocess.Popen(["loginctl", "lock-session"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return "Đã khóa màn hình máy tính."
+    if t in ("suspend", "sleep", "ngủ"):
+        threading.Timer(1.5, lambda: subprocess.Popen(["systemctl", "suspend"], env=env)).start()
+        return "Máy tính sẽ chuyển sang chế độ ngủ ngay bây giờ."
+    if t in ("cancel_shutdown", "hủy tắt máy"):
+        subprocess.run(["shutdown", "-c"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4)
+        return "Đã hủy lịch tắt máy tính."
+    if t in ("shutdown", "tắt máy"):
+        try:
+            mins = max(1, min(240, int(float(value or "1"))))
+        except ValueError:
+            mins = 1
+        res = subprocess.run(["shutdown", "-h", f"+{mins}"], capture_output=True, text=True, timeout=4)
+        if res.returncode == 0:
+            return f"Đã hẹn tắt máy tính sau {mins} phút (có thể nói hủy tắt máy để dừng)."
+        return "Không đủ quyền hẹn tắt máy (cần chạy bằng quyền phù hợp)."
+    return "Lệnh nguồn hợp lệ: lock, suspend, shutdown, cancel_shutdown."
+
+
+def _search_files(keyword: str, limit: int = 5) -> list[str]:
+    q = keyword.strip().lower()
+    if not q:
+        return []
+    search_roots = [
+        os.path.join(HOME_DIR, d)
+        for d in ("Desktop", "Documents", "Downloads", "Music", "Videos", "Pictures")
+        if os.path.isdir(os.path.join(HOME_DIR, d))
+    ]
+    hits: list[str] = []
+    for root in search_roots:
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if not d.startswith(".") and d not in ("node_modules", "__pycache__", ".git")]
+            for fn in filenames:
+                if q in fn.lower():
+                    hits.append(os.path.join(dirpath, fn))
+                    if len(hits) >= limit:
+                        return hits
+    return hits
+
+
+def action_find_file(keyword: str) -> str:
+    if not keyword.strip():
+        return "Chưa có từ khóa tên file cần tìm."
+    hits = _search_files(keyword, limit=5)
+    if not hits:
+        return f"Không tìm thấy tệp nào khớp với '{keyword}' trên máy tính."
+    rels = [os.path.relpath(p, HOME_DIR) for p in hits]
+    return f"Tìm thấy {len(rels)} tệp trên máy tính: " + "; ".join(rels)
+
+
+def action_open_file(keyword: str) -> str:
+    if not keyword.strip():
+        return "Chưa có tên tệp cần mở."
+    hits = _search_files(keyword, limit=1)
+    if not hits:
+        return f"Không tìm thấy tệp nào khớp với '{keyword}' để mở."
+    fpath = hits[0]
+    subprocess.Popen(["xdg-open", fpath], env=_desktop_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return f"Đã mở tệp '{os.path.basename(fpath)}' trên máy tính."
+
+
+def action_play_youtube(query: str) -> str:
+    q = query.strip()
+    if not q:
+        return "Chưa có tên bài hát hoặc video YouTube cần mở."
+    env = _desktop_env()
+    if re.match(r"^https?://(www\.|m\.)?(youtube\.com|youtu\.be)/", q, re.I):
+        subprocess.Popen(["xdg-open", q], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return "Đã mở video YouTube trên máy tính."
+
+    ytdlp = shutil.which("yt-dlp")
+    if ytdlp:
+        try:
+            res = subprocess.run(
+                [ytdlp, "--no-playlist", "--dump-single-json", "--flat-playlist", f"ytsearch1:{q}"],
+                capture_output=True, text=True, timeout=15,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                info = json.loads(res.stdout)
+                if "entries" in info and info["entries"]:
+                    info = info["entries"][0]
+                vid = str(info.get("id") or "").strip()
+                title = str(info.get("title") or q).strip()
+                if vid:
+                    url = f"https://www.youtube.com/watch?v={vid}"
+                    subprocess.Popen(["xdg-open", url], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    return f"Đang mở phát '{title}' trên YouTube máy tính."
+        except Exception:
+            pass
+
+    fallback_url = f"https://www.youtube.com/results?search_query={quote(q)}"
+    subprocess.Popen(["xdg-open", fallback_url], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return f"Đã mở tìm kiếm YouTube '{q}' trên máy tính."
+
+
+def action_web_search(query: str) -> str:
+    q = query.strip()
+    if not q:
+        return "Chưa có từ khóa cần tìm trên trình duyệt."
+    url = f"https://www.google.com/search?q={quote(q)}"
+    subprocess.Popen(["xdg-open", url], env=_desktop_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return f"Đã mở tìm kiếm Google '{q}' trên máy tính."
+
+
+def action_clipboard(text: str) -> str:
+    t = text.strip()
+    if not t:
+        return "Chưa có nội dung để copy vào clipboard máy tính."
+    env = _desktop_env()
+    copied = False
+    for cmd in (["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"]):
+        if shutil.which(cmd[0]):
+            try:
+                p = subprocess.Popen(cmd, stdin=subprocess.PIPE, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                assert p.stdin is not None
+                p.stdin.write(t.encode("utf-8"))
+                p.stdin.close()
+                copied = True
+                break
+            except Exception:
+                continue
+    if not copied:
+        return "Máy tính thiếu công cụ wl-copy/xclip để ghi clipboard."
+    if shutil.which("notify-send"):
+        subprocess.Popen(["notify-send", "Xiaozhi -> Clipboard", t[:120]], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return "Đã copy nội dung vào clipboard máy tính (bấm Ctrl+V để dán)."
+
+
+def action_notify(text: str) -> str:
+    t = text.strip()
+    if not t:
+        return "Chưa có nội dung thông báo."
+    if shutil.which("notify-send"):
+        subprocess.Popen(["notify-send", "Xiaozhi Robot", t[:200]], env=_desktop_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return "Đã gửi thông báo lên màn hình máy tính."
+    return "Máy tính không có notify-send."
+
+
+def dispatch_command(payload: dict) -> tuple[int, dict]:
+    act = str(payload.get("action", "")).strip().lower()
+    target = str(payload.get("target", "")).strip()
+    value = str(payload.get("value", "")).strip()
+
+    if act == "status":
+        return 200, {"ok": True, "message": action_status()}
+    if act == "open":
+        return 200, {"ok": True, "message": action_open(target or value)}
+    if act == "play_youtube":
+        return 200, {"ok": True, "message": action_play_youtube(target or value)}
+    if act == "open_file":
+        return 200, {"ok": True, "message": action_open_file(target or value)}
+    if act == "web_search":
+        return 200, {"ok": True, "message": action_web_search(target or value)}
+    if act == "clipboard":
+        return 200, {"ok": True, "message": action_clipboard(value or target)}
+    if act == "notify":
+        return 200, {"ok": True, "message": action_notify(value or target)}
+    if act == "volume":
+        return 200, {"ok": True, "message": action_volume(value or target)}
+    if act == "media":
+        return 200, {"ok": True, "message": action_media(value or target)}
+    if act == "power":
+        return 200, {"ok": True, "message": action_power(target or value, value)}
+    if act == "find_file":
+        return 200, {"ok": True, "message": action_find_file(target or value)}
+    return 400, {"ok": False, "message": "Hành động hợp lệ: status, open, play_youtube, open_file, web_search, clipboard, notify, volume, media, power, find_file."}
+
+
+def _udp_discovery_loop() -> None:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        sock.bind(("0.0.0.0", DISCOVERY_PORT))
+    except OSError as exc:
+        print(f"[{_ts()}] [PC UDP] Bind {DISCOVERY_PORT} failed: {exc}", flush=True)
+        return
+    print(f"[{_ts()}] [PC UDP] Discovery listening on 0.0.0.0:{DISCOVERY_PORT} ({PC_NAME})", flush=True)
+    reply = f"XIAOZHI_PC_AGENT:{PORT}:{PC_NAME}".encode("utf-8")
+    while True:
+        try:
+            data, addr = sock.recvfrom(256)
+            if data.strip().startswith(b"XIAOZHI_PC_DISCOVER"):
+                sock.sendto(reply, addr)
+                print(f"[{_ts()}] [PC UDP] Replied to {addr[0]}:{addr[1]}", flush=True)
+        except Exception:
+            time.sleep(0.2)
+
+
+class PcAgentHandler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        print(f"[{_ts()}] [PC] {self.client_address[0]} {fmt % args}", flush=True)
+
+    def _send_json(self, obj: dict, status: int = 200) -> None:
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _authorized(self) -> bool:
+        expected = _load_token()
+        if not expected:
+            return False
+        hdr = self.headers.get("Authorization", "")
+        if not hdr.startswith("Bearer "):
+            return False
+        return hmac.compare_digest(hdr[7:].strip(), expected)
+
+    def do_GET(self):
+        if self.path == "/health":
+            self._send_json({"ok": True, "service": "xiaozhi-pc-agent"})
+            return
+        self._send_json({"ok": False, "error": "not found"}, 404)
+
+    def do_POST(self):
+        if self.path != "/api/pc_control":
+            self._send_json({"ok": False, "error": "not found"}, 404)
+            return
+        if not self._authorized():
+            self._send_json({"ok": False, "message": "Sai mã xác thực PC Agent"}, 401)
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            payload = json.loads(raw.decode("utf-8", "ignore"))
+        except Exception:
+            self._send_json({"ok": False, "message": "JSON không hợp lệ"}, 400)
+            return
+        code, res = dispatch_command(payload)
+        self._send_json(res, code)
+
+
+if __name__ == "__main__":
+    if not _load_token():
+        print("ERROR: Missing PC_AGENT_TOKEN in .env", flush=True)
+        raise SystemExit(1)
+    threading.Thread(target=_udp_discovery_loop, daemon=True).start()
+    print(f"Xiaozhi PC Agent listening on http://{HOST}:{PORT}", flush=True)
+    ThreadingHTTPServer((HOST, PORT), PcAgentHandler).serve_forever()

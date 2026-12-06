@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""Unit tests for xiaozhi-pc-agent/pc_agent.py."""
+import unittest
+import pc_agent
+
+
+class TestPcAgent(unittest.TestCase):
+    def test_status(self):
+        code, res = pc_agent.dispatch_command({"action": "status"})
+        self.assertEqual(code, 200)
+        self.assertTrue(res["ok"])
+        self.assertIn("Trạng thái máy tính", res["message"])
+
+    def test_invalid_action(self):
+        code, res = pc_agent.dispatch_command({"action": "rm_rf"})
+        self.assertEqual(code, 400)
+        self.assertFalse(res["ok"])
+
+    def test_open_unknown_app_rejected(self):
+        code, res = pc_agent.dispatch_command({"action": "open", "target": "dangerous_binary"})
+        self.assertEqual(code, 200)
+        self.assertIn("Chưa hỗ trợ", res["message"])
+
+    def test_find_file_empty(self):
+        code, res = pc_agent.dispatch_command({"action": "find_file", "target": ""})
+        self.assertEqual(code, 200)
+        self.assertIn("Chưa có từ khóa", res["message"])
+
+    def test_new_actions_validation(self):
+        for act in ("play_youtube", "open_file", "web_search", "clipboard", "notify"):
+            code, res = pc_agent.dispatch_command({"action": act, "target": "", "value": ""})
+            self.assertEqual(code, 200)
+            self.assertIn("Chưa có", res["message"])
+
+
+if __name__ == "__main__":
+    unittest.main()
