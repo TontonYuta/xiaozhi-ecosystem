@@ -50,6 +50,33 @@ class TestPcAgent(unittest.TestCase):
         self.assertEqual(code2, 200)
         self.assertIn("Đã hủy lịch tắt máy", res2["message"])
 
+    def test_cross_platform_backend_selector(self):
+        from backends import LinuxBackend, MacOSBackend, WindowsBackend, get_backend
+
+        win = get_backend("WinPC", "/tmp", system_override="Windows")
+        mac = get_backend("MacBook", "/tmp", system_override="Darwin")
+        lin = get_backend("UbuntuPC", "/tmp", system_override="Linux")
+        self.assertIsInstance(win, WindowsBackend)
+        self.assertIsInstance(mac, MacOSBackend)
+        self.assertIsInstance(lin, LinuxBackend)
+
+        # Windows & macOS safe validation
+        c1, r1 = pc_agent.dispatch_command({"action": "close_app", "target": "unknown_sys"}, backend=win)
+        self.assertEqual(c1, 200)
+        self.assertIn("Chỉ hỗ trợ đóng an toàn", r1["message"])
+
+        c2, r2 = pc_agent.dispatch_command({"action": "open", "target": "unknown_app"}, backend=mac)
+        self.assertEqual(c2, 200)
+        self.assertIn("Chưa hỗ trợ mở", r2["message"])
+
+        c3, r3 = pc_agent.dispatch_command({"action": "volume", "value": "not_a_number"}, backend=win)
+        self.assertEqual(c3, 200)
+        self.assertIn("không hợp lệ", r3["message"])
+
+        c4, r4 = pc_agent.dispatch_command({"action": "media", "value": "invalid_cmd"}, backend=mac)
+        self.assertEqual(c4, 200)
+        self.assertIn("Lệnh media hợp lệ", r4["message"])
+
 
 if __name__ == "__main__":
     unittest.main()

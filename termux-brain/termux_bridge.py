@@ -25,6 +25,7 @@ import urllib.request
 from typing import Any
 
 import websockets
+import phone_device
 
 MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
 MD_MARKER_RE = re.compile(r"[`*_#>]+")
@@ -73,12 +74,12 @@ TOOLS = [
     },
     {
         "name": "phone_battery",
-        "description": "Xem % pin, trạng thái sạc và nhiệt độ điện thoại Mi 10S.",
+        "description": "Xem % pin, trạng thái sạc và nhiệt độ điện thoại Android.",
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
         "name": "phone_torch",
-        "description": "Bật/tắt đèn pin điện thoại Mi 10S.",
+        "description": "Bật/tắt đèn pin điện thoại Android.",
         "inputSchema": {
             "type": "object",
             "properties": {"on": {"type": "boolean", "description": "true=bật, false=tắt."}},
@@ -87,12 +88,12 @@ TOOLS = [
     },
     {
         "name": "phone_find",
-        "description": "Rung và phát tiếng để tìm điện thoại Mi 10S.",
+        "description": "Rung và phát tiếng để tìm điện thoại Android.",
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
         "name": "phone_notifications",
-        "description": "Đọc các thông báo mới trên điện thoại Mi 10S (có thể lọc theo ứng dụng như zalo, messenger, gmail).",
+        "description": "Đọc các thông báo mới trên điện thoại Android (có thể lọc theo ứng dụng như zalo, messenger, gmail).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -103,7 +104,7 @@ TOOLS = [
     },
     {
         "name": "phone_play_music",
-        "description": "CHỈ dùng khi người dùng nói rõ phát nhạc trên LOA ĐIỆN THOẠI / Mi 10S. Nếu chỉ nói 'mở bài ...' hoặc 'phát nhạc' bình thường thì KHÔNG gọi tool này (hãy dùng self.music.play_song của robot).",
+        "description": "CHỈ dùng khi người dùng nói rõ phát nhạc trên LOA ĐIỆN THOẠI. Nếu chỉ nói 'mở bài ...' hoặc 'phát nhạc' bình thường thì KHÔNG gọi tool này (hãy dùng self.music.play_song của robot).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -116,7 +117,7 @@ TOOLS = [
     },
     {
         "name": "phone_music_control",
-        "description": "CHỈ dùng để điều khiển nhạc đang phát trên loa điện thoại Mi 10S (pause, resume, next, stop).",
+        "description": "CHỈ dùng để điều khiển nhạc đang phát trên loa điện thoại (pause, resume, next, stop).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -127,7 +128,7 @@ TOOLS = [
     },
     {
         "name": "phone_volume",
-        "description": "Chỉnh âm lượng điện thoại Mi 10S theo phần trăm (0 đến 100) cho từng kênh: music (nhạc, mặc định), ring (chuông), alarm (báo thức), notification (thông báo), call (cuộc gọi).",
+        "description": "Chỉnh âm lượng điện thoại Android theo phần trăm (0 đến 100) cho từng kênh: music (nhạc, mặc định), ring (chuông), alarm (báo thức), notification (thông báo), call (cuộc gọi).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -139,7 +140,7 @@ TOOLS = [
     },
     {
         "name": "phone_utility",
-        "description": "Tiện ích điều khiển điện thoại Mi 10S tự động 100% (không popup): xem sức khỏe máy/RAM/bộ nhớ/Bluetooth (device_health), bật/tắt chế độ im lặng (silent_mode), gửi thông báo có nút mở link (send_notification), hiện thông báo nhanh (toast), chép text/link vào clipboard điện thoại (copy_clipboard), rung nhẹ (vibrate).",
+        "description": "Tiện ích điều khiển điện thoại Android tự động 100% (không popup): xem sức khỏe máy/RAM/bộ nhớ/Bluetooth (device_health), bật/tắt chế độ im lặng (silent_mode), gửi thông báo có nút mở link (send_notification), hiện thông báo nhanh (toast), chép text/link vào clipboard điện thoại (copy_clipboard), rung nhẹ (vibrate).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -463,137 +464,24 @@ def tool_get_phone_status() -> str:
     )
 
 
-def _run_termux_cmd(cmd: list[str], timeout: int = 3) -> tuple[int, str]:
-    try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-        return res.returncode, (res.stdout or res.stderr).strip()
-    except subprocess.TimeoutExpired:
-        return -2, "Termux:API không phản hồi trong 3 giây (cần bật Tự khởi chạy + Không hạn chế pin cho app Termux:API trên Xiaomi)."
-    except FileNotFoundError:
-        return -1, "Chưa cài gói termux-api trong Termux (chạy: pkg install termux-api)."
-    except Exception as exc:
-        return -1, str(exc)
-
-
-def _parse_termux_json(raw: str) -> Any:
-    """Parse JSON from Termux:API output, stripping any leading non-JSON warnings."""
-    s = (raw or "").strip()
-    if not s:
-        raise ValueError("Empty Termux:API output")
-    starts = [i for i in (s.find("{"), s.find("[")) if i != -1]
-    if starts:
-        s = s[min(starts):]
-    return json.loads(s)
-
-
-def _get_phone_volumes() -> dict[str, tuple[int, int]]:
-    """Return {stream: (volume, max_volume)} from termux-volume."""
-    rc, out = _run_termux_cmd(["termux-volume"], timeout=3)
-    if rc != 0:
-        return {}
-    try:
-        items = _parse_termux_json(out)
-        result: dict[str, tuple[int, int]] = {}
-        if isinstance(items, list):
-            for it in items:
-                st = str(it.get("stream", "")).strip().lower()
-                if st:
-                    result[st] = (int(it.get("volume", 0) or 0), int(it.get("max_volume", 15) or 15))
-        return result
-    except Exception:
-        return {}
-
-
-def _get_local_ip() -> str:
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect(("8.8.8.8", 80))
-            return s.getsockname()[0]
-    except Exception:
-        return "không rõ"
+_run_termux_cmd = phone_device.run_termux_cmd
+_parse_termux_json = phone_device.parse_termux_json
 
 
 def tool_phone_battery() -> str:
-    rc, out = _run_termux_cmd(["termux-battery-status"])
-    if rc != 0:
-        return f"Không đọc được pin điện thoại: {out}"
-    try:
-        d = _parse_termux_json(out)
-        pct = d.get("percentage", "?")
-        st = d.get("status", "")
-        temp = d.get("temperature", "")
-        st_vi = {"CHARGING": "đang sạc", "FULL": "đã đầy", "DISCHARGING": "đang dùng pin"}.get(st, st)
-        return f"Điện thoại Mi 10S hiện còn {pct}% pin ({st_vi}), nhiệt độ {temp} độ C."
-    except Exception:
-        return f"Trạng thái pin: {out}"
+    return phone_device.phone_battery(runner=_run_termux_cmd)
 
 
 def tool_phone_torch(arguments: dict[str, Any]) -> str:
-    on = bool(arguments.get("on", True))
-    rc, out = _run_termux_cmd(["termux-torch", "on" if on else "off"])
-    if rc != 0:
-        return f"Không điều khiển được đèn pin: {out}"
-    return "Đã bật đèn pin trên điện thoại." if on else "Đã tắt đèn pin trên điện thoại."
+    return phone_device.phone_torch(arguments, runner=_run_termux_cmd)
 
 
 def tool_phone_find() -> str:
-    try:
-        subprocess.Popen(["termux-vibrate", "-f", "-d", "1500"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if os.path.isfile(_ALARM_WAV):
-            subprocess.Popen(
-                ["mpv", "--no-video", "--really-quiet", "--loop=2", _ALARM_WAV],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        return "Đang rung và phát chuông tìm điện thoại Mi 10S."
-    except Exception as exc:
-        return f"Không tìm được điện thoại: {exc}"
+    return phone_device.phone_find()
 
 
 def tool_phone_notifications(arguments: dict[str, Any]) -> str:
-    limit = max(1, min(10, int(arguments.get("limit", 5) or 5)))
-    app_filter = str(arguments.get("app", "") or "").strip().lower()
-    rc, out = _run_termux_cmd(["termux-notification-list"], timeout=10)
-    if rc != 0:
-        return f"Không đọc được thông báo (cần cấp quyền Notification Access cho Termux:API): {out}"
-    try:
-        items = _parse_termux_json(out)
-        if not isinstance(items, list) or not items:
-            return "Hiện không có thông báo mới nào trên điện thoại."
-        lines = []
-        seen: set[str] = set()
-        for it in items:
-            pkg = str(it.get("packageName", "")).strip()
-            title = str(it.get("title", "")).strip()
-            content = str(it.get("content", "")).strip()
-            if not title and not content:
-                continue
-            haystack = f"{pkg} {title} {content}".lower()
-            # Skip Termux/Termux:API internal & error notifications unless specifically asked
-            if not app_filter and (
-                pkg.lower() in ("com.termux", "com.termux.api")
-                or "termux:api error" in haystack
-            ):
-                continue
-            if app_filter and app_filter not in haystack:
-                continue
-            app_short = pkg.split(".")[-1] if pkg else ""
-            prefix = f"[{app_short}] " if app_short and app_short.lower() not in title.lower() else ""
-            entry = f"{prefix}{title}: {content}".strip(": ")
-            if entry in seen:
-                continue
-            seen.add(entry)
-            lines.append(entry)
-            if len(lines) >= limit:
-                break
-        if not lines:
-            if app_filter:
-                return f"Không có thông báo mới nào từ '{app_filter}' trên điện thoại."
-            return "Hiện không có thông báo mới nào trên điện thoại."
-        header = f"Thông báo từ {app_filter} trên điện thoại: " if app_filter else "Thông báo mới trên điện thoại: "
-        return header + "; ".join(lines)
-    except Exception as exc:
-        return f"Lỗi đọc thông báo: {exc}"
+    return phone_device.phone_notifications(arguments, runner=_run_termux_cmd)
 
 
 def _kill_current_track_procs() -> None:
@@ -788,153 +676,12 @@ def tool_phone_music_control(arguments: dict[str, Any]) -> str:
     return "Lệnh không hợp lệ (hỗ trợ: pause, resume, next, stop)."
 
 
-_STREAM_NAMES_VI = {
-    "music": "nhạc",
-    "ring": "chuông cuộc gọi",
-    "alarm": "báo thức",
-    "notification": "thông báo",
-    "call": "cuộc gọi",
-}
-
-
 def tool_phone_volume(arguments: dict[str, Any]) -> str:
-    pct = max(0, min(100, int(arguments.get("percent", 70) or 0)))
-    stream = str(arguments.get("stream", "music") or "music").strip().lower()
-    if stream not in _STREAM_NAMES_VI:
-        stream = "music"
-    vols = _get_phone_volumes()
-    max_vol = vols.get(stream, (0, 15))[1]
-    level = round(pct * max_vol / 100)
-    rc2, out2 = _run_termux_cmd(["termux-volume", stream, str(level)], timeout=3)
-    if rc2 != 0:
-        return f"Không chỉnh được âm lượng điện thoại: {out2}"
-    label = _STREAM_NAMES_VI[stream]
-    return f"Đã đặt âm lượng {label} điện thoại Mi 10S ở mức {pct}% ({level}/{max_vol})."
+    return phone_device.phone_volume(arguments, runner=_run_termux_cmd)
 
 
 def tool_phone_utility(arguments: dict[str, Any]) -> str:
-    action = str(arguments.get("action", "") or "").strip().lower()
-    target = str(arguments.get("target", "") or "").strip().lower()
-    title = str(arguments.get("title", "") or "").strip()
-    text = str(arguments.get("text", "") or "").strip()
-    url = str(arguments.get("url", "") or "").strip()
-
-    if action == "device_health":
-        parts = []
-        # Battery
-        rc_b, out_b = _run_termux_cmd(["termux-battery-status"], timeout=3)
-        if rc_b == 0:
-            try:
-                b = _parse_termux_json(out_b)
-                st_vi = {"CHARGING": "đang sạc", "FULL": "đầy", "DISCHARGING": "đang xả"}.get(b.get("status", ""), "")
-                parts.append(f"Pin {b.get('percentage', '?')}% ({st_vi}, {b.get('temperature', '?')}°C)")
-            except Exception:
-                pass
-        # RAM from /proc/meminfo
-        try:
-            mem = {}
-            with open("/proc/meminfo", encoding="utf-8") as f:
-                for line in f:
-                    k, v = line.split(":", 1)
-                    mem[k.strip()] = int(v.strip().split()[0])
-            tot_gb = mem.get("MemTotal", 0) / (1024 * 1024)
-            avail_gb = mem.get("MemAvailable", 0) / (1024 * 1024)
-            if tot_gb > 0:
-                parts.append(f"RAM trống {avail_gb:.1f}/{tot_gb:.1f} GB")
-        except Exception:
-            pass
-        # Storage
-        try:
-            st_path = "/data" if os.path.exists("/data") else "/"
-            du = shutil.disk_usage(st_path)
-            free_gb = du.free / (1024 ** 3)
-            tot_gb = du.total / (1024 ** 3)
-            parts.append(f"Bộ nhớ trống {free_gb:.1f}/{tot_gb:.1f} GB")
-        except Exception:
-            pass
-        # Audio output (Bluetooth / Headset)
-        rc_a, out_a = _run_termux_cmd(["termux-audio-info"], timeout=3)
-        if rc_a == 0:
-            try:
-                au = _parse_termux_json(out_a)
-                if au.get("BLUETOOTH_A2DP_IS_ON"):
-                    parts.append("Đang kết nối tai nghe/loa Bluetooth")
-                elif au.get("WIREDHEADSET_IS_CONNECTED"):
-                    parts.append("Đang cắm tai nghe dây")
-                else:
-                    parts.append("Đang dùng loa ngoài")
-            except Exception:
-                pass
-        # Volumes
-        vols = _get_phone_volumes()
-        if vols:
-            m_v, m_max = vols.get("music", (0, 15))
-            r_v, r_max = vols.get("ring", (0, 15))
-            m_pct = round(m_v * 100 / m_max) if m_max else 0
-            r_pct = round(r_v * 100 / r_max) if r_max else 0
-            parts.append(f"Âm lượng nhạc {m_pct}%, chuông {r_pct}%")
-        parts.append(f"IP {_get_local_ip()}")
-        return "Tình trạng Mi 10S: " + " | ".join(parts) + "."
-
-    if action == "silent_mode":
-        mode = target or "silent"
-        vols = _get_phone_volumes()
-        ring_max = vols.get("ring", (0, 15))[1]
-        notif_max = vols.get("notification", (0, 15))[1]
-        if mode in ("silent", "mute", "off", "im_lang"):
-            r_lvl, n_lvl, label = 0, 0, "im lặng (tắt chuông và thông báo)"
-        elif mode in ("loud", "max", "to"):
-            r_lvl, n_lvl, label = ring_max, notif_max, "chuông to tối đa (100%)"
-        else:
-            r_lvl, n_lvl, label = round(ring_max * 0.7), round(notif_max * 0.7), "bình thường (chuông 70%)"
-        rc1, out1 = _run_termux_cmd(["termux-volume", "ring", str(r_lvl)], timeout=3)
-        rc2, out2 = _run_termux_cmd(["termux-volume", "notification", str(n_lvl)], timeout=3)
-        if rc1 != 0 or rc2 != 0:
-            return f"Không đổi được chế độ chuông điện thoại: {out1 or out2}"
-        return f"Đã chuyển điện thoại Mi 10S sang chế độ {label}."
-
-    if action == "send_notification":
-        if not text and not title:
-            return "Thiếu nội dung thông báo cần gửi lên điện thoại."
-        notif_title = title or "Xiaozhi"
-        notif_text = text or title
-        nid = f"xz_{int(time.time()) % 100000}"
-        cmd = ["termux-notification", "--id", nid, "--title", notif_title, "--content", notif_text]
-        if url and (url.startswith("http://") or url.startswith("https://")):
-            safe_url = shlex.quote(url)
-            cmd += ["--action", f"termux-open-url {safe_url}", "--button1", "Mở link", "--button1-action", f"termux-open-url {safe_url}"]
-        rc, out = _run_termux_cmd(cmd, timeout=4)
-        if rc != 0:
-            return f"Không gửi được thông báo lên điện thoại: {out}"
-        return f"Đã gửi thông báo '{notif_title}' lên màn hình điện thoại Mi 10S."
-
-    if action == "toast":
-        if not text:
-            return "Thiếu nội dung để hiện toast trên điện thoại."
-        rc, out = _run_termux_cmd(["termux-toast", "-s", text[:180]], timeout=3)
-        if rc != 0:
-            return f"Không hiện được toast trên điện thoại: {out}"
-        return f"Đã hiện thông báo nhanh trên màn hình Mi 10S: {text[:80]}"
-
-    if action == "copy_clipboard":
-        if not text:
-            return "Thiếu nội dung cần chép vào clipboard điện thoại."
-        rc, out = _run_termux_cmd(["termux-clipboard-set", text[:2000]], timeout=3)
-        if rc != 0:
-            return f"Không chép được vào clipboard điện thoại: {out}"
-        return f"Đã chép vào bộ nhớ tạm điện thoại Mi 10S ({len(text[:2000])} ký tự), bạn chỉ cần nhấn Dán."
-
-    if action == "vibrate":
-        try:
-            dur = max(100, min(2000, int(arguments.get("duration_ms", 400) or 400)))
-        except Exception:
-            dur = 400
-        rc, out = _run_termux_cmd(["termux-vibrate", "-f", "-d", str(dur)], timeout=3)
-        if rc != 0:
-            return f"Không rung được điện thoại: {out}"
-        return f"Đã rung điện thoại Mi 10S ({dur}ms)."
-
-    return "Hành động phone_utility không hợp lệ. Hỗ trợ: device_health, silent_mode, send_notification, toast, copy_clipboard, vibrate."
+    return phone_device.phone_utility(arguments, runner=_run_termux_cmd)
 
 
 def _load_notes() -> list[dict[str, str]]:
