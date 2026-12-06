@@ -27,7 +27,7 @@ Quy tắc gọi công cụ bắt buộc:
 - `self.radio.play_station` / `self.radio.get_stations` — 14 kênh Radio sống (VOV1/2/3/5, VOV GT, FM90, FM96, Lofi, M Radio...)
 - Quản lý Wi-Fi bằng giọng nói (`wifi_list`, `wifi_switch`, `wifi_status`)
 
-### B. Trên Android Termux Brain (`termux-brain/termux_bridge.py` — 18 tools)
+### B. Trên Android Termux Brain (`termux-brain/termux_bridge.py` — 19 tools)
 | # | Tool | Chức năng |
 | --- | --- | --- |
 | 1 | `ask_medical_copilot` | Tra cứu thuốc, liều dùng, tương tác DDI, BHYT từ hệ thống DoAn2 |
@@ -36,15 +36,16 @@ Quy tắc gọi công cụ bắt buộc:
 | 4 | `phone_battery` | % pin, nhiệt độ, trạng thái sạc Mi 10S |
 | 5 | `phone_torch` | Bật / tắt đèn pin Mi 10S |
 | 6 | `phone_find` | Rung & phát chuông tìm điện thoại Mi 10S |
-| 7 | `phone_notifications` | Đọc thông báo mới trên điện thoại |
+| 7 | `phone_notifications` | Đọc thông báo mới trên điện thoại (hỗ trợ lọc theo app như `zalo`, `messenger`, `gmail`) |
 | 8 | `phone_play_music` | Phát nhạc / playlist trên loa Mi 10S (chỉ khi nói rõ loa điện thoại) |
 | 9 | `phone_music_control` | Điều khiển `pause`/`resume`/`next`/`stop` trên Mi 10S |
-| 10 | `phone_volume` | Chỉnh âm lượng Mi 10S (`0–100%`) |
-| 11 | `note_manage` | Lưu / xem / xóa ghi chú nhanh (đồng bộ với Companion App) |
-| 12 | `reminder_set` | Hẹn nhắc việc (đổ chuông `0.0 dB alarm.wav` + rung + thông báo max) |
-| 13 | `gdrive_search` | Tìm tệp trong Google Drive `5 TB` |
-| 14 | `gsheet_tool` | Đọc / ghi thêm dòng vào Google Sheets |
-| 15 | `gdoc_tool` | Đọc / ghi thêm nội dung vào Google Docs |
-| 16 | `web_search` | Tra cứu web thời gian thực (DuckDuckGo Lite + Wikipedia, timeout `4.5s`, `<= 450` ký tự) |
-| 17 | `memory_manage` | Trí nhớ cá nhân dài hạn (`save` / `recall` / `list` / `delete`) |
-| 18 | `pc_control` | Điều khiển nhiều máy tính Linux (`list_pcs`, `status`, `play_youtube`, `open`, `close_app`, `open_file`, `web_search`, `clipboard`, `read_clipboard`, `brightness`, `focus_mode`, `notify`, `volume`, `media`, `power`, `find_file`) |
+| 10 | `phone_volume` | Chỉnh âm lượng Mi 10S (`0–100%`) theo từng kênh: `music`, `ring`, `alarm`, `notification`, `call` |
+| 11 | `phone_utility` | Tiện ích điện thoại tự động 100%: `device_health` (pin/RAM/bộ nhớ/Bluetooth/IP), `silent_mode` (`silent`/`normal`/`loud`), `send_notification` (kèm nút mở link), `toast`, `copy_clipboard`, `vibrate` |
+| 12 | `note_manage` | Lưu / xem / xóa ghi chú nhanh (đồng bộ với Companion App) |
+| 13 | `reminder_set` | Hẹn nhắc việc (đổ chuông `0.0 dB alarm.wav` + rung + thông báo max) |
+| 14 | `gdrive_search` | Tìm tệp trong Google Drive `5 TB` |
+| 15 | `gsheet_tool` | Đọc / ghi thêm dòng vào Google Sheets |
+| 16 | `gdoc_tool` | Đọc / ghi thêm nội dung vào Google Docs |
+| 17 | `web_search` | Tra cứu web thời gian thực (DuckDuckGo Lite + Wikipedia, timeout `4.5s`, `<= 450` ký tự) |
+| 18 | `memory_manage` | Trí nhớ cá nhân dài hạn (`save` / `recall` / `list` / `delete`) |
+| 19 | `pc_control` | Điều khiển nhiều máy tính Linux (`list_pcs`, `status`, `play_youtube`, `open`, `close_app`, `open_file`, `web_search`, `clipboard`, `read_clipboard`, `brightness`, `focus_mode`, `notify`, `volume`, `media`, `power`, `find_file`) |
