@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Safe LAN/Tailscale PC Control Agent for Xiaozhi Robot (Ubuntu GNOME).
+"""Universal Linux Multi-PC Control Agent for Xiaozhi Robot (Wayland/X11, PipeWire/Pulse/ALSA).
 
 Listens on HTTP 0.0.0.0:8765 (Bearer token protected) and UDP 0.0.0.0:8766 (auto-discovery).
 """
@@ -25,22 +25,24 @@ PC_NAME = os.environ.get("PC_AGENT_NAME", socket.gethostname()).strip() or "linu
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 HOME_DIR = os.path.expanduser("~")
 
-APP_COMMANDS: dict[str, list[str]] = {
-    "chrome": ["google-chrome"],
-    "google chrome": ["google-chrome"],
-    "trình duyệt": ["google-chrome"],
-    "browser": ["google-chrome"],
-    "firefox": ["firefox"],
-    "code": ["code"],
-    "vscode": ["code"],
-    "vs code": ["code"],
-    "terminal": ["kitty"],
-    "kitty": ["kitty"],
-    "files": ["nautilus"],
-    "thư mục": ["nautilus"],
-    "settings": ["gnome-control-center"],
-    "cài đặt": ["gnome-control-center"],
+APP_CANDIDATES: dict[str, list[list[str]]] = {
+    "chrome": [["google-chrome"], ["google-chrome-stable"], ["chromium"], ["chromium-browser"], ["brave-browser"]],
+    "google chrome": [["google-chrome"], ["google-chrome-stable"], ["chromium"]],
+    "trình duyệt": [["google-chrome"], ["firefox"], ["chromium"], ["brave-browser"]],
+    "browser": [["google-chrome"], ["firefox"], ["chromium"], ["brave-browser"]],
+    "firefox": [["firefox"]],
+    "code": [["code"], ["codium"]],
+    "vscode": [["code"], ["codium"]],
+    "vs code": [["code"], ["codium"]],
+    "terminal": [["kitty"], ["gnome-terminal"], ["konsole"], ["alacritty"], ["xfce4-terminal"], ["x-terminal-emulator"]],
+    "kitty": [["kitty"]],
+    "files": [["nautilus"], ["dolphin"], ["thunar"], ["nemo"], ["xdg-open", HOME_DIR]],
+    "thư mục": [["nautilus"], ["dolphin"], ["thunar"], ["nemo"], ["xdg-open", HOME_DIR]],
+    "settings": [["gnome-control-center"], ["systemsettings"], ["xfce4-settings-manager"]],
+    "cài đặt": [["gnome-control-center"], ["systemsettings"], ["xfce4-settings-manager"]],
 }
+_SHUTDOWN_LOCK = threading.Lock()
+_SHUTDOWN_TIMER: threading.Timer | None = None
 
 SHORTCUT_URLS: dict[str, str] = {
     "youtube": "https://www.youtube.com",
@@ -78,10 +80,14 @@ def _load_token() -> str:
 def _desktop_env() -> dict[str, str]:
     env = os.environ.copy()
     uid = os.getuid()
+    runtime_dir = env.get("XDG_RUNTIME_DIR") or f"/run/user/{uid}"
+    env["XDG_RUNTIME_DIR"] = runtime_dir
+    env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={runtime_dir}/bus")
     env.setdefault("DISPLAY", ":0")
-    env.setdefault("WAYLAND_DISPLAY", "wayland-0")
-    env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
-    env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{uid}/bus")
+    if "WAYLAND_DISPLAY" not in env:
+        socks = sorted(glob.glob(os.path.join(runtime_dir, "wayland-[0-9]")))
+        if socks:
+            env["WAYLAND_DISPLAY"] = os.path.basename(socks[0])
     return env
 
 
@@ -141,12 +147,12 @@ def action_open(target: str) -> str:
         subprocess.Popen(["xdg-open", t], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return f"Đã mở trang web trên máy tính."
 
-    if low in APP_COMMANDS:
-        cmd = APP_COMMANDS[low]
-        if shutil.which(cmd[0]):
-            subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            return f"Đã mở {t} trên máy tính."
-        return f"Máy tính chưa cài đặt {cmd[0]}."
+    if low in APP_CANDIDATES:
+        for cmd in APP_CANDIDATES[low]:
+            if shutil.which(cmd[0]):
+                subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return f"Đã mở {t} trên máy tính."
+        return f"Máy tính chưa cài đặt ứng dụng phù hợp cho '{t}'."
 
     # Allow YouTube search directly on laptop browser if user says "mở youtube <từ khóa>"
     if low.startswith("youtube "):
@@ -160,26 +166,57 @@ def action_open(target: str) -> str:
 
 
 def action_volume(value: str) -> str:
+    """Universal Linux volume control: PipeWire (wpctl) -> PulseAudio (pactl) -> ALSA (amixer)."""
     v = str(value).strip().lower()
     env = _desktop_env()
-    if not shutil.which("wpctl"):
-        return "Máy tính không có wpctl để chỉnh âm lượng."
+    has_wpctl = bool(shutil.which("wpctl"))
+    has_pactl = bool(shutil.which("pactl"))
+    has_amixer = bool(shutil.which("amixer"))
+    if not (has_wpctl or has_pactl or has_amixer):
+        return "Máy tính chưa có công cụ chỉnh âm lượng (wpctl/pactl/amixer)."
+
     if v in ("mute", "tắt tiếng", "im lặng"):
-        subprocess.run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "1"], env=env, timeout=4)
+        if has_wpctl:
+            subprocess.run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "1"], env=env, timeout=4)
+        elif has_pactl:
+            subprocess.run(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "1"], env=env, timeout=4)
+        else:
+            subprocess.run(["amixer", "sset", "Master", "mute"], env=env, timeout=4)
         return "Đã tắt tiếng loa máy tính."
     if v in ("unmute", "bật tiếng"):
-        subprocess.run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0"], env=env, timeout=4)
+        if has_wpctl:
+            subprocess.run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0"], env=env, timeout=4)
+        elif has_pactl:
+            subprocess.run(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "0"], env=env, timeout=4)
+        else:
+            subprocess.run(["amixer", "sset", "Master", "unmute"], env=env, timeout=4)
         return "Đã bật tiếng loa máy tính."
     if v in ("up", "tăng", "+"):
-        subprocess.run(["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "10%+"], env=env, timeout=4)
+        if has_wpctl:
+            subprocess.run(["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "10%+"], env=env, timeout=4)
+        elif has_pactl:
+            subprocess.run(["pactl", "set-sink-volume", "@DEFAULT_SINK@", "+10%"], env=env, timeout=4)
+        else:
+            subprocess.run(["amixer", "sset", "Master", "10%+"], env=env, timeout=4)
         return "Đã tăng âm lượng máy tính thêm 10%."
     if v in ("down", "giảm", "-"):
-        subprocess.run(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "10%-"], env=env, timeout=4)
+        if has_wpctl:
+            subprocess.run(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "10%-"], env=env, timeout=4)
+        elif has_pactl:
+            subprocess.run(["pactl", "set-sink-volume", "@DEFAULT_SINK@", "-10%"], env=env, timeout=4)
+        else:
+            subprocess.run(["amixer", "sset", "Master", "10%-"], env=env, timeout=4)
         return "Đã giảm âm lượng máy tính 10%."
     try:
         pct = max(0, min(100, int(float(v.replace("%", "")))))
-        subprocess.run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0"], env=env, timeout=4)
-        subprocess.run(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{pct}%"], env=env, timeout=4)
+        if has_wpctl:
+            subprocess.run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0"], env=env, timeout=4)
+            subprocess.run(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{pct}%"], env=env, timeout=4)
+        elif has_pactl:
+            subprocess.run(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "0"], env=env, timeout=4)
+            subprocess.run(["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{pct}%"], env=env, timeout=4)
+        else:
+            subprocess.run(["amixer", "sset", "Master", f"{pct}%", "unmute"], env=env, timeout=4)
         return f"Đã đặt âm lượng máy tính thành {pct}%."
     except ValueError:
         return "Giá trị âm lượng không hợp lệ (nhập 0 đến 100, hoặc mute/up/down)."
@@ -207,6 +244,7 @@ def action_media(value: str) -> str:
 
 
 def action_power(target: str, value: str) -> str:
+    global _SHUTDOWN_TIMER
     t = target.strip().lower()
     env = _desktop_env()
     if t in ("lock", "khóa", "khóa màn hình"):
@@ -216,17 +254,27 @@ def action_power(target: str, value: str) -> str:
         threading.Timer(1.5, lambda: subprocess.Popen(["systemctl", "suspend"], env=env)).start()
         return "Máy tính sẽ chuyển sang chế độ ngủ ngay bây giờ."
     if t in ("cancel_shutdown", "hủy tắt máy"):
-        subprocess.run(["shutdown", "-c"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4)
-        return "Đã hủy lịch tắt máy tính."
+        with _SHUTDOWN_LOCK:
+            if _SHUTDOWN_TIMER is not None:
+                _SHUTDOWN_TIMER.cancel()
+                _SHUTDOWN_TIMER = None
+                return "Đã hủy lịch tắt máy tính."
+        return "Hiện không có lịch hẹn tắt máy nào."
     if t in ("shutdown", "tắt máy"):
         try:
             mins = max(1, min(240, int(float(value or "1"))))
         except ValueError:
             mins = 1
-        res = subprocess.run(["shutdown", "-h", f"+{mins}"], capture_output=True, text=True, timeout=4)
-        if res.returncode == 0:
-            return f"Đã hẹn tắt máy tính sau {mins} phút (có thể nói hủy tắt máy để dừng)."
-        return "Không đủ quyền hẹn tắt máy (cần chạy bằng quyền phù hợp)."
+        with _SHUTDOWN_LOCK:
+            if _SHUTDOWN_TIMER is not None:
+                _SHUTDOWN_TIMER.cancel()
+            _SHUTDOWN_TIMER = threading.Timer(
+                mins * 60.0,
+                lambda: subprocess.Popen(["systemctl", "poweroff"], env=env),
+            )
+            _SHUTDOWN_TIMER.daemon = True
+            _SHUTDOWN_TIMER.start()
+        return f"Đã hẹn tắt máy tính sau {mins} phút (có thể nói hủy tắt máy để dừng)."
     return "Lệnh nguồn hợp lệ: lock, suspend, shutdown, cancel_shutdown."
 
 
@@ -445,6 +493,16 @@ def action_focus_mode(value: str) -> str:
         banner_val = "false" if enable else "true"
         subprocess.run(
             ["gsettings", "set", "org.gnome.desktop.notifications", "show-banners", banner_val],
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
+        )
+    elif shutil.which("dunstctl"):
+        subprocess.run(
+            ["dunstctl", "set-paused", "true" if enable else "false"],
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
+        )
+    elif shutil.which("makoctl"):
+        subprocess.run(
+            ["makoctl", "mode", "-a" if enable else "-r", "do-not-disturb"],
             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
         )
     if enable:

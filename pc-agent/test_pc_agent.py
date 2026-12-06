@@ -42,6 +42,14 @@ class TestPcAgent(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertIn("không hợp lệ", res["message"])
 
+    def test_shutdown_schedule_and_cancel(self):
+        code, res = pc_agent.dispatch_command({"action": "power", "target": "shutdown", "value": "60"})
+        self.assertEqual(code, 200)
+        self.assertIn("sau 60 phút", res["message"])
+        code2, res2 = pc_agent.dispatch_command({"action": "power", "target": "cancel_shutdown"})
+        self.assertEqual(code2, 200)
+        self.assertIn("Đã hủy lịch tắt máy", res2["message"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -38,3 +38,22 @@ EOF
 systemctl --user daemon-reload
 systemctl --user enable --now xiaozhi-pc-agent.service
 echo "Xiaozhi PC Agent ($PC_NAME) started on port 8765 (UDP discovery 8766)."
+echo ""
+echo "Optional desktop utilities check:"
+for tool in xdg-open yt-dlp playerctl brightnessctl notify-send; do
+  if command -v "$tool" >/dev/null 2>&1; then
+    echo "  [OK] $tool"
+  else
+    echo "  [MISSING - optional] $tool"
+  fi
+done
+if command -v wpctl >/dev/null 2>&1 || command -v pactl >/dev/null 2>&1 || command -v amixer >/dev/null 2>&1; then
+  echo "  [OK] audio control (wpctl/pactl/amixer)"
+else
+  echo "  [MISSING - optional] wpctl/pactl/amixer"
+fi
+if command -v wl-copy >/dev/null 2>&1 || command -v xclip >/dev/null 2>&1 || command -v xsel >/dev/null 2>&1; then
+  echo "  [OK] clipboard (wl-copy/xclip/xsel)"
+else
+  echo "  [MISSING - optional] wl-copy/xclip/xsel"
+fi
