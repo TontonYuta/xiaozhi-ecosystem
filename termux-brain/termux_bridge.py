@@ -561,6 +561,7 @@ def tool_phone_notifications(arguments: dict[str, Any]) -> str:
         if not isinstance(items, list) or not items:
             return "Hiện không có thông báo mới nào trên điện thoại."
         lines = []
+        seen: set[str] = set()
         for it in items:
             pkg = str(it.get("packageName", "")).strip()
             title = str(it.get("title", "")).strip()
@@ -568,14 +569,21 @@ def tool_phone_notifications(arguments: dict[str, Any]) -> str:
             if not title and not content:
                 continue
             haystack = f"{pkg} {title} {content}".lower()
-            # Skip Xiaozhi's own persistent Termux service notification unless specifically asked
-            if not app_filter and ("com.termux" in pkg.lower() and "xiaozhi" in haystack):
+            # Skip Termux/Termux:API internal & error notifications unless specifically asked
+            if not app_filter and (
+                pkg.lower() in ("com.termux", "com.termux.api")
+                or "termux:api error" in haystack
+            ):
                 continue
             if app_filter and app_filter not in haystack:
                 continue
             app_short = pkg.split(".")[-1] if pkg else ""
             prefix = f"[{app_short}] " if app_short and app_short.lower() not in title.lower() else ""
-            lines.append(f"{prefix}{title}: {content}".strip(": "))
+            entry = f"{prefix}{title}: {content}".strip(": ")
+            if entry in seen:
+                continue
+            seen.add(entry)
+            lines.append(entry)
             if len(lines) >= limit:
                 break
         if not lines:
