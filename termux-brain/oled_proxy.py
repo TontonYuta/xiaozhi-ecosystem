@@ -37,8 +37,43 @@ def _load_token() -> str:
     return ""
 
 
-def discover_pc_agent(timeout: float = 1.0) -> tuple[str, int] | None:
-    """Broadcast XIAOZHI_PC_DISCOVER on UDP :8766 to locate an active PC Agent."""
+def _broadcast_targets() -> list[str]:
+    targets: list[str] = ["255.255.255.255"]
+    try:
+        import re
+        import subprocess
+        out = subprocess.check_output(["ip", "-4", "addr", "show"], text=True, timeout=2)
+        for m in re.finditer(r"\bbrd\s+(\d+\.\d+\.\d+\.\d+)", out):
+            b = m.group(1)
+            if b not in targets and not b.startswith("127."):
+                targets.insert(0, b)
+    except Exception:
+        pass
+    return targets
+
+
+def _load_env_var(name: str) -> str:
+    val = os.environ.get(name, "").strip()
+    if val:
+        return val
+    env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+    if os.path.exists(env_path):
+        try:
+            with open(env_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    k, v = line.split("=", 1)
+                    if k.strip() == name:
+                        return v.strip().strip("'\"")
+        except Exception:
+            pass
+    return ""
+
+
+def discover_pc_agent(timeout: float = 0.9) -> tuple[str, int] | None:
+    """Broadcast XIAOZHI_PC_DISCOVER to all local subnet broadcasts on UDP :8766."""
     global _CACHED_AGENT
     now = time.monotonic()
     if _CACHED_AGENT and (now - _CACHED_AGENT[2]) < _CACHE_TTL_S:
@@ -48,7 +83,11 @@ def discover_pc_agent(timeout: float = 1.0) -> tuple[str, int] | None:
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
     sock.settimeout(timeout)
     try:
-        sock.sendto(b"XIAOZHI_PC_DISCOVER", ("255.255.255.255", DISCOVERY_PORT))
+        for dst in _broadcast_targets():
+            try:
+                sock.sendto(b"XIAOZHI_PC_DISCOVER", (dst, DISCOVERY_PORT))
+            except OSError:
+                pass
         data, addr = sock.recvfrom(256)
         text = data.decode("utf-8", errors="ignore").strip()
         if text.startswith("XIAOZHI_PC_AGENT:"):
@@ -60,6 +99,13 @@ def discover_pc_agent(timeout: float = 1.0) -> tuple[str, int] | None:
         pass
     finally:
         sock.close()
+
+    fallback = _load_env_var("PC_AGENT_URL").rstrip("/")
+    if fallback:
+        from urllib.parse import urlparse
+        u = urlparse(fallback)
+        if u.hostname:
+            return u.hostname, u.port or 8765
     return None
 
 
