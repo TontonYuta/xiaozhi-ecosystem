@@ -16,6 +16,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from backends import BaseBackend, get_backend
+from media.stream_manager import start_oled_stream, stop_oled_stream
 
 HOST = os.environ.get("PC_AGENT_HOST", "0.0.0.0")
 PORT = int(os.environ.get("PC_AGENT_PORT", "8765"))
@@ -70,6 +71,8 @@ def dispatch_command(payload: dict, backend: BaseBackend | None = None) -> tuple
         "media": lambda: b.media(value or target),
         "power": lambda: b.power(target or value, value),
         "find_file": lambda: b.find_file(target or value),
+        "oled_video": lambda: start_oled_stream(target or value, value if target else "sync"),
+        "oled_video_stop": lambda: stop_oled_stream(),
     }
     fn = routes.get(act)
     if fn is None:

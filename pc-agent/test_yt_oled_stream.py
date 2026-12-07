@@ -48,3 +48,28 @@ def test_ffmpeg_generates_exact_1024_byte_monob_frames():
     out = subprocess.check_output(cmd)
     assert len(out) >= 1024 * 2
     assert len(out) % 1024 == 0
+
+
+def test_stream_manager_never_hardcodes_volume(monkeypatch):
+    from media import stream_manager
+    captured = {}
+
+    class DummyProc:
+        def poll(self):
+            return None
+        def send_signal(self, _sig):
+            pass
+        def wait(self, timeout=None):
+            return 0
+
+    def fake_popen(cmd, **_kwargs):
+        captured["cmd"] = cmd
+        return DummyProc()
+
+    monkeypatch.setattr(stream_manager.subprocess, "Popen", fake_popen)
+    msg = stream_manager.start_oled_stream("Video bat ky", mode="video")
+    assert "Video bat ky" in msg
+    assert "--volume" not in captured["cmd"]
+    assert "--mode" in captured["cmd"] and "video" in captured["cmd"]
+    assert "Đã dừng" in stream_manager.stop_oled_stream()
+    assert "Thiếu tên" in stream_manager.start_oled_stream("   ")

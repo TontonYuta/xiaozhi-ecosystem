@@ -246,11 +246,11 @@ TOOLS = [
     },
     {
         "name": "pc_control",
-        "description": "CHỈ dùng khi người dùng ra lệnh điều khiển MÁY TÍNH / LAPTOP (hỗ trợ nhiều máy Linux): xem máy online (list_pcs), trạng thái (status), phát thẳng video/nhạc YouTube (play_youtube), mở app/web (open), đóng app (close_app), mở tệp (open_file), tìm Google (web_search), copy vào clipboard (clipboard), đọc đoạn vừa Ctrl+C trên máy tính để dịch/giải thích/tóm tắt (read_clipboard), chỉnh độ sáng màn hình (brightness: 5-100/up/down), chế độ tập trung (focus_mode: on/off), gửi thông báo (notify), âm lượng (volume), media (media), nguồn (power), tìm tệp (find_file).",
+        "description": "CHỈ dùng khi người dùng ra lệnh điều khiển MÁY TÍNH / LAPTOP hoặc chiếu video YouTube lên màn hình OLED robot: xem máy online (list_pcs), trạng thái (status), phát thẳng video/nhạc YouTube trên máy tính (play_youtube), chiếu video YouTube lên màn hình OLED robot (oled_video: target=tên/link video, value=sync/video/audio, không đổi âm lượng), dừng chiếu video OLED (oled_video_stop), mở app/web (open), đóng app (close_app), mở tệp (open_file), tìm Google (web_search), copy vào clipboard (clipboard), đọc đoạn vừa Ctrl+C trên máy tính để dịch/giải thích/tóm tắt (read_clipboard), chỉnh độ sáng màn hình (brightness: 5-100/up/down), chế độ tập trung (focus_mode: on/off), gửi thông báo (notify), âm lượng (volume), media (media), nguồn (power), tìm tệp (find_file).",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "description": "list_pcs, status, play_youtube, open, close_app, open_file, web_search, clipboard, read_clipboard, brightness, focus_mode, notify, volume, media, power, hoặc find_file."},
+                "action": {"type": "string", "description": "list_pcs, status, play_youtube, oled_video, oled_video_stop, open, close_app, open_file, web_search, clipboard, read_clipboard, brightness, focus_mode, notify, volume, media, power, hoặc find_file."},
                 "target": {"type": "string", "description": "Tên video/bài YouTube, tên app/web, tên tệp, hoặc lệnh nguồn (lock/suspend/shutdown)."},
                 "value": {"type": "string", "description": "Nội dung copy/thông báo, số % âm lượng/độ sáng, on/off, số phút tắt máy, hoặc lệnh media."},
                 "device": {"type": "string", "description": "Tên máy tính cụ thể (tùy chọn, bỏ trống để dùng máy mặc định)."},
