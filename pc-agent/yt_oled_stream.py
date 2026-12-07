@@ -130,7 +130,8 @@ def prepare_media_files(query_or_url: str, need_audio: bool) -> tuple[str, str, 
             conv_cmd = [
                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                 "-i", video_path,
-                "-vn", "-ar", "24000", "-ac", "1", "-b:a", "96k",
+                "-vn", "-af", "highpass=f=180,volume=-4dB,alimiter=limit=0.85",
+                "-ar", "24000", "-ac", "1", "-b:a", "96k",
                 "-write_xing", "0", "-id3v2_version", "0",
                 mp3_path,
             ]
