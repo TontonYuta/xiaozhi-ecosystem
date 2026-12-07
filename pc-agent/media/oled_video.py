@@ -107,20 +107,15 @@ def stream_demo_video(ip: str, fps: int = 15, duration: float = 5.0) -> int:
     return frames
 
 
-def stream_video_file(
-    video_path: str,
+def stream_raw_video_stdout(
+    stdout_stream,
     ip: str,
     fps: int = 15,
-    contrast: float = 1.35,
-    invert: bool = False,
-    duration: float | None = None,
+    pace_in_python: bool = True,
 ) -> int:
-    """Stream a local/cached video file to robot OLED via UDP :8890."""
+    """Read 1024-byte monob frames from an ffmpeg stdout pipe and push via UDP :8890."""
     print(f"[Video] Streaming OLED 128x64 to {ip}:{UDP_PORT} @ {fps} FPS (Ctrl+C to stop)", flush=True)
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    ff_cmd = build_video_ffmpeg_cmd(video_path, fps=fps, contrast=contrast, invert=invert, duration=duration, realtime_flag=True)
-    proc = subprocess.Popen(ff_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-
     stop_requested = False
 
     def handle_sig(_signum: int, _frame: object) -> None:
@@ -131,23 +126,52 @@ def stream_video_file(
     old_sigterm = signal.signal(signal.SIGTERM, handle_sig)
 
     frames = 0
+    interval = 1.0 / max(1, fps)
+    next_tick = time.monotonic()
     try:
-        assert proc.stdout is not None
         while not stop_requested:
-            raw = proc.stdout.read(FRAME_BYTES)
+            raw = stdout_stream.read(FRAME_BYTES)
             if len(raw) < FRAME_BYTES:
                 break
+            if pace_in_python:
+                now = time.monotonic()
+                if frames == 0:
+                    next_tick = now
+                else:
+                    next_tick += interval
+                    delay = next_tick - now
+                    if delay > 0:
+                        time.sleep(delay)
+                    elif delay < -0.5:
+                        next_tick = now
             sock.sendto(MAGIC_FRAME + raw, (ip, UDP_PORT))
             frames += 1
     finally:
         signal.signal(signal.SIGINT, old_sigint)
         signal.signal(signal.SIGTERM, old_sigterm)
+        send_video_stop(sock, ip)
+        sock.close()
+    print(f"[Video] Done ({frames} frames sent, robot face restored).", flush=True)
+    return frames
+
+
+def stream_video_file(
+    video_path: str,
+    ip: str,
+    fps: int = 15,
+    contrast: float = 1.35,
+    invert: bool = False,
+    duration: float | None = None,
+) -> int:
+    """Stream a local/cached video file to robot OLED via UDP :8890."""
+    ff_cmd = build_video_ffmpeg_cmd(video_path, fps=fps, contrast=contrast, invert=invert, duration=duration, realtime_flag=True)
+    proc = subprocess.Popen(ff_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        assert proc.stdout is not None
+        return stream_raw_video_stdout(proc.stdout, ip=ip, fps=fps, pace_in_python=False)
+    finally:
         proc.terminate()
         try:
             proc.wait(timeout=2)
         except Exception:
             proc.kill()
-        send_video_stop(sock, ip)
-        sock.close()
-    print(f"[Video] Done ({frames} frames sent, robot face restored).", flush=True)
-    return frames

@@ -43,29 +43,50 @@ def extract_clean_mp3(cache_key: str, src_path: str, anti_crackle: bool = True) 
 
 
 class RobotAudioSession:
-    """Manages an isolated HTTP MP3 stream + playback lifecycle on the robot speaker."""
+    """Manages an isolated HTTP MP3 stream (static or live-growing file) on the robot speaker."""
 
-    def __init__(self, robot_ip: str, mp3_path: str, volume: int | None = None) -> None:
+    def __init__(
+        self,
+        robot_ip: str,
+        mp3_path: str,
+        volume: int | None = None,
+        done_event: threading.Event | None = None,
+    ) -> None:
         self.robot_ip = robot_ip
         self.mp3_path = mp3_path
         self.volume = volume
+        self.done_event = done_event
         self._server: http.server.ThreadingHTTPServer | None = None
         self.audio_url: str = ""
 
     def _start_http_server(self) -> int:
-        with open(self.mp3_path, "rb") as f:
-            mp3_bytes = f.read()
+        mp3_path = self.mp3_path
+        done_event = self.done_event
 
         class Mp3Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self) -> None:
                 self.send_response(200)
                 self.send_header("Content-Type", "audio/mpeg")
-                self.send_header("Content-Length", str(len(mp3_bytes)))
+                if done_event is None and os.path.exists(mp3_path):
+                    self.send_header("Content-Length", str(os.path.getsize(mp3_path)))
                 self.send_header("Connection", "close")
                 self.end_headers()
+                pos = 0
                 try:
-                    self.wfile.write(mp3_bytes)
-                except (BrokenPipeError, ConnectionResetError):
+                    while True:
+                        if os.path.exists(mp3_path):
+                            with open(mp3_path, "rb") as f:
+                                f.seek(pos)
+                                chunk = f.read(16384)
+                            if chunk:
+                                pos += len(chunk)
+                                self.wfile.write(chunk)
+                                self.wfile.flush()
+                                continue
+                        if done_event is None or done_event.is_set():
+                            break
+                        time.sleep(0.05)
+                except (BrokenPipeError, ConnectionResetError, OSError):
                     pass
 
             def log_message(self, format: str, *args: object) -> None:
@@ -75,6 +96,17 @@ class RobotAudioSession:
         port = self._server.server_address[1]
         threading.Thread(target=self._server.serve_forever, daemon=True).start()
         return port
+
+    def wait_for_min_bytes(self, min_bytes: int = 32768, timeout: float = 12.0) -> bool:
+        """Wait until the live-growing MP3 file has enough bytes for robot playback."""
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < timeout:
+            if os.path.exists(self.mp3_path) and os.path.getsize(self.mp3_path) >= min_bytes:
+                return True
+            if self.done_event and self.done_event.is_set():
+                return os.path.exists(self.mp3_path) and os.path.getsize(self.mp3_path) > 0
+            time.sleep(0.1)
+        return os.path.exists(self.mp3_path) and os.path.getsize(self.mp3_path) > 0
 
     def start(self, wait_for_playback_sec: float = 8.0) -> bool:
         """Start audio playback on robot speaker; optionally wait until is_playing==true."""

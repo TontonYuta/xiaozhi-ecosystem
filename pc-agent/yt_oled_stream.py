@@ -1,27 +1,28 @@
 #!/usr/bin/env python3
-"""Thin CLI composing independent Xiaozhi audio and OLED video streaming modules.
+"""Thin CLI composing independent Xiaozhi live-pipe audio and OLED video modules.
 
-Modes:
-  --mode video : OLED 128x64 1-bit live video only (UDP :8890)
-  --mode audio : Robot speaker MP3 audio only (HTTP + /api/control)
-  --mode sync  : Synced OLED video + robot speaker audio (default)
-
-Examples:
-  python3 yt_oled_stream.py "Bad Apple" --mode video
-  python3 yt_oled_stream.py "Nếu Em Còn Tồn Tại" --mode audio --volume 42
-  python3 yt_oled_stream.py "Nếu Em Còn Tồn Tại" --mode sync --volume 42
-  python3 yt_oled_stream.py --demo
+Starts streaming in ~3-5 seconds even for multi-hour YouTube videos (zero full-file wait).
+Never hardcodes songs or robot volume.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
+import subprocess
 import sys
+import threading
 
-from media.audio_streamer import RobotAudioSession, extract_clean_mp3
-from media.oled_video import UDP_PORT, stream_demo_video, stream_video_file
+from media.audio_streamer import ANTI_CRACKLE_AF, RobotAudioSession
+from media.oled_video import (
+    OLED_H,
+    OLED_W,
+    UDP_PORT,
+    stream_demo_video,
+    stream_raw_video_stdout,
+)
 from media.robot_client import discover_robot_ip
-from media.yt_resolver import resolve_media_source
+from media.yt_resolver import CACHE_DIR, open_ytdlp_pipe, resolve_live_target
 
 
 def run_stream(
@@ -37,31 +38,100 @@ def run_stream(
     need_audio = mode in ("audio", "sync")
     need_video = mode in ("video", "sync")
 
-    cache_key, title, media_path = resolve_media_source(query_or_url, need_audio=need_audio)
-    print(f"[Xiaozhi Media] Title: {title} | Mode: {mode}", flush=True)
+    cache_key, title, target, is_local = resolve_live_target(query_or_url)
+    print(f"[Xiaozhi Media] Title: {title} | Mode: {mode} (live-pipe)", flush=True)
 
-    audio_session: RobotAudioSession | None = None
+    ytdlp_proc: subprocess.Popen | None = None
+    if is_local:
+        ff_in = target
+        ff_stdin = None
+    else:
+        ytdlp_proc = open_ytdlp_pipe(target, need_audio=need_audio)
+        ff_in = "pipe:0"
+        ff_stdin = ytdlp_proc.stdout
+
+    mp3_path = os.path.join(CACHE_DIR, f"{cache_key}_live.mp3")
+    if need_audio and os.path.exists(mp3_path):
+        try:
+            os.remove(mp3_path)
+        except OSError:
+            pass
+
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", ff_in]
+    if need_video:
+        vf_parts = [
+            f"fps={fps}",
+            f"scale={OLED_W}:{OLED_H}:force_original_aspect_ratio=decrease",
+            f"pad={OLED_W}:{OLED_H}:(ow-iw)/2:(oh-ih)/2:black",
+            "format=gray",
+            f"eq=contrast={contrast:.2f}",
+        ]
+        if invert:
+            vf_parts.append("negate")
+        vf_parts.append("format=monob")
+        cmd += ["-map", "0:v:0", "-an"]
+        if duration and duration > 0:
+            cmd += ["-t", str(duration)]
+        cmd += ["-vf", ",".join(vf_parts), "-f", "rawvideo", "-pix_fmt", "monob", "pipe:1"]
+
     if need_audio:
-        mp3_path = extract_clean_mp3(cache_key, media_path, anti_crackle=True)
-        audio_session = RobotAudioSession(ip, mp3_path, volume=volume)
+        cmd += ["-map", "0:a:0", "-vn"]
+        if duration and duration > 0:
+            cmd += ["-t", str(duration)]
+        cmd += [
+            "-af", ANTI_CRACKLE_AF,
+            "-ar", "24000", "-ac", "1", "-b:a", "96k",
+            "-write_xing", "0", "-id3v2_version", "0",
+            "-f", "mp3", mp3_path,
+        ]
 
+    ff_proc = subprocess.Popen(
+        cmd,
+        stdin=ff_stdin,
+        stdout=subprocess.PIPE if need_video else subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    if ytdlp_proc and ytdlp_proc.stdout:
+        ytdlp_proc.stdout.close()
+
+    done_event = threading.Event()
+    audio_session: RobotAudioSession | None = None
     frames = 0
+
+    def _watch_ff() -> None:
+        ff_proc.wait()
+        done_event.set()
+
+    threading.Thread(target=_watch_ff, daemon=True).start()
+
     try:
-        if audio_session:
-            try:
-                audio_session.start(wait_for_playback_sec=8.0)
-            except Exception as e:
-                print(f"[Audio] Warning: failed to start robot speaker ({e})", flush=True)
+        if need_audio:
+            audio_session = RobotAudioSession(ip, mp3_path, volume=volume, done_event=done_event)
+            if audio_session.wait_for_min_bytes(min_bytes=24576, timeout=15.0):
+                try:
+                    audio_session.start(wait_for_playback_sec=6.0)
+                except Exception as e:
+                    print(f"[Audio] Warning: failed to start robot speaker ({e})", flush=True)
+                    audio_session = None
+            else:
+                print("[Audio] Warning: no audio bytes produced, continuing video only.", flush=True)
                 audio_session = None
 
         if need_video:
-            frames = stream_video_file(
-                media_path, ip=ip, fps=fps, contrast=contrast, invert=invert, duration=duration
-            )
+            assert ff_proc.stdout is not None
+            frames = stream_raw_video_stdout(ff_proc.stdout, ip=ip, fps=fps, pace_in_python=True)
         elif audio_session:
-            print("[Audio] Playing audio-only on robot speaker (Ctrl+C to stop)...", flush=True)
+            print("[Audio] Playing live audio-only on robot speaker...", flush=True)
             audio_session.wait_until_finished(max_duration=duration)
     finally:
+        done_event.set()
+        for p in (ff_proc, ytdlp_proc):
+            if p:
+                p.terminate()
+                try:
+                    p.wait(timeout=2)
+                except Exception:
+                    p.kill()
         if audio_session:
             audio_session.stop()
 
@@ -69,7 +139,7 @@ def run_stream(
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Xiaozhi modular OLED video & robot audio streamer.")
+    ap = argparse.ArgumentParser(description="Xiaozhi live-pipe OLED video & robot audio streamer.")
     ap.add_argument("query", nargs="?", help="YouTube URL, search query, or local media path")
     ap.add_argument("--ip", help="Robot IP (auto-discovered if omitted)")
     ap.add_argument("--mode", choices=["video", "audio", "sync"], default="sync", help="Stream mode (default: sync)")

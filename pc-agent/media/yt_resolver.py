@@ -20,13 +20,16 @@ def ytdlp_base_cmd() -> list[str]:
     return cmd
 
 
-def resolve_media_source(query_or_url: str, need_audio: bool = True) -> tuple[str, str, str]:
-    """Download/cache media file and return (cache_key, title, local_media_path)."""
+def resolve_live_target(query_or_url: str) -> tuple[str, str, str, bool]:
+    """Resolve YouTube URL/query or local path WITHOUT downloading the full video.
+
+    Returns (cache_key, title, target_or_path, is_local_file).
+    """
     os.makedirs(CACHE_DIR, exist_ok=True)
     if os.path.exists(query_or_url):
         title = os.path.basename(query_or_url)
         key = hashlib.md5(os.path.abspath(query_or_url).encode()).hexdigest()[:12]
-        return key, title, query_or_url
+        return key, title, query_or_url, True
 
     target = query_or_url if re.match(r"^https?://", query_or_url) else f"ytsearch1:{query_or_url}"
     info_cmd = ytdlp_base_cmd() + ["--print", "%(id)s\t%(title)s", "--skip-download", target]
@@ -37,17 +40,11 @@ def resolve_media_source(query_or_url: str, need_audio: bool = True) -> tuple[st
     else:
         title = query_or_url
         key = hashlib.md5(target.encode()).hexdigest()[:12]
+    return key, title, target, False
 
-    ext = "mp4"
-    media_path = os.path.join(CACHE_DIR, f"{key}.{ext}")
-    if not os.path.exists(media_path) or os.path.getsize(media_path) < 10_000:
-        print(f"[Media] Downloading 360p source: {title} ...", flush=True)
-        fmt = (
-            "b[height<=360][ext=mp4]/bv*[height<=360]+ba/b[height<=480]/b"
-            if need_audio
-            else "bv*[height<=360]/b[height<=360]/b"
-        )
-        dl_cmd = ytdlp_base_cmd() + ["-q", "-f", fmt, "--merge-output-format", "mp4", "-o", media_path, target]
-        subprocess.check_call(dl_cmd, stderr=subprocess.DEVNULL)
 
-    return key, title, media_path
+def open_ytdlp_pipe(target: str, need_audio: bool = True) -> subprocess.Popen:
+    """Start yt-dlp streaming progressive video (+audio) directly to stdout."""
+    fmt = "18/b[height<=360][ext=mp4]/b[height<=480]/b" if need_audio else "bv*[height<=240]/bv*[height<=360]/18/b"
+    cmd = ytdlp_base_cmd() + ["-q", "-f", fmt, "-o", "-", target]
+    return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
