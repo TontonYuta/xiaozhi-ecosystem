@@ -1472,6 +1472,16 @@ class MusicHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "message": "restarting"}, 200)
             trigger_restart_brain()
             return
+        if path == "/api/oled_video":
+            import oled_proxy
+            st, body = oled_proxy.start_oled_video_from_app(self._read_json_body())
+            self._send_json(body, st)
+            return
+        if path == "/api/oled_video_stop":
+            import oled_proxy
+            st, body = oled_proxy.stop_oled_video_from_app()
+            self._send_json(body, st)
+            return
         self._send_json({"error": "not found"}, 404)
 
     def do_GET(self):
