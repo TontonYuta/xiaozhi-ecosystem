@@ -66,6 +66,8 @@ public:
     virtual bool SetDisplayMode(const char* mode) { return false; }
     virtual const char* GetClockStyle() const { return ""; }
     virtual bool SetClockStyle(const char* style) { return false; }
+    virtual int GetBrightness() const { return 80; }
+    virtual bool SetBrightness(int percent) { return false; }
     
 #ifdef CONFIG_WEATHER_IDLE_DISPLAY_ENABLE
     // For weather idle card

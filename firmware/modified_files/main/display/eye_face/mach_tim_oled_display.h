@@ -82,6 +82,8 @@ public:
         return true;
     }
     void SetClockStyle(MachTimClockStyle style);
+    virtual int GetBrightness() const override { return brightness_pct_; }
+    virtual bool SetBrightness(int percent) override;
 
     /** Hien thi 1 khung hinh video 128x64 don sac 1-bit (1024 byte, MSB-first, 1=sang). */
     void ShowVideoFrame(const uint8_t* data, size_t len);
@@ -107,6 +109,7 @@ private:
     void DrawAnalogDial(int hour, int minute, int second);
     void UpdateClockTick();
     void LoadLayout();
+    void ApplyBrightnessHardware(int percent);
     void ApplyLayout();
     /** true khi phai an mat de nhuong cho text kieu wechat. */
     bool TextMode() const { return layout_ == MachTimFaceLayout::kWechat && talking_; }
@@ -132,6 +135,7 @@ private:
     void* analog_buffer_ = nullptr;
     lv_timer_t* clock_timer_ = nullptr;
     MachTimClockStyle clock_style_ = MachTimClockStyle::kDigital;
+    int brightness_pct_ = 80;
 
     lv_timer_t* anim_timer_ = nullptr;
     lv_timer_t* blink_timer_ = nullptr;

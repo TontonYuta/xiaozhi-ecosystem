@@ -500,18 +500,6 @@
         <span>Dừng chiếu</span>
       </button>
 
-      <div class="oled-tune">
-        <button type="button" class="btn sm" id="btn-oled-invert" onclick="toggleOledInvert()">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3v18a9 9 0 0 0 0-18z" fill="currentColor"/></svg>
-          <span>Đảo màu (Invert)</span>
-        </button>
-        <div class="contrast-wrap">
-          <label for="oled-contrast">Tương phản</label>
-          <input type="range" id="oled-contrast" min="1.0" max="2.0" step="0.1" value="1.4" oninput="setOledContrast(this.value)">
-          <span class="contrast-val" id="oled-contrast-val">1.4x</span>
-        </div>
-      </div>
-
       <div class="hint-box">
         Luồng <strong>Video OLED</strong> tách biệt hoàn toàn với <strong>Nhạc &amp; Loa</strong>, không tự thay đổi âm lượng hiện tại của robot. Khi dừng chiếu, robot tự khôi phục khuôn mặt sau 3 giây.
       </div>
@@ -543,6 +531,13 @@
           <button type="button" class="chip" id="ck-analog" onclick="setClockStyle('analog')">Kim tròn</button>
           <button type="button" class="chip" id="ck-desk" onclick="setClockStyle('desk')">Để bàn</button>
         </div>
+      </div>
+      <div class="vol-row" style="margin-top:10px;padding-top:10px">
+        <span class="screen-lbl" style="min-width:56px">Độ sáng</span>
+        <button type="button" class="vol-step" onclick="stepBrightness(-10)" aria-label="Giảm độ sáng">−</button>
+        <input type="range" id="bright-slider" min="0" max="100" value="80" aria-label="Độ sáng màn hình OLED" oninput="$('bright-val').textContent=this.value+'%'" onchange="setOledBrightness(this.value)">
+        <button type="button" class="vol-step" onclick="stepBrightness(10)" aria-label="Tăng độ sáng">+</button>
+        <span class="vol-val" id="bright-val">80%</span>
       </div>
     </div>
 
@@ -702,8 +697,7 @@ let cachedItems = [];
 let favOnly = false;
 let currentVolume = 40;
 let toastTimer = null;
-let oledInvert = false;
-let oledContrast = 1.4;
+let currentBrightness = 80;
 const OLED_RECENT_KEY = 'xiaozhi_oled_recent';
 
 function esc(s){ return String(s||'').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
@@ -827,6 +821,13 @@ async function refreshStatus(){
           const el = $('ck-' + k);
           if (el) el.classList.toggle('active', rb.display_mode === 'clock' && rb.clock_style === k);
         });
+        if (typeof rb.brightness === 'number') {
+          currentBrightness = rb.brightness;
+          if (document.activeElement !== $('bright-slider')) {
+            $('bright-slider').value = rb.brightness;
+            $('bright-val').textContent = rb.brightness + '%';
+          }
+        }
       }
     } else {
       pill.classList.add('off');
@@ -949,15 +950,15 @@ async function playVid(id){
   }
 }
 
-function toggleOledInvert(){
-  oledInvert = !oledInvert;
-  $('btn-oled-invert').classList.toggle('on', oledInvert);
+function setOledBrightness(v){
+  const pct = Math.max(0, Math.min(100, parseInt(v, 10) || 0));
+  currentBrightness = pct;
+  $('bright-slider').value = pct;
+  $('bright-val').textContent = pct + '%';
+  robotCtrl({action: 'set_brightness', brightness: pct});
 }
 
-function setOledContrast(v){
-  oledContrast = Math.round((parseFloat(v) || 1.4) * 10) / 10;
-  $('oled-contrast-val').textContent = oledContrast.toFixed(1) + 'x';
-}
+function stepBrightness(delta){ setOledBrightness(currentBrightness + delta); }
 
 function setEyeStyle(style){
   $('eye-otto').classList.toggle('active', style === 'otto');
@@ -1032,7 +1033,7 @@ async function replayOledRecent(idx){
   try {
     const d = await api('/api/oled_video', {
       method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({query: item.query, title: item.title, mode: videoMode, invert: oledInvert, contrast: oledContrast})
+      body: JSON.stringify({query: item.query, title: item.title, mode: videoMode})
     });
     addOledRecent(item.title, item.query);
     toast(d.message || d.error || 'Đã bắt đầu chiếu OLED');
@@ -1107,7 +1108,7 @@ async function pickOledSearch(idx){
   try {
     const d = await api('/api/oled_video', {
       method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({query, title: item.title, mode: videoMode, invert: oledInvert, contrast: oledContrast})
+      body: JSON.stringify({query, title: item.title, mode: videoMode})
     });
     addOledRecent(item.title, query);
     toast(d.message || d.error || 'Đã bắt đầu chiếu OLED');
@@ -1125,7 +1126,7 @@ async function startOledVideo(){
   try {
     const d = await api('/api/oled_video', {
       method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({query, mode: videoMode, invert: oledInvert, contrast: oledContrast})
+      body: JSON.stringify({query, mode: videoMode})
     });
     addOledRecent(d.title || query, query);
     toast(d.message || d.error || 'Đã bắt đầu chiếu OLED');
