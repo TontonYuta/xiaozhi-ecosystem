@@ -1,19 +1,20 @@
-"""Unit tests for yt_oled_stream.py."""
+"""Unit tests for modular Xiaozhi OLED video and robot audio streaming modules."""
 
 import subprocess
-import yt_oled_stream as yos
+from media import audio_streamer, oled_video
 
 
 def test_demo_frame_format():
-    frame = yos.make_demo_frame(0.5)
+    frame = oled_video.make_demo_frame(0.5)
     assert len(frame) == 1024
-    # Must contain both lit (1) and dark (0) pixels
     assert any(b != 0 for b in frame)
     assert any(b != 0xFF for b in frame)
 
 
-def test_build_ffmpeg_cmd_flags():
-    cmd = yos.build_ffmpeg_cmd("https://example.com/v.mp4", fps=12, contrast=1.4, invert=True, duration=5)
+def test_build_video_ffmpeg_cmd_flags():
+    cmd = oled_video.build_video_ffmpeg_cmd(
+        "/tmp/v.mp4", fps=12, contrast=1.4, invert=True, duration=5
+    )
     assert "-t" in cmd and "5" in cmd
     assert "monob" in cmd
     vf = cmd[cmd.index("-vf") + 1]
@@ -21,6 +22,20 @@ def test_build_ffmpeg_cmd_flags():
     assert "scale=128:64" in vf
     assert "negate" in vf
     assert vf.endswith("format=monob")
+
+
+def test_build_mp3_convert_cmd_anti_crackle():
+    cmd = audio_streamer.build_mp3_convert_cmd("/tmp/v.mp4", "/tmp/a.mp3", anti_crackle=True)
+    assert "-vn" in cmd
+    assert "-af" in cmd
+    assert "highpass=f=180" in cmd[cmd.index("-af") + 1]
+    assert "alimiter" in cmd[cmd.index("-af") + 1]
+    assert "96k" in cmd
+
+
+def test_build_mp3_convert_cmd_raw():
+    cmd = audio_streamer.build_mp3_convert_cmd("/tmp/v.mp4", "/tmp/a.mp3", anti_crackle=False)
+    assert "-af" not in cmd
 
 
 def test_ffmpeg_generates_exact_1024_byte_monob_frames():
