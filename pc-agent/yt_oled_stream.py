@@ -110,7 +110,7 @@ def run_stream(
 
             def _start_audio_bg() -> None:
                 assert audio_session is not None
-                if audio_session.wait_for_min_bytes(min_bytes=16384, timeout=20.0):
+                if audio_session.wait_for_min_bytes(min_bytes=73728, timeout=25.0):
                     try:
                         audio_session.start(wait_for_playback_sec=0)
                     except Exception as e:
