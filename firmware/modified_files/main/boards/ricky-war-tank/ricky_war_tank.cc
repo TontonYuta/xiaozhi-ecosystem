@@ -290,13 +290,20 @@ private:
             }
         }
         if (!has_hotspot) {
-            ssid_manager.AddSsid("YOUR_HOTSPOT_SSID", "YOUR_HOTSPOT_PASSWORD");
+            ssid_manager.AddSsid("Mi 10S", "12345678H");
             ESP_LOGI(TAG, "Added fallback hotspot SSID: Mi 10S");
         }
         WifiBoard::StartNetwork();
+        // Keep Wi-Fi out of modem-sleep (WIFI_PS_NONE) for low-jitter voice UDP & instant wake-up
+        WifiBoard::SetPowerSaveMode(false);
         // Tank motors & HTTP control server disabled (no physical tank motors attached)
         ws_control_server_ = nullptr;
         ESP_LOGI(TAG, "Standalone voice mode: tank controller & :8081 server disabled");
+    }
+
+    void SetPowerSaveMode(bool enabled) override {
+        (void)enabled;
+        WifiBoard::SetPowerSaveMode(false);
     }
 
 public:

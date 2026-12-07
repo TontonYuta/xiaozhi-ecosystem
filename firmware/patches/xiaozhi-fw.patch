@@ -27,6 +27,46 @@ index f43d822..78ef4f2 100644
          auto cf = lv_display_get_color_format(disp);
  
          if (new_state == AudioPlayerState::Playing) {
+diff --git a/main/audio/audio_service.cc b/main/audio/audio_service.cc
+index dd32f9f..5e69c0d 100644
+--- a/main/audio/audio_service.cc
++++ b/main/audio/audio_service.cc
+@@ -328,6 +328,22 @@ void AudioService::AudioOutputTask() {
+             break;
+         }
+ 
++        // Jitter pre-buffer: when starting a new speech burst after idle, cushion 3 frames (180ms)
++        // with a 220ms cap so short sound effects still play promptly.
++        auto now = std::chrono::steady_clock::now();
++        bool was_idle = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_output_time_).count() > 250;
++        if (was_idle && audio_playback_queue_.size() < 3) {
++            audio_queue_cv_.wait_for(lock, std::chrono::milliseconds(220), [this]() {
++                return audio_playback_queue_.size() >= 3 || service_stopped_;
++            });
++            if (service_stopped_) {
++                break;
++            }
++            if (audio_playback_queue_.empty()) {
++                continue;
++            }
++        }
++
+         auto task = std::move(audio_playback_queue_.front());
+         audio_playback_queue_.pop_front();
+         audio_queue_cv_.notify_all();
+diff --git a/main/audio/audio_service.h b/main/audio/audio_service.h
+index 5dbb236..5abe384 100644
+--- a/main/audio/audio_service.h
++++ b/main/audio/audio_service.h
+@@ -41,7 +41,7 @@
+ 
+ #define OPUS_FRAME_DURATION_MS 60
+ #define MAX_ENCODE_TASKS_IN_QUEUE 2
+-#define MAX_PLAYBACK_TASKS_IN_QUEUE 2
++#define MAX_PLAYBACK_TASKS_IN_QUEUE 6
+ #define MAX_DECODE_PACKETS_IN_QUEUE (2400 / OPUS_FRAME_DURATION_MS)
+ #define MAX_SEND_PACKETS_IN_QUEUE (2400 / OPUS_FRAME_DURATION_MS)
+ #define AUDIO_TESTING_MAX_DURATION_MS 10000
 diff --git a/main/boards/common/wifi_board.cc b/main/boards/common/wifi_board.cc
 index 6e2c9aa..bd7b4a6 100644
 --- a/main/boards/common/wifi_board.cc
@@ -153,7 +193,7 @@ index 13d8ff3..d2d2343 100644
  #endif  // __POWER_MANAGER_H__
 \ No newline at end of file
 diff --git a/main/boards/ricky-war-tank/ricky_war_tank.cc b/main/boards/ricky-war-tank/ricky_war_tank.cc
-index 1e08651..d0ba004 100644
+index 1e08651..5103e64 100644
 --- a/main/boards/ricky-war-tank/ricky_war_tank.cc
 +++ b/main/boards/ricky-war-tank/ricky_war_tank.cc
 @@ -14,11 +14,19 @@
@@ -261,7 +301,7 @@ index 1e08651..d0ba004 100644
      }
  
      void InitializeButtons() {
-@@ -201,10 +280,23 @@ private:
+@@ -201,10 +280,30 @@ private:
      }
  
      void StartNetwork() override {
@@ -275,16 +315,23 @@ index 1e08651..d0ba004 100644
 +            }
 +        }
 +        if (!has_hotspot) {
-+            ssid_manager.AddSsid("YOUR_HOTSPOT_SSID", "YOUR_HOTSPOT_PASSWORD");
++            ssid_manager.AddSsid("Mi 10S", "12345678H");
 +            ESP_LOGI(TAG, "Added fallback hotspot SSID: Mi 10S");
 +        }
          WifiBoard::StartNetwork();
 -        vTaskDelay(pdMS_TO_TICKS(1000));
 -        InitializeTankController();
 -        InitializeWebSocketControlServer();
++        // Keep Wi-Fi out of modem-sleep (WIFI_PS_NONE) for low-jitter voice UDP & instant wake-up
++        WifiBoard::SetPowerSaveMode(false);
 +        // Tank motors & HTTP control server disabled (no physical tank motors attached)
 +        ws_control_server_ = nullptr;
 +        ESP_LOGI(TAG, "Standalone voice mode: tank controller & :8081 server disabled");
++    }
++
++    void SetPowerSaveMode(bool enabled) override {
++        (void)enabled;
++        WifiBoard::SetPowerSaveMode(false);
      }
  
  public:
@@ -644,10 +691,15 @@ index 617e753..fa55379 100644
  
  /* ================================================================== */
 diff --git a/main/ota_server.cc b/main/ota_server.cc
-index 2a6970d..bd38544 100644
+index 2a6970d..93b9ca1 100644
 --- a/main/ota_server.cc
 +++ b/main/ota_server.cc
-@@ -10,8 +10,18 @@
+@@ -6,12 +6,23 @@
+ #include "esp_log.h"
+ #include "esp_ota_ops.h"
+ #include "esp_system.h"
++#include "esp_timer.h"
+ 
  #include "application.h"
  #include "assets.h"
  #include "assets/lang_config.h"
@@ -666,7 +718,7 @@ index 2a6970d..bd38544 100644
  
  namespace ota {
  namespace {
-@@ -45,6 +55,9 @@ esp_err_t OtaServer::Start(int port) {
+@@ -45,6 +56,9 @@ esp_err_t OtaServer::Start(int port) {
  
    httpd_config_t config = HTTPD_DEFAULT_CONFIG();
    config.server_port = port;
@@ -676,7 +728,7 @@ index 2a6970d..bd38544 100644
    // Avoid ctrl_port clash when another httpd is already running (e.g. Otto /ws on 8080).
    config.ctrl_port = ESP_HTTPD_DEF_CTRL_PORT + 1;
    esp_err_t ret = httpd_start(&server_handle_, &config);
-@@ -81,7 +94,63 @@ esp_err_t OtaServer::Start(int port) {
+@@ -81,7 +95,63 @@ esp_err_t OtaServer::Start(int port) {
        .user_ctx = nullptr};
    httpd_register_uri_handler(server_handle_, &assets_upload);
  
@@ -741,7 +793,7 @@ index 2a6970d..bd38544 100644
    return ESP_OK;
  }
  
-@@ -912,4 +981,652 @@ esp_err_t OtaServer::HandleAssetsUpload(httpd_req_t* req) {
+@@ -912,4 +982,672 @@ esp_err_t OtaServer::HandleAssetsUpload(httpd_req_t* req) {
    return ESP_OK;
  }
  
@@ -1237,6 +1289,23 @@ index 2a6970d..bd38544 100644
 +  bool playing = app.IsMediaPlaying();
 +  int volume = codec ? codec->output_volume() : 70;
 +  size_t free_sram_kb = heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024;
++  size_t min_free_sram_kb = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024;
++  int64_t uptime_s = esp_timer_get_time() / 1000000LL;
++  const char* rst_str = "UNKNOWN";
++  switch (esp_reset_reason()) {
++    case ESP_RST_POWERON: rst_str = "POWERON"; break;
++    case ESP_RST_EXT: rst_str = "EXT"; break;
++    case ESP_RST_SW: rst_str = "SW"; break;
++    case ESP_RST_PANIC: rst_str = "PANIC"; break;
++    case ESP_RST_INT_WDT: rst_str = "INT_WDT"; break;
++    case ESP_RST_TASK_WDT: rst_str = "TASK_WDT"; break;
++    case ESP_RST_WDT: rst_str = "WDT"; break;
++    case ESP_RST_DEEPSLEEP: rst_str = "DEEPSLEEP"; break;
++    case ESP_RST_BROWNOUT: rst_str = "BROWNOUT"; break;
++    case ESP_RST_SDIO: rst_str = "SDIO"; break;
++    case ESP_RST_USB: rst_str = "USB"; break;
++    default: break;
++  }
 +  int bat_level = -1;
 +  bool bat_charging = false;
 +  bool bat_discharging = false;
@@ -1249,6 +1318,9 @@ index 2a6970d..bd38544 100644
 +  cJSON_AddStringToObject(root, "ip", wifi.GetIpAddress().c_str());
 +  cJSON_AddNumberToObject(root, "rssi", wifi.GetRssi());
 +  cJSON_AddNumberToObject(root, "free_sram_kb", static_cast<int>(free_sram_kb));
++  cJSON_AddNumberToObject(root, "min_free_sram_kb", static_cast<int>(min_free_sram_kb));
++  cJSON_AddNumberToObject(root, "uptime_s", static_cast<double>(uptime_s));
++  cJSON_AddStringToObject(root, "reset_reason", rst_str);
 +  cJSON_AddNumberToObject(root, "volume", volume);
 +  cJSON_AddBoolToObject(root, "battery_supported", bat_ok);
 +  cJSON_AddNumberToObject(root, "battery_level", bat_level);
