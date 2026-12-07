@@ -67,29 +67,28 @@ def discover_robot_ip(timeout: float = 0.8) -> str | None:
     return None
 
 
-def resolve_youtube_stream(query_or_url: str) -> tuple[str, str]:
-    """Resolve YouTube URL or search query via yt-dlp to (title, direct_stream_url)."""
+def _ytdlp_base_cmd() -> list[str]:
+    cmd = ["yt-dlp", "--no-playlist"]
+    for rt in ("node", "deno"):
+        if subprocess.run(["which", rt], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+            cmd += ["--js-runtimes", rt]
+            break
+    return cmd
+
+
+def resolve_youtube_title(query_or_url: str) -> tuple[str, str, bool]:
+    """Return (title, target_for_ytdlp_or_file, is_local_file)."""
     if os.path.exists(query_or_url):
-        return os.path.basename(query_or_url), query_or_url
+        return os.path.basename(query_or_url), query_or_url, True
 
     target = query_or_url if re.match(r"^https?://", query_or_url) else f"ytsearch1:{query_or_url}"
-    cmd = [
-        "yt-dlp",
-        "--no-playlist",
-        "-f",
-        "best[height<=360][ext=mp4]/best[height<=480]/best",
-        "--print",
-        "%(title)s",
-        "--get-url",
-        target,
-    ]
-    out = subprocess.check_output(cmd, text=True, stderr=subprocess.PIPE).strip().splitlines()
-    if len(out) < 2:
-        raise RuntimeError(f"yt-dlp did not return title + stream URL for: {query_or_url}")
-    return out[0].strip(), out[1].strip()
+    cmd = _ytdlp_base_cmd() + ["--print", "%(title)s", "--skip-download", target]
+    out = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL).strip().splitlines()
+    title = out[0].strip() if out else query_or_url
+    return title, target, False
 
 
-def build_ffmpeg_cmd(stream_url: str, fps: int, contrast: float, invert: bool, duration: float | None) -> list[str]:
+def build_ffmpeg_cmd(stream_input: str, fps: int, contrast: float, invert: bool, duration: float | None, realtime_flag: bool = True) -> list[str]:
     """Build ffmpeg command that outputs raw 128x64 1-bit monob frames (1024 B/frame)."""
     vf_parts = [
         f"fps={fps}",
@@ -102,7 +101,10 @@ def build_ffmpeg_cmd(stream_url: str, fps: int, contrast: float, invert: bool, d
         vf_parts.append("negate")
     vf_parts.append("format=monob")
 
-    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-re", "-i", stream_url]
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error"]
+    if realtime_flag:
+        cmd.append("-re")
+    cmd += ["-i", stream_input]
     if duration and duration > 0:
         cmd += ["-t", str(duration)]
     cmd += ["-an", "-vf", ",".join(vf_parts), "-f", "rawvideo", "-pix_fmt", "monob", "pipe:1"]
@@ -178,24 +180,33 @@ def stream_youtube(
     duration: float | None = None,
     play_audio_pc: bool = False,
 ) -> int:
-    title, url = resolve_youtube_stream(query_or_url)
-    print(f"[OLED Stream] Video: {title}")
-    print(f"[OLED Stream] Target: {ip}:{UDP_PORT} @ {fps} FPS (Ctrl+C to stop)")
+    title, target, is_local = resolve_youtube_title(query_or_url)
+    print(f"[OLED Stream] Video: {title}", flush=True)
+    print(f"[OLED Stream] Target: {ip}:{UDP_PORT} @ {fps} FPS (Ctrl+C to stop)", flush=True)
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    ytdlp_proc: subprocess.Popen | None = None
     audio_proc: subprocess.Popen | None = None
-    if play_audio_pc:
-        try:
-            audio_proc = subprocess.Popen(
-                ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", url],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        except FileNotFoundError:
-            print("[OLED Stream] Warning: ffplay not found, streaming video only.")
 
-    ff_cmd = build_ffmpeg_cmd(url, fps=fps, contrast=contrast, invert=invert, duration=duration)
-    proc = subprocess.Popen(ff_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if is_local:
+        ff_cmd = build_ffmpeg_cmd(target, fps=fps, contrast=contrast, invert=invert, duration=duration, realtime_flag=True)
+        proc = subprocess.Popen(ff_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        if play_audio_pc:
+            try:
+                audio_proc = subprocess.Popen(["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except FileNotFoundError:
+                pass
+    else:
+        ytdlp_cmd = _ytdlp_base_cmd() + [
+            "-q",
+            "-f", "bv*[height<=360]/b[height<=360]/b",
+            "-o", "-", target,
+        ]
+        ytdlp_proc = subprocess.Popen(ytdlp_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        ff_cmd = build_ffmpeg_cmd("pipe:0", fps=fps, contrast=contrast, invert=invert, duration=duration, realtime_flag=False)
+        proc = subprocess.Popen(ff_cmd, stdin=ytdlp_proc.stdout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        if ytdlp_proc.stdout:
+            ytdlp_proc.stdout.close()
 
     stop_requested = False
 
@@ -207,12 +218,25 @@ def stream_youtube(
     old_sigterm = signal.signal(signal.SIGTERM, handle_sig)
 
     frames = 0
+    frame_interval = 1.0 / max(1, fps)
+    next_tick = time.monotonic()
     try:
         assert proc.stdout is not None
         while not stop_requested:
             raw = proc.stdout.read(FRAME_BYTES)
             if len(raw) < FRAME_BYTES:
                 break
+            now = time.monotonic()
+            if not is_local:
+                if frames == 0:
+                    next_tick = now
+                else:
+                    next_tick += frame_interval
+                    delay = next_tick - now
+                    if delay > 0:
+                        time.sleep(delay)
+                    elif delay < -0.5:
+                        next_tick = now
             sock.sendto(MAGIC_FRAME + raw, (ip, UDP_PORT))
             frames += 1
     finally:
@@ -223,11 +247,17 @@ def stream_youtube(
             proc.wait(timeout=2)
         except Exception:
             proc.kill()
+        if ytdlp_proc:
+            ytdlp_proc.terminate()
+            try:
+                ytdlp_proc.wait(timeout=2)
+            except Exception:
+                ytdlp_proc.kill()
         if audio_proc:
             audio_proc.terminate()
         send_stop(sock, ip)
         sock.close()
-    print(f"[OLED Stream] Done ({frames} frames sent, robot face restored).")
+    print(f"[OLED Stream] Done ({frames} frames sent, robot face restored).", flush=True)
     return frames
 
 
