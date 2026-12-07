@@ -26,6 +26,8 @@
 #include <esp_system.h>
 #include <algorithm>
 #include <cctype>
+#include <cstring>
+#include <lwip/sockets.h>
 #include <thread>
 
 #define TAG "RickyWarTank"
@@ -296,9 +298,58 @@ private:
         WifiBoard::StartNetwork();
         // Keep Wi-Fi out of modem-sleep (WIFI_PS_NONE) for low-jitter voice UDP & instant wake-up
         WifiBoard::SetPowerSaveMode(false);
+        // Start lightweight UDP 1-bit OLED live video receiver on port 8890
+        StartVideoStreamServer();
         // Tank motors & HTTP control server disabled (no physical tank motors attached)
         ws_control_server_ = nullptr;
         ESP_LOGI(TAG, "Standalone voice mode: tank controller & :8081 server disabled");
+    }
+
+    void StartVideoStreamServer() {
+        xTaskCreatePinnedToCore(
+            [](void* arg) {
+                auto* self = static_cast<RickyWarTank*>(arg);
+                int sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_IP);
+                if (sock < 0) {
+                    ESP_LOGE(TAG, "Video UDP socket create failed");
+                    vTaskDelete(nullptr);
+                    return;
+                }
+                struct timeval tv;
+                tv.tv_sec = 3;
+                tv.tv_usec = 0;
+                setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
+                struct sockaddr_in addr = {};
+                addr.sin_family = AF_INET;
+                addr.sin_port = htons(8890);
+                addr.sin_addr.s_addr = htonl(INADDR_ANY);
+                if (bind(sock, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) < 0) {
+                    ESP_LOGE(TAG, "Video UDP bind :8890 failed");
+                    close(sock);
+                    vTaskDelete(nullptr);
+                    return;
+                }
+                ESP_LOGI(TAG, "OLED live video UDP receiver listening on :8890");
+
+                uint8_t buf[1040];
+                while (true) {
+                    int n = recvfrom(sock, buf, sizeof(buf), 0, nullptr, nullptr);
+                    if (n < 0) {
+                        if (self->eye_display_ && self->eye_display_->IsVideoActive()) {
+                            self->eye_display_->StopVideo();
+                        }
+                        continue;
+                    }
+                    if (!self->eye_display_) continue;
+                    if (n >= 1028 && buf[0] == 'X' && buf[1] == 'Z' && buf[2] == 'V' && buf[3] == '1') {
+                        self->eye_display_->ShowVideoFrame(buf + 4, 1024);
+                    } else if (n >= 4 && buf[0] == 'X' && buf[1] == 'Z' && buf[2] == 'V' && buf[3] == '0') {
+                        self->eye_display_->StopVideo();
+                    }
+                }
+            },
+            "oled_vid", 3584, this, 3, nullptr, 0);
     }
 
     void SetPowerSaveMode(bool enabled) override {

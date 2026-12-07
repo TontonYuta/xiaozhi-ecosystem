@@ -193,10 +193,10 @@ index 13d8ff3..d2d2343 100644
  #endif  // __POWER_MANAGER_H__
 \ No newline at end of file
 diff --git a/main/boards/ricky-war-tank/ricky_war_tank.cc b/main/boards/ricky-war-tank/ricky_war_tank.cc
-index 1e08651..5103e64 100644
+index 1e08651..3946b5b 100644
 --- a/main/boards/ricky-war-tank/ricky_war_tank.cc
 +++ b/main/boards/ricky-war-tank/ricky_war_tank.cc
-@@ -14,11 +14,19 @@
+@@ -14,11 +14,21 @@
  #include "button.h"
  #include "codecs/no_audio_codec.h"
  #include "config.h"
@@ -212,11 +212,13 @@ index 1e08651..5103e64 100644
 +#include <esp_system.h>
 +#include <algorithm>
 +#include <cctype>
++#include <cstring>
++#include <lwip/sockets.h>
 +#include <thread>
  
  #define TAG "RickyWarTank"
  
-@@ -31,6 +39,7 @@ private:
+@@ -31,6 +41,7 @@ private:
      MachTimOledDisplay* eye_display_ = nullptr;
      Button boot_button_;
      WebSocketControlServer* ws_control_server_;
@@ -224,7 +226,7 @@ index 1e08651..5103e64 100644
      esp_lcd_panel_io_handle_t panel_io_ = nullptr;
      esp_lcd_panel_handle_t panel_ = nullptr;
  
-@@ -176,6 +185,76 @@ private:
+@@ -176,6 +187,76 @@ private:
                  eye_display_->SetLayout(layout);
                  return std::string(MachTimFaceLayoutName(layout));
              });
@@ -301,7 +303,7 @@ index 1e08651..5103e64 100644
      }
  
      void InitializeButtons() {
-@@ -201,10 +280,30 @@ private:
+@@ -201,10 +282,79 @@ private:
      }
  
      void StartNetwork() override {
@@ -324,9 +326,58 @@ index 1e08651..5103e64 100644
 -        InitializeWebSocketControlServer();
 +        // Keep Wi-Fi out of modem-sleep (WIFI_PS_NONE) for low-jitter voice UDP & instant wake-up
 +        WifiBoard::SetPowerSaveMode(false);
++        // Start lightweight UDP 1-bit OLED live video receiver on port 8890
++        StartVideoStreamServer();
 +        // Tank motors & HTTP control server disabled (no physical tank motors attached)
 +        ws_control_server_ = nullptr;
 +        ESP_LOGI(TAG, "Standalone voice mode: tank controller & :8081 server disabled");
++    }
++
++    void StartVideoStreamServer() {
++        xTaskCreatePinnedToCore(
++            [](void* arg) {
++                auto* self = static_cast<RickyWarTank*>(arg);
++                int sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_IP);
++                if (sock < 0) {
++                    ESP_LOGE(TAG, "Video UDP socket create failed");
++                    vTaskDelete(nullptr);
++                    return;
++                }
++                struct timeval tv;
++                tv.tv_sec = 3;
++                tv.tv_usec = 0;
++                setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
++
++                struct sockaddr_in addr = {};
++                addr.sin_family = AF_INET;
++                addr.sin_port = htons(8890);
++                addr.sin_addr.s_addr = htonl(INADDR_ANY);
++                if (bind(sock, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) < 0) {
++                    ESP_LOGE(TAG, "Video UDP bind :8890 failed");
++                    close(sock);
++                    vTaskDelete(nullptr);
++                    return;
++                }
++                ESP_LOGI(TAG, "OLED live video UDP receiver listening on :8890");
++
++                uint8_t buf[1040];
++                while (true) {
++                    int n = recvfrom(sock, buf, sizeof(buf), 0, nullptr, nullptr);
++                    if (n < 0) {
++                        if (self->eye_display_ && self->eye_display_->IsVideoActive()) {
++                            self->eye_display_->StopVideo();
++                        }
++                        continue;
++                    }
++                    if (!self->eye_display_) continue;
++                    if (n >= 1028 && buf[0] == 'X' && buf[1] == 'Z' && buf[2] == 'V' && buf[3] == '1') {
++                        self->eye_display_->ShowVideoFrame(buf + 4, 1024);
++                    } else if (n >= 4 && buf[0] == 'X' && buf[1] == 'Z' && buf[2] == 'V' && buf[3] == '0') {
++                        self->eye_display_->StopVideo();
++                    }
++                }
++            },
++            "oled_vid", 3584, this, 3, nullptr, 0);
 +    }
 +
 +    void SetPowerSaveMode(bool enabled) override {
@@ -350,6 +401,120 @@ index 2d14673..b306a2e 100644
  #endif
  
      httpd_uri_t index_uri = {
+diff --git a/main/display/eye_face/mach_tim_oled_display.cc b/main/display/eye_face/mach_tim_oled_display.cc
+index 11f5639..4de6dbc 100644
+--- a/main/display/eye_face/mach_tim_oled_display.cc
++++ b/main/display/eye_face/mach_tim_oled_display.cc
+@@ -61,6 +61,10 @@ MachTimOledDisplay::~MachTimOledDisplay() {
+         heap_caps_free(canvas_buffer_);
+         canvas_buffer_ = nullptr;
+     }
++    if (video_buffer_ != nullptr) {
++        heap_caps_free(video_buffer_);
++        video_buffer_ = nullptr;
++    }
+ }
+ 
+ void MachTimOledDisplay::SetupOttoFace() {
+@@ -415,3 +419,63 @@ void MachTimOledDisplay::SetMediaOverlayActive(bool active) {
+         }
+     }
+ }
++
++void MachTimOledDisplay::ShowVideoFrame(const uint8_t* data, size_t len) {
++    if (data == nullptr || len < kVideoFrameBytes) {
++        return;
++    }
++    DisplayLockGuard lock(this);
++    if (video_canvas_ == nullptr) {
++        const size_t buf_size = LV_DRAW_BUF_SIZE(kVideoW, kVideoH, LV_COLOR_FORMAT_I1);
++        video_buffer_ = heap_caps_malloc(buf_size, MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
++        if (video_buffer_ == nullptr) {
++            ESP_LOGE(TAG, "Failed to allocate video canvas buffer");
++            return;
++        }
++        memset(video_buffer_, 0, buf_size);
++
++        video_canvas_ = lv_canvas_create(lv_screen_active());
++        lv_canvas_set_buffer(video_canvas_, video_buffer_, kVideoW, kVideoH, LV_COLOR_FORMAT_I1);
++        lv_obj_set_size(video_canvas_, kVideoW, kVideoH);
++        lv_obj_set_pos(video_canvas_, 0, 0);
++        // On SSD1306 OledDisplay: white = dark pixel (OFF), black = lit pixel (ON)
++        lv_canvas_set_palette(video_canvas_, 0, lv_color_to_32(lv_color_white(), LV_OPA_COVER));
++        lv_canvas_set_palette(video_canvas_, 1, lv_color_to_32(lv_color_black(), LV_OPA_COVER));
++    }
++
++    if (!video_active_) {
++        video_active_ = true;
++        if (anim_timer_ != nullptr) {
++            lv_timer_pause(anim_timer_);
++        }
++        if (blink_timer_ != nullptr) {
++            lv_timer_pause(blink_timer_);
++        }
++        lv_obj_remove_flag(video_canvas_, LV_OBJ_FLAG_HIDDEN);
++        lv_obj_move_foreground(video_canvas_);
++    }
++
++    uint8_t* dst = static_cast<uint8_t*>(video_buffer_) + 8;  // skip I1 palette
++    memcpy(dst, data, kVideoFrameBytes);
++    lv_obj_invalidate(video_canvas_);
++}
++
++void MachTimOledDisplay::StopVideo() {
++    if (!video_active_) {
++        return;
++    }
++    {
++        DisplayLockGuard lock(this);
++        video_active_ = false;
++        if (video_canvas_ != nullptr) {
++            lv_obj_add_flag(video_canvas_, LV_OBJ_FLAG_HIDDEN);
++        }
++        if (anim_timer_ != nullptr) {
++            lv_timer_resume(anim_timer_);
++        }
++        if (blink_timer_ != nullptr) {
++            lv_timer_resume(blink_timer_);
++        }
++    }
++    ApplyLayout();
++}
+diff --git a/main/display/eye_face/mach_tim_oled_display.h b/main/display/eye_face/mach_tim_oled_display.h
+index 4bd0ac5..dd1dfb9 100644
+--- a/main/display/eye_face/mach_tim_oled_display.h
++++ b/main/display/eye_face/mach_tim_oled_display.h
+@@ -35,10 +35,19 @@ public:
+     MachTimFaceLayout GetLayout() const { return layout_; }
+     void SetLayout(MachTimFaceLayout layout);
+ 
++    /** Hien thi 1 khung hinh video 128x64 don sac 1-bit (1024 byte, MSB-first, 1=sang). */
++    void ShowVideoFrame(const uint8_t* data, size_t len);
++    /** Tat che do chieu video va khoi phuc mat robot binh thuong. */
++    void StopVideo();
++    bool IsVideoActive() const { return video_active_; }
++
+ private:
+     static constexpr int kFaceW = 128;
+     static constexpr int kFaceH = 48;
+     static constexpr int kFrameBytes = (kFaceW * kFaceH + 7) / 8;
++    static constexpr int kVideoW = 128;
++    static constexpr int kVideoH = 64;
++    static constexpr int kVideoFrameBytes = (kVideoW * kVideoH + 7) / 8;
+     static constexpr uint32_t kBlinkIntervalMs = 3500;
+     static constexpr int kEyeScalePct = 80;  // LVGL scale: 256 = 100%
+     static constexpr int kEyeScale = 256 * kEyeScalePct / 100;
+@@ -59,6 +68,10 @@ private:
+     lv_obj_t* eye_canvas_ = nullptr;
+     void* canvas_buffer_ = nullptr;
+ 
++    lv_obj_t* video_canvas_ = nullptr;
++    void* video_buffer_ = nullptr;
++    bool video_active_ = false;
++
+     lv_timer_t* anim_timer_ = nullptr;
+     lv_timer_t* blink_timer_ = nullptr;
+ 
 diff --git a/main/features/mcp_server_features.cc b/main/features/mcp_server_features.cc
 index 8fa830e..13b3803 100644
 --- a/main/features/mcp_server_features.cc
