@@ -59,11 +59,13 @@ public:
     // For rotation display
     virtual bool SetRotation(int rotation_degree, bool save_setting) { return false; }
 
-    // Eye style & display mode hooks (overridden by MachTimOledDisplay; no-op on other displays)
+    // Eye style, display mode & clock face style hooks (overridden by MachTimOledDisplay)
     virtual const char* GetEyeStyle() const { return ""; }
     virtual bool SetEyeStyle(const char* style) { return false; }
     virtual const char* GetDisplayMode() const { return ""; }
     virtual bool SetDisplayMode(const char* mode) { return false; }
+    virtual const char* GetClockStyle() const { return ""; }
+    virtual bool SetClockStyle(const char* style) { return false; }
     
 #ifdef CONFIG_WEATHER_IDLE_DISPLAY_ENABLE
     // For weather idle card

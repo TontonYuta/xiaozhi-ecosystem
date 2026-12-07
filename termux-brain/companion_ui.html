@@ -530,10 +530,18 @@
       </div>
       <div class="screen-row">
         <span class="screen-lbl">Bố cục</span>
-        <div class="seg col3 screen-seg">
-          <button type="button" id="dm-face" onclick="setDisplayMode('face')">Mặt</button>
-          <button type="button" id="dm-wechat" onclick="setDisplayMode('wechat')">Chữ</button>
-          <button type="button" id="dm-clock" onclick="setDisplayMode('clock')">Đồng hồ</button>
+        <div class="seg screen-seg">
+          <button type="button" id="dm-face" onclick="setDisplayMode('face')">Mặt robot</button>
+          <button type="button" id="dm-wechat" onclick="setDisplayMode('wechat')">Chữ + Mắt</button>
+        </div>
+      </div>
+      <div class="screen-row" style="margin-top:8px">
+        <span class="screen-lbl">Đồng hồ</span>
+        <div class="chips" style="flex:1">
+          <button type="button" class="chip" id="ck-digital" onclick="setClockStyle('digital')">Số lớn</button>
+          <button type="button" class="chip" id="ck-minimal" onclick="setClockStyle('minimal')">Tối giản</button>
+          <button type="button" class="chip" id="ck-analog" onclick="setClockStyle('analog')">Kim tròn</button>
+          <button type="button" class="chip" id="ck-desk" onclick="setClockStyle('desk')">Để bàn</button>
         </div>
       </div>
     </div>
@@ -815,7 +823,10 @@ async function refreshStatus(){
       if (rb.display_mode) {
         $('dm-face').classList.toggle('active', rb.display_mode === 'face');
         $('dm-wechat').classList.toggle('active', rb.display_mode === 'wechat');
-        $('dm-clock').classList.toggle('active', rb.display_mode === 'clock');
+        ['digital','minimal','analog','desk'].forEach(k => {
+          const el = $('ck-' + k);
+          if (el) el.classList.toggle('active', rb.display_mode === 'clock' && rb.clock_style === k);
+        });
       }
     } else {
       pill.classList.add('off');
@@ -957,8 +968,15 @@ function setEyeStyle(style){
 function setDisplayMode(mode){
   $('dm-face').classList.toggle('active', mode === 'face');
   $('dm-wechat').classList.toggle('active', mode === 'wechat');
-  $('dm-clock').classList.toggle('active', mode === 'clock');
+  ['digital','minimal','analog','desk'].forEach(k => { const el = $('ck-' + k); if (el) el.classList.remove('active'); });
   robotCtrl({action: 'set_display_mode', mode});
+}
+
+function setClockStyle(style){
+  $('dm-face').classList.remove('active');
+  $('dm-wechat').classList.remove('active');
+  ['digital','minimal','analog','desk'].forEach(k => { const el = $('ck-' + k); if (el) el.classList.toggle('active', k === style); });
+  robotCtrl({action: 'set_clock_style', style});
 }
 
 function getOledRecent(){

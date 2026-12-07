@@ -12,8 +12,17 @@ enum class MachTimFaceLayout {
     kClock = 2,
 };
 
+enum class MachTimClockStyle {
+    kDigital = 0,  // So lon HH:MM + ngay/giay
+    kMinimal = 1,  // Toi gian HH:MM:SS + ke ngang + DD/MM/YYYY
+    kAnalog = 2,   // Mat kim tron 44x44 ben trai + HH:MM ben phai
+    kDesk = 3,     // De ban: HH:MM lon ben trai + khung giay/ngay ben phai
+};
+
 const char* MachTimFaceLayoutName(MachTimFaceLayout layout);
 bool MachTimFaceLayoutParse(const char* name, MachTimFaceLayout* out);
+const char* MachTimClockStyleName(MachTimClockStyle style);
+bool MachTimClockStyleParse(const char* name, MachTimClockStyle* out);
 
 /**
  * OLED 0.96" MachTim Otto — mắt esp-hi (AAF → I1 bitmap animation).
@@ -61,6 +70,18 @@ public:
         SetLayout(layout);
         return true;
     }
+    virtual const char* GetClockStyle() const override {
+        return MachTimClockStyleName(clock_style_);
+    }
+    virtual bool SetClockStyle(const char* name) override {
+        MachTimClockStyle style;
+        if (!name || !MachTimClockStyleParse(name, &style)) {
+            return false;
+        }
+        SetClockStyle(style);
+        return true;
+    }
+    void SetClockStyle(MachTimClockStyle style);
 
     /** Hien thi 1 khung hinh video 128x64 don sac 1-bit (1024 byte, MSB-first, 1=sang). */
     void ShowVideoFrame(const uint8_t* data, size_t len);
@@ -82,6 +103,8 @@ private:
     void SetupOttoFace();
     void CreateEyeCanvas();
     void CreateClockOverlay();
+    void ApplyClockStyleWidgets();
+    void DrawAnalogDial(int hour, int minute, int second);
     void UpdateClockTick();
     void LoadLayout();
     void ApplyLayout();
@@ -104,7 +127,11 @@ private:
     lv_obj_t* clock_container_ = nullptr;
     lv_obj_t* clock_time_label_ = nullptr;
     lv_obj_t* clock_date_label_ = nullptr;
+    lv_obj_t* clock_extra_obj_ = nullptr;
+    lv_obj_t* analog_canvas_ = nullptr;
+    void* analog_buffer_ = nullptr;
     lv_timer_t* clock_timer_ = nullptr;
+    MachTimClockStyle clock_style_ = MachTimClockStyle::kDigital;
 
     lv_timer_t* anim_timer_ = nullptr;
     lv_timer_t* blink_timer_ = nullptr;
