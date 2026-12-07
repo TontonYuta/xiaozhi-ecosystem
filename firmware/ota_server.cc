@@ -1468,6 +1468,7 @@ esp_err_t OtaServer::HandleApiStatusGet(httpd_req_t* req) {
   auto& board = Board::GetInstance();
   auto& wifi = WifiStation::GetInstance();
   auto* codec = board.GetAudioCodec();
+  auto* display = board.GetDisplay();
   auto* music = app.GetMusic();
 
   DeviceState st = app.GetDeviceState();
@@ -1513,6 +1514,8 @@ esp_err_t OtaServer::HandleApiStatusGet(httpd_req_t* req) {
   cJSON_AddBoolToObject(root, "is_playing", playing);
   cJSON_AddStringToObject(root, "song_title", (music && playing) ? music->GetTitle().c_str() : "");
   cJSON_AddStringToObject(root, "song_artist", (music && playing) ? music->GetArtist().c_str() : "");
+  cJSON_AddStringToObject(root, "eye_style", display ? display->GetEyeStyle() : "");
+  cJSON_AddStringToObject(root, "display_mode", display ? display->GetDisplayMode() : "");
 
   char* out = cJSON_PrintUnformatted(root);
   httpd_resp_set_type(req, "application/json; charset=utf-8");
@@ -1635,6 +1638,40 @@ esp_err_t OtaServer::HandleApiControlPost(httpd_req_t* req) {
       return ESP_OK;
     }
     httpd_resp_sendstr(req, "{\"success\":true,\"message\":\"Đang mở luồng âm thanh...\"}");
+    return ESP_OK;
+  }
+
+  if (action == "set_eye_style") {
+    cJSON* j_style = cJSON_GetObjectItem(root, "style");
+    std::string style = cJSON_IsString(j_style) ? j_style->valuestring : "";
+    cJSON_Delete(root);
+    auto* display = Board::GetInstance().GetDisplay();
+    if (!display || !display->SetEyeStyle(style.c_str())) {
+      httpd_resp_sendstr(req, "{\"success\":false,\"message\":\"Kiểu mắt không hợp lệ (otto hoặc pika)\"}");
+      return ESP_OK;
+    }
+    const char* applied = display->GetEyeStyle();
+    char resp[128];
+    snprintf(resp, sizeof(resp), "{\"success\":true,\"eye_style\":\"%s\",\"message\":\"Đã đổi kiểu mắt: %s\"}",
+             applied, applied);
+    httpd_resp_sendstr(req, resp);
+    return ESP_OK;
+  }
+
+  if (action == "set_display_mode") {
+    cJSON* j_mode = cJSON_GetObjectItem(root, "mode");
+    std::string mode = cJSON_IsString(j_mode) ? j_mode->valuestring : "";
+    cJSON_Delete(root);
+    auto* display = Board::GetInstance().GetDisplay();
+    if (!display || !display->SetDisplayMode(mode.c_str())) {
+      httpd_resp_sendstr(req, "{\"success\":false,\"message\":\"Chế độ hiển thị không hợp lệ (face hoặc wechat)\"}");
+      return ESP_OK;
+    }
+    const char* applied = display->GetDisplayMode();
+    char resp[128];
+    snprintf(resp, sizeof(resp), "{\"success\":true,\"display_mode\":\"%s\",\"message\":\"Đã đổi chế độ màn hình: %s\"}",
+             applied, applied);
+    httpd_resp_sendstr(req, resp);
     return ESP_OK;
   }
 

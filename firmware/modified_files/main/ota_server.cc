@@ -6,6 +6,7 @@
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "esp_system.h"
+#include "esp_timer.h"
 
 #include "application.h"
 #include "assets.h"
@@ -1467,12 +1468,30 @@ esp_err_t OtaServer::HandleApiStatusGet(httpd_req_t* req) {
   auto& board = Board::GetInstance();
   auto& wifi = WifiStation::GetInstance();
   auto* codec = board.GetAudioCodec();
+  auto* display = board.GetDisplay();
   auto* music = app.GetMusic();
 
   DeviceState st = app.GetDeviceState();
   bool playing = app.IsMediaPlaying();
   int volume = codec ? codec->output_volume() : 70;
   size_t free_sram_kb = heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024;
+  size_t min_free_sram_kb = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024;
+  int64_t uptime_s = esp_timer_get_time() / 1000000LL;
+  const char* rst_str = "UNKNOWN";
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON: rst_str = "POWERON"; break;
+    case ESP_RST_EXT: rst_str = "EXT"; break;
+    case ESP_RST_SW: rst_str = "SW"; break;
+    case ESP_RST_PANIC: rst_str = "PANIC"; break;
+    case ESP_RST_INT_WDT: rst_str = "INT_WDT"; break;
+    case ESP_RST_TASK_WDT: rst_str = "TASK_WDT"; break;
+    case ESP_RST_WDT: rst_str = "WDT"; break;
+    case ESP_RST_DEEPSLEEP: rst_str = "DEEPSLEEP"; break;
+    case ESP_RST_BROWNOUT: rst_str = "BROWNOUT"; break;
+    case ESP_RST_SDIO: rst_str = "SDIO"; break;
+    case ESP_RST_USB: rst_str = "USB"; break;
+    default: break;
+  }
   int bat_level = -1;
   bool bat_charging = false;
   bool bat_discharging = false;
@@ -1485,6 +1504,9 @@ esp_err_t OtaServer::HandleApiStatusGet(httpd_req_t* req) {
   cJSON_AddStringToObject(root, "ip", wifi.GetIpAddress().c_str());
   cJSON_AddNumberToObject(root, "rssi", wifi.GetRssi());
   cJSON_AddNumberToObject(root, "free_sram_kb", static_cast<int>(free_sram_kb));
+  cJSON_AddNumberToObject(root, "min_free_sram_kb", static_cast<int>(min_free_sram_kb));
+  cJSON_AddNumberToObject(root, "uptime_s", static_cast<double>(uptime_s));
+  cJSON_AddStringToObject(root, "reset_reason", rst_str);
   cJSON_AddNumberToObject(root, "volume", volume);
   cJSON_AddBoolToObject(root, "battery_supported", bat_ok);
   cJSON_AddNumberToObject(root, "battery_level", bat_level);
@@ -1492,6 +1514,8 @@ esp_err_t OtaServer::HandleApiStatusGet(httpd_req_t* req) {
   cJSON_AddBoolToObject(root, "is_playing", playing);
   cJSON_AddStringToObject(root, "song_title", (music && playing) ? music->GetTitle().c_str() : "");
   cJSON_AddStringToObject(root, "song_artist", (music && playing) ? music->GetArtist().c_str() : "");
+  cJSON_AddStringToObject(root, "eye_style", display ? display->GetEyeStyle() : "");
+  cJSON_AddStringToObject(root, "display_mode", display ? display->GetDisplayMode() : "");
 
   char* out = cJSON_PrintUnformatted(root);
   httpd_resp_set_type(req, "application/json; charset=utf-8");
@@ -1614,6 +1638,40 @@ esp_err_t OtaServer::HandleApiControlPost(httpd_req_t* req) {
       return ESP_OK;
     }
     httpd_resp_sendstr(req, "{\"success\":true,\"message\":\"Đang mở luồng âm thanh...\"}");
+    return ESP_OK;
+  }
+
+  if (action == "set_eye_style") {
+    cJSON* j_style = cJSON_GetObjectItem(root, "style");
+    std::string style = cJSON_IsString(j_style) ? j_style->valuestring : "";
+    cJSON_Delete(root);
+    auto* display = Board::GetInstance().GetDisplay();
+    if (!display || !display->SetEyeStyle(style.c_str())) {
+      httpd_resp_sendstr(req, "{\"success\":false,\"message\":\"Kiểu mắt không hợp lệ (otto hoặc pika)\"}");
+      return ESP_OK;
+    }
+    const char* applied = display->GetEyeStyle();
+    char resp[128];
+    snprintf(resp, sizeof(resp), "{\"success\":true,\"eye_style\":\"%s\",\"message\":\"Đã đổi kiểu mắt: %s\"}",
+             applied, applied);
+    httpd_resp_sendstr(req, resp);
+    return ESP_OK;
+  }
+
+  if (action == "set_display_mode") {
+    cJSON* j_mode = cJSON_GetObjectItem(root, "mode");
+    std::string mode = cJSON_IsString(j_mode) ? j_mode->valuestring : "";
+    cJSON_Delete(root);
+    auto* display = Board::GetInstance().GetDisplay();
+    if (!display || !display->SetDisplayMode(mode.c_str())) {
+      httpd_resp_sendstr(req, "{\"success\":false,\"message\":\"Chế độ hiển thị không hợp lệ (face hoặc wechat)\"}");
+      return ESP_OK;
+    }
+    const char* applied = display->GetDisplayMode();
+    char resp[128];
+    snprintf(resp, sizeof(resp), "{\"success\":true,\"display_mode\":\"%s\",\"message\":\"Đã đổi chế độ màn hình: %s\"}",
+             applied, applied);
+    httpd_resp_sendstr(req, resp);
     return ESP_OK;
   }
 

@@ -82,7 +82,7 @@
     font-size: 12px; font-weight: 700; color: var(--muted);
     text-transform: uppercase; letter-spacing: 0.05em; margin: 0;
   }
-  .section-meta { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .section-meta { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0; }
 
   /* Now Playing Hero */
   .np-row { display: flex; align-items: center; gap: 12px; }
@@ -177,7 +177,78 @@
   .btn.danger { background: var(--danger-soft); border-color: rgba(239,68,68,0.35); color: #fca5a5; }
   .btn.full { width: 100%; }
   .btn.sm { height: 34px; padding: 0 10px; font-size: 12px; }
+  .btn.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-hover); }
   .btn.disabled { opacity: 0.4; pointer-events: none; }
+
+  /* OLED Banner, Tune & Screen Controls */
+  .oled-banner {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 10px 12px; border-radius: var(--radius-sm);
+    background: var(--bg); border: 1px solid var(--border); margin-bottom: 12px;
+    transition: border-color .15s ease-out, background .15s ease-out;
+  }
+  .oled-banner.active {
+    border-color: rgba(14,165,233,0.45); background: rgba(14,165,233,0.08);
+  }
+  .oled-banner-main { display: flex; align-items: center; gap: 9px; min-width: 0; flex: 1; }
+  .oled-dot {
+    width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0;
+    background: var(--muted);
+  }
+  .oled-banner.active .oled-dot { background: var(--accent); }
+  .oled-banner-txt { min-width: 0; flex: 1; }
+  .oled-banner-title {
+    font-size: 13px; font-weight: 600; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis;
+  }
+  .oled-banner-sub {
+    font-size: 11.5px; color: var(--muted); margin-top: 2px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .src-badge {
+    font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 999px;
+    background: var(--accent-soft); color: var(--accent-hover);
+    border: 1px solid rgba(14,165,233,0.3); white-space: nowrap; flex-shrink: 0;
+  }
+  .src-badge.idle {
+    background: var(--surface-2); color: var(--muted); border-color: var(--border);
+  }
+  .src-badge.ok {
+    background: var(--ok-soft); color: var(--ok); border-color: rgba(16,185,129,0.3);
+  }
+  #oled-search-results { display: none; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+  #oled-search-results.show { display: flex; }
+  .oled-tune {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border);
+  }
+  .contrast-wrap {
+    display: flex; align-items: center; gap: 8px; flex: 1; min-width: 160px;
+  }
+  .contrast-wrap label { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .contrast-wrap input[type=range] {
+    flex: 1; min-width: 60px; accent-color: var(--accent); height: 6px; cursor: pointer;
+  }
+  .contrast-val {
+    min-width: 32px; text-align: right; font-size: 12px; font-weight: 700;
+    font-variant-numeric: tabular-nums; color: var(--text);
+  }
+  .screen-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 6px 0;
+  }
+  .screen-row + .screen-row { border-top: 1px solid rgba(39,39,48,0.65); padding-top: 10px; margin-top: 4px; }
+  .screen-lbl { font-size: 13px; color: var(--muted); font-weight: 500; white-space: nowrap; }
+  .screen-seg { margin-bottom: 0; flex: 1; max-width: 245px; }
+  .screen-seg button { min-height: 34px; height: auto; padding: 6px 6px; line-height: 1.25; font-size: 12px; }
+  .btn-oled-pick {
+    height: 32px; padding: 0 10px; border-radius: 8px;
+    border: 1px solid rgba(14,165,233,0.35); background: var(--accent-soft);
+    color: var(--accent-hover); font-size: 12px; font-weight: 600;
+    display: inline-flex; align-items: center; gap: 5px; cursor: pointer;
+    flex-shrink: 0; white-space: nowrap; transition: transform .15s ease-out, background .15s;
+  }
+  .btn-oled-pick:active { transform: scale(0.95); }
 
   /* Chips & Grids */
   .chips { display: flex; flex-wrap: wrap; gap: 7px; }
@@ -208,7 +279,10 @@
     font-size: 13.5px; font-weight: 600; white-space: nowrap;
     overflow: hidden; text-overflow: ellipsis;
   }
-  .item-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .item-sub {
+    font-size: 12px; color: var(--muted); margin-top: 2px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
   .tag {
     display: inline-block; font-size: 10px; font-weight: 700; padding: 1px 6px;
     border-radius: 4px; background: var(--accent-soft); color: var(--accent-hover);
@@ -388,21 +462,88 @@
         <h2 class="section-title">Chiếu Video YouTube lên OLED</h2>
         <span class="section-meta">128×64 • UDP :8890</span>
       </div>
-      <div class="seg col3">
+
+      <div class="oled-banner" id="oled-status-banner">
+        <div class="oled-banner-main">
+          <span class="oled-dot"></span>
+          <div class="oled-banner-txt">
+            <div class="oled-banner-title" id="oled-status-title">Màn hình OLED đang rảnh</div>
+            <div class="oled-banner-sub" id="oled-status-sub">Tìm video YouTube bên dưới để chiếu trực tiếp</div>
+          </div>
+        </div>
+        <span class="src-badge idle" id="oled-status-src">Chờ lệnh</span>
+      </div>
+
+      <div class="input-row" style="margin-bottom:8px">
+        <input type="text" id="oled-query" placeholder="Tìm video YouTube hoặc dán link..." onkeydown="if(event.key==='Enter'){if(/^https?:\/\//i.test(this.value.trim()))startOledVideo();else searchOledVideos();}">
+      </div>
+      <div class="grid2" style="margin-bottom:10px">
+        <button type="button" class="btn" onclick="searchOledVideos()">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <span>Tìm</span>
+        </button>
+        <button type="button" class="btn primary" onclick="startOledVideo()">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+          <span>Chiếu ngay</span>
+        </button>
+      </div>
+
+      <div class="list" id="oled-search-results"></div>
+
+      <div class="seg col3" style="margin-top:10px">
         <button type="button" id="vm-sync" class="active" onclick="setVideoMode('sync')">Hình + Tiếng</button>
         <button type="button" id="vm-video" onclick="setVideoMode('video')">Chỉ hình OLED</button>
         <button type="button" id="vm-audio" onclick="setVideoMode('audio')">Chỉ tiếng</button>
       </div>
-      <div class="input-row" style="margin-bottom:10px">
-        <input type="text" id="oled-query" placeholder="Nhập tên video hoặc dán link YouTube..." onkeydown="if(event.key==='Enter')startOledVideo()">
+
+      <button type="button" class="btn danger full" onclick="stopOledVideo()">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+        <span>Dừng chiếu</span>
+      </button>
+
+      <div class="oled-tune">
+        <button type="button" class="btn sm" id="btn-oled-invert" onclick="toggleOledInvert()">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3v18a9 9 0 0 0 0-18z" fill="currentColor"/></svg>
+          <span>Đảo màu (Invert)</span>
+        </button>
+        <div class="contrast-wrap">
+          <label for="oled-contrast">Tương phản</label>
+          <input type="range" id="oled-contrast" min="1.0" max="2.0" step="0.1" value="1.4" oninput="setOledContrast(this.value)">
+          <span class="contrast-val" id="oled-contrast-val">1.4x</span>
+        </div>
       </div>
-      <div class="grid2">
-        <button type="button" class="btn primary" onclick="startOledVideo()">Chiếu lên OLED</button>
-        <button type="button" class="btn danger" onclick="stopOledVideo()">Dừng chiếu</button>
-      </div>
+
       <div class="hint-box">
         Luồng <strong>Video OLED</strong> tách biệt hoàn toàn với <strong>Nhạc &amp; Loa</strong>, không tự thay đổi âm lượng hiện tại của robot. Khi dừng chiếu, robot tự khôi phục khuôn mặt sau 3 giây.
       </div>
+    </div>
+
+    <div class="section">
+      <div class="section-head">
+        <h2 class="section-title">Tùy chỉnh Màn hình Robot</h2>
+      </div>
+      <div class="screen-row">
+        <span class="screen-lbl">Kiểu mắt</span>
+        <div class="seg screen-seg">
+          <button type="button" id="eye-otto" onclick="setEyeStyle('otto')">Otto</button>
+          <button type="button" id="eye-pika" onclick="setEyeStyle('pika')">Pika</button>
+        </div>
+      </div>
+      <div class="screen-row">
+        <span class="screen-lbl">Bố cục</span>
+        <div class="seg screen-seg">
+          <button type="button" id="dm-face" onclick="setDisplayMode('face')">Toàn mặt (Face)</button>
+          <button type="button" id="dm-wechat" onclick="setDisplayMode('wechat')">Chữ + Mắt (WeChat)</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="section-head">
+        <h2 class="section-title">Lịch sử vừa chiếu</h2>
+        <button type="button" class="btn sm" id="btn-clear-recent" onclick="clearOledRecent()" style="display:none">Xóa</button>
+      </div>
+      <div class="list" id="oled-recent"><div class="empty">Chưa có video nào được chiếu gần đây</div></div>
     </div>
 
     <div class="section">
@@ -475,6 +616,41 @@
       </div>
     </div>
 
+    <div class="section" id="pc-quick-card">
+      <div class="section-head">
+        <h2 class="section-title">Điều khiển nhanh PC</h2>
+        <span class="src-badge idle" id="pc-status-badge">Offline</span>
+      </div>
+      <div id="pc-info-wrap">
+        <div class="hint-box" style="margin-top:0" id="pc-offline-hint">
+          PC Agent chưa kết nối. Khởi chạy <strong>pc_agent.py</strong> trên máy tính cùng mạng LAN để bật điều khiển nhanh.
+        </div>
+        <div id="pc-online-stats" style="display:none">
+          <div class="stat-row"><span class="stat-k">Máy tính</span><span class="stat-v" id="pc-name">—</span></div>
+          <div class="stat-row"><span class="stat-k">Hệ điều hành</span><span class="stat-v" id="pc-os">—</span></div>
+          <div class="stat-row"><span class="stat-k">Địa chỉ IP</span><span class="stat-v ok" id="pc-ip">—</span></div>
+        </div>
+      </div>
+      <div class="grid2" style="margin-top:12px">
+        <button type="button" class="btn" onclick="pcQuick({action:'media', value:'play_pause'})">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+          <span>Play/Pause PC</span>
+        </button>
+        <button type="button" class="btn danger" onclick="pcQuick({action:'power', target:'lock'})">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+          <span>Khóa máy</span>
+        </button>
+        <button type="button" class="btn" onclick="pcQuick({action:'volume', value:'down'})">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="16" y1="12" x2="22" y2="12"/></svg>
+          <span>Âm lượng −</span>
+        </button>
+        <button type="button" class="btn" onclick="pcQuick({action:'volume', value:'up'})">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="19" y1="9" x2="19" y2="15"/><line x1="16" y1="12" x2="22" y2="12"/></svg>
+          <span>Âm lượng +</span>
+        </button>
+      </div>
+    </div>
+
     <div class="section">
       <div class="section-head">
         <h2 class="section-title">Termux Brain &amp; Bộ nhớ đệm</h2>
@@ -491,6 +667,10 @@
         <button type="button" class="btn" onclick="clearCache()">Dọn Cache nhạc</button>
         <button type="button" class="btn danger" onclick="restartBrain()">Khởi động lại Brain</button>
       </div>
+      <button type="button" class="btn primary full" id="btn-update-app" style="margin-top:8px" onclick="updateAppFromGithub()">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        <span>Cập nhật App (GitHub)</span>
+      </button>
     </div>
   </section>
 
@@ -525,6 +705,9 @@ let cachedItems = [];
 let favOnly = false;
 let currentVolume = 40;
 let toastTimer = null;
+let oledInvert = false;
+let oledContrast = 1.4;
+const OLED_RECENT_KEY = 'xiaozhi_oled_recent';
 
 function esc(s){ return String(s||'').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
 function fmtUp(s){ const n=Math.max(0,Math.floor(s||0)); const h=Math.floor(n/3600), m=Math.floor((n%3600)/60), sec=n%60; return h ? `${h}g ${m}p` : `${m}p ${sec}s`; }
@@ -543,7 +726,9 @@ function switchTab(name, btn){
   document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
   $('tab-' + name).classList.add('active');
   btn.classList.add('active');
+  if (name === 'video') { refreshOledStatus(); renderOledRecent(); }
   if (name === 'tasks') { loadReminders(); loadNotes(); }
+  if (name === 'sys') { refreshPcStatus(); }
 }
 
 function setTarget(t){
@@ -635,6 +820,14 @@ async function refreshStatus(){
       $('s-rstate').textContent = rb.state_label || 'Online';
       $('lnk-wifi').href = `http://${rb.ip}/wifi`; $('lnk-wifi').classList.remove('disabled');
       $('lnk-ota').href = `http://${rb.ip}/ota`; $('lnk-ota').classList.remove('disabled');
+      if (rb.eye_style) {
+        $('eye-otto').classList.toggle('active', rb.eye_style === 'otto');
+        $('eye-pika').classList.toggle('active', rb.eye_style === 'pika');
+      }
+      if (rb.display_mode) {
+        $('dm-face').classList.toggle('active', rb.display_mode === 'face');
+        $('dm-wechat').classList.toggle('active', rb.display_mode === 'wechat');
+      }
     } else {
       pill.classList.add('off');
       $('robot-pill-txt').textContent = 'Robot offline';
@@ -666,6 +859,8 @@ async function refreshStatus(){
     $('robot-pill').classList.add('off');
     $('robot-pill-txt').textContent = 'Mất kết nối';
   }
+  refreshOledStatus();
+  refreshPcStatus();
 }
 
 async function robotCtrl(payload){
@@ -755,6 +950,167 @@ async function playVid(id){
   }
 }
 
+function toggleOledInvert(){
+  oledInvert = !oledInvert;
+  $('btn-oled-invert').classList.toggle('on', oledInvert);
+}
+
+function setOledContrast(v){
+  oledContrast = Math.round((parseFloat(v) || 1.4) * 10) / 10;
+  $('oled-contrast-val').textContent = oledContrast.toFixed(1) + 'x';
+}
+
+function setEyeStyle(style){
+  $('eye-otto').classList.toggle('active', style === 'otto');
+  $('eye-pika').classList.toggle('active', style === 'pika');
+  robotCtrl({action: 'set_eye_style', style});
+}
+
+function setDisplayMode(mode){
+  $('dm-face').classList.toggle('active', mode === 'face');
+  $('dm-wechat').classList.toggle('active', mode === 'wechat');
+  robotCtrl({action: 'set_display_mode', mode});
+}
+
+function getOledRecent(){
+  try {
+    const raw = localStorage.getItem(OLED_RECENT_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr.slice(0, 8) : [];
+  } catch (e) { return []; }
+}
+
+function addOledRecent(title, query){
+  if (!query) return;
+  const cleanTitle = (title || query).trim();
+  const list = getOledRecent().filter(it => it.query !== query);
+  list.unshift({title: cleanTitle, query});
+  try { localStorage.setItem(OLED_RECENT_KEY, JSON.stringify(list.slice(0, 8))); } catch (e) {}
+  renderOledRecent();
+}
+
+function clearOledRecent(){
+  try { localStorage.removeItem(OLED_RECENT_KEY); } catch (e) {}
+  renderOledRecent();
+  toast('Đã xóa lịch sử chiếu OLED');
+}
+
+function renderOledRecent(){
+  const box = $('oled-recent');
+  const btnClr = $('btn-clear-recent');
+  const items = getOledRecent();
+  if (btnClr) btnClr.style.display = items.length ? 'inline-flex' : 'none';
+  if (!items.length) {
+    box.innerHTML = '<div class="empty">Chưa có video nào được chiếu gần đây</div>';
+    return;
+  }
+  box.innerHTML = items.map((it, idx) => `
+    <div class="item">
+      <div class="item-body">
+        <div class="item-title">${esc(it.title)}</div>
+        <div class="item-sub">${esc(it.query)}</div>
+      </div>
+      <button type="button" class="btn-oled-pick" onclick="replayOledRecent(${idx})" title="Chiếu lại">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+        <span>Chiếu lại</span>
+      </button>
+    </div>`).join('');
+}
+
+async function replayOledRecent(idx){
+  const item = getOledRecent()[idx];
+  if (!item) return;
+  $('oled-query').value = item.query;
+  toast(`Đang chiếu "${item.title}"...`);
+  try {
+    const d = await api('/api/oled_video', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({query: item.query, title: item.title, mode: videoMode, invert: oledInvert, contrast: oledContrast})
+    });
+    addOledRecent(item.title, item.query);
+    toast(d.message || d.error || 'Đã bắt đầu chiếu OLED');
+    setTimeout(refreshOledStatus, 600);
+  } catch (e) {
+    toast('Lỗi kết nối dịch vụ chiếu OLED');
+  }
+}
+
+async function refreshOledStatus(){
+  try {
+    const d = await api('/api/oled_status');
+    const active = !!(d.active || d.playing || d.streaming || d.running);
+    const banner = $('oled-status-banner');
+    const titleEl = $('oled-status-title');
+    const subEl = $('oled-status-sub');
+    const srcEl = $('oled-status-src');
+    banner.classList.toggle('active', active);
+    if (active) {
+      const title = d.title || d.video_title || d.query || 'Video đang phát';
+      titleEl.textContent = 'Đang chiếu: ' + title;
+      const modeLabel = d.mode === 'video' ? 'Chỉ hình OLED' : d.mode === 'audio' ? 'Chỉ tiếng' : 'Hình + Tiếng';
+      subEl.textContent = d.fps ? `${modeLabel} • ${d.fps} FPS` : modeLabel;
+      const rawSrc = String(d.source || '').toLowerCase();
+      const srcLabel = rawSrc.includes('pc') ? 'PC Agent' : (d.source && !rawSrc.includes('local') && !rawSrc.includes('termux') ? d.source : 'Mi 10S');
+      srcEl.textContent = srcLabel;
+      srcEl.className = 'src-badge';
+    } else {
+      titleEl.textContent = 'Màn hình OLED đang rảnh';
+      subEl.textContent = 'Tìm video YouTube bên dưới để chiếu trực tiếp';
+      srcEl.textContent = 'Chờ lệnh';
+      srcEl.className = 'src-badge idle';
+    }
+  } catch (e) {}
+}
+
+async function searchOledVideos(){
+  const q = $('oled-query').value.trim();
+  if (!q) return toast('Nhập tên video YouTube cần tìm');
+  const box = $('oled-search-results');
+  box.classList.add('show');
+  box.innerHTML = '<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>';
+  try {
+    const d = await api('/api/search?q=' + encodeURIComponent(q));
+    const items = (d.items || []).slice(0, 5);
+    if (!items.length) {
+      box.innerHTML = '<div class="empty">Không tìm thấy video phù hợp</div>';
+      return;
+    }
+    window._lastOledSearch = items;
+    box.innerHTML = items.map((s, idx) => `
+      <div class="item">
+        <div class="item-body">
+          <div class="item-title">${esc(s.title)}</div>
+          <div class="item-sub">${esc(s.channel || s.artist || 'YouTube')}${s.duration ? ' • ' + fmtDur(s.duration) : ''}</div>
+        </div>
+        <button type="button" class="btn-oled-pick" onclick="pickOledSearch(${idx})">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+          <span>Chiếu OLED</span>
+        </button>
+      </div>`).join('');
+  } catch (e) {
+    box.innerHTML = '<div class="empty">Lỗi tìm kiếm YouTube — thử lại sau</div>';
+  }
+}
+
+async function pickOledSearch(idx){
+  const item = (window._lastOledSearch || [])[idx];
+  if (!item) return;
+  const query = 'https://www.youtube.com/watch?v=' + item.id;
+  toast(`Đang chiếu "${item.title}" lên OLED...`);
+  try {
+    const d = await api('/api/oled_video', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({query, title: item.title, mode: videoMode, invert: oledInvert, contrast: oledContrast})
+    });
+    addOledRecent(item.title, query);
+    toast(d.message || d.error || 'Đã bắt đầu chiếu OLED');
+    $('oled-search-results').classList.remove('show');
+    setTimeout(refreshOledStatus, 600);
+  } catch (e) {
+    toast('Lỗi kết nối dịch vụ chiếu OLED');
+  }
+}
+
 async function startOledVideo(){
   const query = $('oled-query').value.trim();
   if (!query) return toast('Nhập tên video hoặc link YouTube');
@@ -762,9 +1118,11 @@ async function startOledVideo(){
   try {
     const d = await api('/api/oled_video', {
       method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({query, mode: videoMode})
+      body: JSON.stringify({query, mode: videoMode, invert: oledInvert, contrast: oledContrast})
     });
+    addOledRecent(d.title || query, query);
     toast(d.message || d.error || 'Đã bắt đầu chiếu OLED');
+    setTimeout(refreshOledStatus, 600);
   } catch (e) {
     toast('Lỗi kết nối dịch vụ chiếu OLED');
   }
@@ -774,6 +1132,7 @@ async function stopOledVideo(){
   try {
     const d = await api('/api/oled_video_stop', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
     toast(d.message || d.error || 'Đã dừng chiếu OLED');
+    setTimeout(refreshOledStatus, 600);
   } catch (e) {
     toast('Lỗi dừng chiếu OLED');
   }
@@ -944,6 +1303,58 @@ async function restartBrain(){
   setTimeout(refreshStatus, 4000);
 }
 
+async function refreshPcStatus(){
+  try {
+    const d = await api('/api/pc_status');
+    const online = !!(d.online || d.connected || d.ip);
+    const badge = $('pc-status-badge');
+    const hint = $('pc-offline-hint');
+    const stats = $('pc-online-stats');
+    if (online) {
+      badge.textContent = 'Online';
+      badge.className = 'src-badge ok';
+      hint.style.display = 'none';
+      stats.style.display = 'block';
+      $('pc-name').textContent = d.name || d.hostname || 'PC Agent';
+      $('pc-os').textContent = d.os || d.platform || '—';
+      $('pc-ip').textContent = d.ip || '—';
+    } else {
+      badge.textContent = 'Offline';
+      badge.className = 'src-badge idle';
+      hint.style.display = 'block';
+      stats.style.display = 'none';
+    }
+  } catch (e) {}
+}
+
+async function pcQuick(payload){
+  try {
+    const d = await api('/api/pc_quick', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify(payload)
+    });
+    toast(d.message || (d.ok ? 'Đã gửi lệnh tới PC' : (d.error || 'PC không phản hồi')));
+  } catch (e) {
+    toast('Lỗi gửi lệnh tới PC Agent');
+  }
+}
+
+async function updateAppFromGithub(){
+  const btn = $('btn-update-app');
+  if (btn) btn.classList.add('disabled');
+  toast('Đang kéo bản cập nhật từ GitHub...');
+  try {
+    const d = await api('/api/update_app', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+    toast(d.message || (d.ok ? 'Cập nhật thành công' : (d.error || 'Cập nhật thất bại')));
+    setTimeout(refreshStatus, 2500);
+  } catch (e) {
+    toast('Lỗi kết nối khi cập nhật từ GitHub');
+  } finally {
+    if (btn) btn.classList.remove('disabled');
+  }
+}
+
+renderOledRecent();
 refreshStatus();
 setInterval(refreshStatus, 5000);
 </script>

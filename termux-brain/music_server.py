@@ -982,6 +982,80 @@ def trigger_restart_brain() -> None:
     threading.Thread(target=_do_restart, daemon=True).start()
 
 
+UPDATE_APP_BASE_URL = (
+    "https://raw.githubusercontent.com/TontonYuta/xiaozhi-ecosystem/main/termux-brain"
+)
+UPDATE_APP_FILES = (
+    "companion_ui.html",
+    "oled_proxy.py",
+    "oled_local_worker.py",
+    "music_server.py",
+    "termux_bridge.py",
+)
+
+
+def update_app_from_github(
+    target_dir: str | None = None,
+    base_url: str = UPDATE_APP_BASE_URL,
+    files: tuple[str, ...] = UPDATE_APP_FILES,
+    timeout: float = 15.0,
+) -> tuple[int, dict]:
+    """Pull latest termux-brain files safely from GitHub using atomic writes."""
+    dest_dir = target_dir or os.path.dirname(os.path.abspath(__file__))
+    downloaded: dict[str, bytes] = {}
+
+    for fname in files:
+        url = f"{base_url.rstrip('/')}/{fname}"
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "Xiaozhi-Termux-Updater/1.0", "Cache-Control": "no-cache"},
+            method="GET",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                if not (200 <= resp.status < 300):
+                    return 502, {"ok": False, "error": f"Tải {fname} thất bại (HTTP {resp.status})."}
+                raw = resp.read()
+        except Exception as exc:
+            return 502, {"ok": False, "error": f"Không tải được {fname} từ GitHub: {exc}"}
+
+        if not raw or len(raw) < 32:
+            return 502, {"ok": False, "error": f"File {fname} tải về bị rỗng hoặc lỗi."}
+        if fname.endswith(".py"):
+            try:
+                compile(raw, fname, "exec")
+            except SyntaxError as exc:
+                return 502, {"ok": False, "error": f"File {fname} lỗi cú pháp Python: {exc}"}
+        downloaded[fname] = raw
+
+    tmp_paths: list[str] = []
+    try:
+        for fname, raw in downloaded.items():
+            final_path = os.path.join(dest_dir, fname)
+            tmp_path = os.path.join(dest_dir, f".{fname}.tmp.{os.getpid()}")
+            tmp_paths.append(tmp_path)
+            with open(tmp_path, "wb") as f:
+                f.write(raw)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, final_path)
+            tmp_paths.remove(tmp_path)
+    except Exception as exc:
+        for p in tmp_paths:
+            try:
+                if os.path.exists(p):
+                    os.remove(p)
+            except OSError:
+                pass
+        return 500, {"ok": False, "error": f"Lỗi ghi file cập nhật: {exc}"}
+
+    return 200, {
+        "ok": True,
+        "updated": list(files),
+        "message": "Đã cập nhật App & đang khởi động lại Brain...",
+    }
+
+
 def _ts() -> str:
     return time.strftime("%H:%M:%S")
 
@@ -1474,13 +1548,27 @@ class MusicHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/oled_video":
             import oled_proxy
-            st, body = oled_proxy.start_oled_video_from_app(self._read_json_body())
+            st, body = oled_proxy.start_oled_video_from_app(
+                self._read_json_body(),
+                robot_ip=_LAST_ROBOT_IP,
+            )
             self._send_json(body, st)
             return
         if path == "/api/oled_video_stop":
             import oled_proxy
             st, body = oled_proxy.stop_oled_video_from_app()
             self._send_json(body, st)
+            return
+        if path == "/api/pc_quick":
+            import oled_proxy
+            st, body = oled_proxy.proxy_pc_quick(self._read_json_body())
+            self._send_json(body, st)
+            return
+        if path == "/api/update_app":
+            st, body = update_app_from_github()
+            self._send_json(body, st)
+            if body.get("ok"):
+                trigger_restart_brain()
             return
         self._send_json({"error": "not found"}, 404)
 
@@ -1516,6 +1604,16 @@ class MusicHandler(BaseHTTPRequestHandler):
 
         if path == "/api/brain_status":
             self._send_json(get_brain_status(), 200)
+            return
+
+        if path == "/api/oled_status":
+            import oled_proxy
+            self._send_json(oled_proxy.get_oled_video_status(), 200)
+            return
+
+        if path == "/api/pc_status":
+            import oled_proxy
+            self._send_json(oled_proxy.get_pc_status(), 200)
             return
 
         if path == "/api/search":

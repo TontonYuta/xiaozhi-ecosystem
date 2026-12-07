@@ -1,0 +1,583 @@
+"""Independent Termux-local OLED video & robot audio streamer fallback.
+
+Used automatically when no PC Agent is online on LAN.
+Streams 128x64 1-bit `monob` frames (`XZV1` + 1024B) via UDP :8890 to the robot IP
+using a live `yt-dlp` -> `ffmpeg` pipe, and sends `XZV0` on stop.
+
+For `sync` / `audio` modes, transcodes audio with an anti-crackle filter to a
+growing MP3 file in cache, serves it over an ephemeral HTTP server, and triggers
+`POST http://<robot_ip>/api/control {"action": "play_radio_url", "url": ...}`
+after a 72 KB pre-buffer. Never hardcodes volume or song.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import http.server
+import json
+import os
+import shutil
+import socket
+import socketserver
+import subprocess
+import tempfile
+import threading
+import time
+import urllib.request
+
+OLED_W = 128
+OLED_H = 64
+FRAME_BYTES = (OLED_W * OLED_H) // 8  # 1024 bytes
+UDP_PORT = 8890
+MAGIC_FRAME = b"XZV1"
+MAGIC_STOP = b"XZV0"
+
+ANTI_CRACKLE_AF = "highpass=f=180,volume=-4dB,alimiter=limit=0.85"
+PREBUFFER_BYTES = 72 * 1024  # 73728 bytes (72 KB)
+DEFAULT_FPS = 15
+DEFAULT_CONTRAST = 1.35
+
+CACHE_DIR = os.path.join(tempfile.gettempdir(), "xiaozhi_oled_cache")
+MAX_CACHE_BYTES = 200 * 1024 * 1024  # 200 MB
+
+_STATE_LOCK = threading.Lock()
+_ACTIVE_SESSION: "_LocalStreamSession | None" = None
+
+
+def prune_cache(cache_dir: str = CACHE_DIR, max_bytes: int = MAX_CACHE_BYTES) -> int:
+    """Enforce LRU cache cap (default 200 MB) by removing oldest files first.
+
+    Returns the number of files deleted.
+    """
+    if not os.path.isdir(cache_dir):
+        return 0
+    entries: list[tuple[float, int, str]] = []
+    total = 0
+    try:
+        for name in os.listdir(cache_dir):
+            full = os.path.join(cache_dir, name)
+            if not os.path.isfile(full):
+                continue
+            try:
+                st = os.stat(full)
+                # Use the newer of atime/mtime for LRU ordering
+                lru_ts = max(st.st_atime, st.st_mtime)
+                entries.append((lru_ts, st.st_size, full))
+                total += st.st_size
+            except OSError:
+                continue
+    except OSError:
+        return 0
+
+    if total <= max_bytes:
+        return 0
+
+    entries.sort(key=lambda item: item[0])  # oldest first
+    deleted = 0
+    for _ts, size, full in entries:
+        if total <= max_bytes:
+            break
+        try:
+            os.remove(full)
+            total -= size
+            deleted += 1
+        except OSError:
+            continue
+    return deleted
+
+
+def _get_local_ip_for(robot_ip: str) -> str:
+    """Find the local LAN IPv4 address used to reach `robot_ip`."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect((robot_ip, 80))
+        return sock.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        sock.close()
+
+
+def _send_udp_stop(robot_ip: str, port: int = UDP_PORT) -> None:
+    """Send `XZV0` stop packet to restore the robot's OLED face."""
+    if not robot_ip:
+        return
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        for _ in range(3):
+            sock.sendto(MAGIC_STOP, (robot_ip, port))
+            time.sleep(0.015)
+    except OSError:
+        pass
+    finally:
+        sock.close()
+
+
+def _post_robot_control(robot_ip: str, payload: dict, timeout: float = 4.0) -> bool:
+    if not robot_ip:
+        return False
+    req = urllib.request.Request(
+        f"http://{robot_ip}/api/control",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return 200 <= resp.status < 300
+    except Exception:
+        return False
+
+
+def _resolve_robot_ip(robot_ip: str | None) -> str:
+    ip = (robot_ip or "").strip()
+    if ip:
+        return ip
+    try:
+        import music_server  # type: ignore
+
+        return str(getattr(music_server, "_LAST_ROBOT_IP", "") or "").strip()
+    except Exception:
+        return ""
+
+
+class _ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+class _EphemeralAudioServer:
+    """Lightweight ephemeral HTTP server that streams a growing MP3 file."""
+
+    def __init__(self, mp3_path: str, done_event: threading.Event, stop_event: threading.Event):
+        self.mp3_path = mp3_path
+        self.done_event = done_event
+        self.stop_event = stop_event
+        self._httpd: _ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+        self.port: int = 0
+
+    def start(self) -> int:
+        mp3_path = self.mp3_path
+        done_event = self.done_event
+        stop_event = self.stop_event
+
+        class _Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args) -> None:  # noqa: A002
+                return
+
+            def do_HEAD(self) -> None:
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/mpeg")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+
+            def do_GET(self) -> None:
+                if not os.path.exists(mp3_path):
+                    self.send_error(404, "Audio not ready")
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/mpeg")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                try:
+                    with open(mp3_path, "rb") as f:
+                        while not stop_event.is_set():
+                            chunk = f.read(16384)
+                            if chunk:
+                                self.wfile.write(chunk)
+                                self.wfile.flush()
+                            else:
+                                if done_event.is_set():
+                                    break
+                                time.sleep(0.05)
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
+
+        self._httpd = _ThreadingHTTPServer(("0.0.0.0", 0), _Handler)
+        self.port = int(self._httpd.server_address[1])
+        self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+        self._thread.start()
+        return self.port
+
+    def stop(self) -> None:
+        if self._httpd is not None:
+            try:
+                self._httpd.shutdown()
+                self._httpd.server_close()
+            except Exception:
+                pass
+            self._httpd = None
+
+
+def build_ffmpeg_cmd(
+    ff_in: str,
+    mode: str,
+    mp3_path: str,
+    fps: int = DEFAULT_FPS,
+    contrast: float = DEFAULT_CONTRAST,
+    invert: bool = False,
+) -> list[str]:
+    """Construct the ffmpeg command for 1-bit OLED video and/or anti-crackle MP3 audio."""
+    need_video = mode in ("video", "sync")
+    need_audio = mode in ("audio", "sync")
+    clamped_contrast = max(0.5, min(3.0, float(contrast)))
+
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", ff_in]
+    if need_video:
+        vf_parts = [
+            f"fps={fps}",
+            f"scale={OLED_W}:{OLED_H}:force_original_aspect_ratio=decrease",
+            f"pad={OLED_W}:{OLED_H}:(ow-iw)/2:(oh-ih)/2:black",
+            "format=gray",
+            f"eq=contrast={clamped_contrast:.2f}",
+        ]
+        if invert:
+            vf_parts.append("negate")
+        vf_parts.append("format=monob")
+        cmd += [
+            "-map",
+            "0:v:0",
+            "-an",
+            "-vf",
+            ",".join(vf_parts),
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "monob",
+            "pipe:1",
+        ]
+
+    if need_audio:
+        cmd += [
+            "-map",
+            "0:a:0",
+            "-vn",
+            "-af",
+            ANTI_CRACKLE_AF,
+            "-ar",
+            "24000",
+            "-ac",
+            "1",
+            "-b:a",
+            "96k",
+            "-write_xing",
+            "0",
+            "-id3v2_version",
+            "0",
+            "-flush_packets",
+            "1",
+            "-f",
+            "mp3",
+            mp3_path,
+        ]
+    return cmd
+
+
+def _build_ytdlp_cmd(query: str, mode: str) -> list[str]:
+    target = query if query.startswith(("http://", "https://")) else f"ytsearch1:{query}"
+    fmt = "bestaudio/best" if mode == "audio" else "best[height<=360]/worst/best"
+    return [
+        "yt-dlp",
+        "--no-playlist",
+        "--quiet",
+        "--no-warnings",
+        "-f",
+        fmt,
+        "-o",
+        "-",
+        target,
+    ]
+
+
+class _LocalStreamSession:
+    """Manages one active Termux-local OLED/audio live-pipe session."""
+
+    def __init__(
+        self,
+        query: str,
+        robot_ip: str,
+        mode: str = "sync",
+        invert: bool = False,
+        contrast: float = DEFAULT_CONTRAST,
+        fps: int = DEFAULT_FPS,
+    ):
+        self.query = query
+        self.title = query
+        self.robot_ip = robot_ip
+        self.mode = mode
+        self.invert = bool(invert)
+        self.contrast = float(contrast)
+        self.fps = int(fps)
+
+        self.active = False
+        self.stop_event = threading.Event()
+        self.done_event = threading.Event()
+        self._ytdlp_proc: subprocess.Popen | None = None
+        self._ff_proc: subprocess.Popen | None = None
+        self._audio_server: _EphemeralAudioServer | None = None
+        self._audio_started = False
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        self.active = True
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self.stop_event.set()
+        self.done_event.set()
+        self._terminate_procs()
+        if self._audio_server is not None:
+            self._audio_server.stop()
+            self._audio_server = None
+        if self.mode in ("video", "sync"):
+            _send_udp_stop(self.robot_ip)
+        if self._audio_started:
+            _post_robot_control(self.robot_ip, {"action": "stop_media"}, timeout=2.0)
+            self._audio_started = False
+        self.active = False
+
+    def _terminate_procs(self) -> None:
+        for proc in (self._ff_proc, self._ytdlp_proc):
+            if proc is None:
+                continue
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=2)
+                    except Exception:
+                        proc.kill()
+            except Exception:
+                pass
+        self._ff_proc = None
+        self._ytdlp_proc = None
+
+    def _wait_and_trigger_audio(self, mp3_path: str) -> None:
+        deadline = time.monotonic() + 25.0
+        while not self.stop_event.is_set() and time.monotonic() < deadline:
+            try:
+                if os.path.exists(mp3_path) and os.path.getsize(mp3_path) >= PREBUFFER_BYTES:
+                    break
+            except OSError:
+                pass
+            if self.done_event.is_set():
+                break
+            time.sleep(0.1)
+
+        if self.stop_event.is_set():
+            return
+        if not os.path.exists(mp3_path) or os.path.getsize(mp3_path) == 0:
+            return
+
+        self._audio_server = _EphemeralAudioServer(mp3_path, self.done_event, self.stop_event)
+        port = self._audio_server.start()
+        local_ip = _get_local_ip_for(self.robot_ip)
+        url = f"http://{local_ip}:{port}/live.mp3"
+        if _post_robot_control(self.robot_ip, {"action": "play_radio_url", "url": url}):
+            self._audio_started = True
+
+    def _stream_frames(self, stdout) -> None:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        frame_interval = 1.0 / max(1, self.fps)
+        next_t = time.monotonic()
+        try:
+            while not self.stop_event.is_set():
+                buf = stdout.read(FRAME_BYTES)
+                if not buf or len(buf) < FRAME_BYTES:
+                    break
+                try:
+                    sock.sendto(MAGIC_FRAME + buf, (self.robot_ip, UDP_PORT))
+                except OSError:
+                    pass
+                next_t += frame_interval
+                sleep_s = next_t - time.monotonic()
+                if sleep_s > 0:
+                    time.sleep(sleep_s)
+                else:
+                    next_t = time.monotonic()
+        finally:
+            sock.close()
+
+    def _run(self) -> None:
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        prune_cache(CACHE_DIR, MAX_CACHE_BYTES)
+
+        need_video = self.mode in ("video", "sync")
+        need_audio = self.mode in ("audio", "sync")
+        cache_key = hashlib.sha1(f"{self.query}|{time.time()}".encode("utf-8")).hexdigest()[:12]
+        mp3_path = os.path.join(CACHE_DIR, f"{cache_key}_live.mp3")
+
+        try:
+            is_local = os.path.isfile(self.query)
+            if is_local:
+                ff_in = self.query
+                ff_stdin = None
+            else:
+                self._ytdlp_proc = subprocess.Popen(
+                    _build_ytdlp_cmd(self.query, self.mode),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                )
+                ff_in = "pipe:0"
+                ff_stdin = self._ytdlp_proc.stdout
+
+            ff_cmd = build_ffmpeg_cmd(
+                ff_in=ff_in,
+                mode=self.mode,
+                mp3_path=mp3_path,
+                fps=self.fps,
+                contrast=self.contrast,
+                invert=self.invert,
+            )
+            self._ff_proc = subprocess.Popen(
+                ff_cmd,
+                stdin=ff_stdin,
+                stdout=subprocess.PIPE if need_video else subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            if self._ytdlp_proc and self._ytdlp_proc.stdout:
+                self._ytdlp_proc.stdout.close()
+
+            def _watch_ff() -> None:
+                if self._ff_proc is not None:
+                    self._ff_proc.wait()
+                self.done_event.set()
+
+            threading.Thread(target=_watch_ff, daemon=True).start()
+
+            if need_audio:
+                if need_video:
+                    threading.Thread(
+                        target=self._wait_and_trigger_audio,
+                        args=(mp3_path,),
+                        daemon=True,
+                    ).start()
+                else:
+                    self._wait_and_trigger_audio(mp3_path)
+
+            if need_video and self._ff_proc and self._ff_proc.stdout is not None:
+                self._stream_frames(self._ff_proc.stdout)
+            elif need_audio:
+                while not self.stop_event.is_set() and not self.done_event.is_set():
+                    time.sleep(0.2)
+                # Keep ephemeral HTTP server alive briefly so robot drains trailing bytes
+                if not self.stop_event.is_set():
+                    time.sleep(2.0)
+        except Exception:
+            pass
+        finally:
+            self.done_event.set()
+            self._terminate_procs()
+            if self._audio_server is not None:
+                self._audio_server.stop()
+                self._audio_server = None
+            if need_video:
+                _send_udp_stop(self.robot_ip)
+            self.active = False
+            prune_cache(CACHE_DIR, MAX_CACHE_BYTES)
+
+
+def start_local_stream(
+    query: str,
+    robot_ip: str | None = None,
+    mode: str = "sync",
+    invert: bool = False,
+    contrast: float = DEFAULT_CONTRAST,
+) -> tuple[int, dict]:
+    """Start a Termux-local OLED/audio stream targeting `robot_ip`."""
+    global _ACTIVE_SESSION
+
+    q = str(query or "").strip()
+    if not q:
+        return 400, {"ok": False, "error": "Chưa nhập tên video hoặc link YouTube."}
+
+    ip = _resolve_robot_ip(robot_ip)
+    if not ip:
+        return 400, {
+            "ok": False,
+            "error": "Chưa có địa chỉ IP Robot để phát trực tiếp từ Termux.",
+        }
+
+    m = str(mode or "sync").strip().lower()
+    if m not in ("sync", "video", "audio"):
+        m = "sync"
+
+    try:
+        c = float(contrast)
+    except (TypeError, ValueError):
+        c = DEFAULT_CONTRAST
+    c = max(0.5, min(3.0, c))
+
+    if not shutil.which("ffmpeg"):
+        return 500, {"ok": False, "error": "Thiếu ffmpeg trên Termux (pkg install ffmpeg)."}
+    if not os.path.isfile(q) and not shutil.which("yt-dlp"):
+        return 500, {"ok": False, "error": "Thiếu yt-dlp trên Termux (pip install yt-dlp)."}
+
+    with _STATE_LOCK:
+        if _ACTIVE_SESSION is not None:
+            _ACTIVE_SESSION.stop()
+            _ACTIVE_SESSION = None
+        session = _LocalStreamSession(
+            query=q,
+            robot_ip=ip,
+            mode=m,
+            invert=bool(invert),
+            contrast=c,
+        )
+        _ACTIVE_SESSION = session
+        session.start()
+
+    mode_label = {
+        "video": "chỉ hình OLED",
+        "audio": "chỉ tiếng loa robot",
+        "sync": "hình OLED kèm tiếng",
+    }[m]
+    return 200, {
+        "ok": True,
+        "source": "termux",
+        "mode": m,
+        "title": q,
+        "robot_ip": ip,
+        "message": f"Đang phát trực tiếp từ Termux: '{q}' ({mode_label}).",
+    }
+
+
+def stop_local_stream() -> dict:
+    """Stop any active Termux-local OLED/audio stream and send `XZV0`."""
+    global _ACTIVE_SESSION
+    stopped = False
+    with _STATE_LOCK:
+        if _ACTIVE_SESSION is not None:
+            stopped = _ACTIVE_SESSION.active
+            _ACTIVE_SESSION.stop()
+            _ACTIVE_SESSION = None
+    return {
+        "ok": True,
+        "stopped": stopped,
+        "source": "termux",
+        "message": (
+            "Đã dừng phát OLED cục bộ trên Termux."
+            if stopped
+            else "Không có luồng OLED cục bộ nào đang chạy trên Termux."
+        ),
+    }
+
+
+def get_local_stream_status() -> dict:
+    """Return current status of the Termux-local OLED worker."""
+    with _STATE_LOCK:
+        if _ACTIVE_SESSION is not None and _ACTIVE_SESSION.active:
+            return {
+                "active": True,
+                "title": _ACTIVE_SESSION.title,
+                "mode": _ACTIVE_SESSION.mode,
+                "source": "termux",
+            }
+    return {
+        "active": False,
+        "title": "",
+        "mode": "",
+        "source": "termux",
+    }

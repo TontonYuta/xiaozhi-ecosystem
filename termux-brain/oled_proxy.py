@@ -124,7 +124,8 @@ def discover_pc_agent(timeout: float = 0.9) -> tuple[str, int] | None:
     return None
 
 
-def _post_pc_agent(payload: dict) -> tuple[int, dict]:
+def _post_pc_agent(payload: dict, timeout: float = 5.0) -> tuple[int, dict]:
+    global _CACHED_AGENT
     found = discover_pc_agent()
     if not found:
         return 503, {
@@ -144,24 +145,197 @@ def _post_pc_agent(payload: dict) -> tuple[int, dict]:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=5) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             body = json.loads(r.read().decode("utf-8", errors="ignore") or "{}")
             return r.status, body
     except Exception as e:
+        _CACHED_AGENT = None
         return 502, {"ok": False, "error": f"Không kết nối được PC Agent ({ip}:{port}): {e}"}
 
 
-def start_oled_video_from_app(body: dict) -> tuple[int, dict]:
-    """Forward dynamic YouTube/video OLED stream request from Companion App."""
+def _parse_bool(val: object, default: bool = False) -> bool:
+    if isinstance(val, bool):
+        return val
+    if val is None:
+        return default
+    s = str(val).strip().lower()
+    if s in ("1", "true", "yes", "on"):
+        return True
+    if s in ("0", "false", "no", "off"):
+        return False
+    return default
+
+
+def _parse_contrast(val: object, default: float = 1.35) -> float:
+    try:
+        c = float(val) if val is not None and val != "" else default
+    except (TypeError, ValueError):
+        c = default
+    return max(0.5, min(3.0, c))
+
+
+def start_oled_video_from_app(
+    body: dict,
+    robot_ip: str | None = None,
+) -> tuple[int, dict]:
+    """Forward dynamic YouTube/video OLED stream request from Companion App.
+
+    Tries PC Agent first; if unreachable and `robot_ip` is available, automatically
+    falls back to Termux-local `oled_local_worker`.
+    """
+    import oled_local_worker
+
+    body = body or {}
     query = str(body.get("query") or body.get("target") or "").strip()
     mode = str(body.get("mode") or "sync").strip().lower()
     if not query:
         return 400, {"ok": False, "error": "Chưa nhập tên video hoặc link YouTube."}
     if mode not in ("sync", "video", "audio"):
         mode = "sync"
-    return _post_pc_agent({"action": "oled_video", "target": query, "value": mode})
+    invert = _parse_bool(body.get("invert"), default=False)
+    contrast = _parse_contrast(body.get("contrast"), default=1.35)
+
+    payload = {
+        "action": "oled_video",
+        "target": query,
+        "value": mode,
+        "mode": mode,
+        "invert": invert,
+        "contrast": contrast,
+    }
+    st, resp = _post_pc_agent(payload)
+    if 200 <= st < 300 and resp.get("ok", True):
+        # Stop any lingering local worker when PC Agent takes over
+        if oled_local_worker.get_local_stream_status().get("active"):
+            oled_local_worker.stop_local_stream()
+        out = dict(resp)
+        out.setdefault("source", "pc")
+        return st, out
+
+    effective_robot_ip = (robot_ip or str(body.get("robot_ip") or "")).strip()
+    if st in (502, 503) and effective_robot_ip:
+        return oled_local_worker.start_local_stream(
+            query=query,
+            robot_ip=effective_robot_ip,
+            mode=mode,
+            invert=invert,
+            contrast=contrast,
+        )
+
+    return st, resp
 
 
 def stop_oled_video_from_app() -> tuple[int, dict]:
-    """Stop active OLED video stream from Companion App."""
-    return _post_pc_agent({"action": "oled_video_stop"})
+    """Stop active OLED video stream on BOTH local Termux worker and PC Agent."""
+    import oled_local_worker
+
+    local_res = oled_local_worker.stop_local_stream()
+    local_stopped = bool(local_res.get("stopped"))
+
+    pc_stopped = False
+    pc_msg = ""
+    if discover_pc_agent():
+        st, pc_resp = _post_pc_agent({"action": "oled_video_stop"}, timeout=3.0)
+        if 200 <= st < 300:
+            pc_stopped = True
+            pc_msg = str(pc_resp.get("message") or "")
+
+    if local_stopped or pc_stopped:
+        msg = pc_msg or local_res.get("message") or "Đã dừng chiếu video OLED."
+        return 200, {
+            "ok": True,
+            "stopped_local": local_stopped,
+            "stopped_pc": pc_stopped,
+            "message": msg,
+        }
+    return 200, {
+        "ok": True,
+        "stopped_local": False,
+        "stopped_pc": False,
+        "message": "Hiện không có video OLED nào đang chiếu.",
+    }
+
+
+def get_oled_video_status() -> dict:
+    """Return active OLED video status from local Termux worker or PC Agent."""
+    import oled_local_worker
+
+    local_st = oled_local_worker.get_local_stream_status()
+    if local_st.get("active"):
+        return {
+            "active": True,
+            "title": str(local_st.get("title") or ""),
+            "mode": str(local_st.get("mode") or ""),
+            "source": "termux",
+        }
+
+    if discover_pc_agent():
+        st, resp = _post_pc_agent({"action": "oled_video_status"}, timeout=2.5)
+        if 200 <= st < 300 and isinstance(resp, dict):
+            data = resp.get("data") if isinstance(resp.get("data"), dict) else resp
+            if data.get("active"):
+                return {
+                    "active": True,
+                    "title": str(data.get("title") or data.get("query") or ""),
+                    "mode": str(data.get("mode") or ""),
+                    "source": "pc",
+                }
+
+    return {"active": False, "title": "", "mode": "", "source": "idle"}
+
+
+def get_pc_status() -> dict:
+    """Check if PC Agent is online via UDP discovery + GET /health."""
+    global _CACHED_AGENT
+    found = discover_pc_agent()
+    if not found:
+        return {"online": False, "name": "", "os": "", "ip": "", "port": 0}
+    ip, port = found
+    try:
+        req = urllib.request.Request(f"http://{ip}:{port}/health", method="GET")
+        with urllib.request.urlopen(req, timeout=2.0) as r:
+            if 200 <= r.status < 300:
+                info = json.loads(r.read().decode("utf-8", errors="ignore") or "{}")
+                return {
+                    "online": True,
+                    "name": str(info.get("name") or ""),
+                    "os": str(info.get("os") or ""),
+                    "ip": ip,
+                    "port": int(port),
+                }
+    except Exception:
+        _CACHED_AGENT = None
+    return {"online": False, "name": "", "os": "", "ip": "", "port": 0}
+
+
+_SAFE_PC_QUICK_ACTIONS = {"media", "volume", "power", "status"}
+
+
+def proxy_pc_quick(body: dict) -> tuple[int, dict]:
+    """Forward safe PC quick actions (`media`, `volume`, `power` lock-only, `status`)."""
+    body = body or {}
+    action = str(body.get("action") or "").strip().lower()
+    target = str(body.get("target") or "").strip()
+    value = str(body.get("value") or "").strip()
+
+    if action not in _SAFE_PC_QUICK_ACTIONS:
+        return 400, {
+            "ok": False,
+            "error": f"Hành động PC nhanh không được phép: '{action}'.",
+        }
+
+    if action == "power":
+        power_cmd = (target or value).lower()
+        if power_cmd != "lock":
+            return 403, {
+                "ok": False,
+                "error": "Chỉ cho phép khóa màn hình ('lock') qua phím nhanh PC.",
+            }
+        return _post_pc_agent({"action": "power", "target": "lock", "value": "lock"})
+
+    payload: dict[str, object] = {"action": action}
+    if target:
+        payload["target"] = target
+    if value:
+        payload["value"] = value
+    return _post_pc_agent(payload)

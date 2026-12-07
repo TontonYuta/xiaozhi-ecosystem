@@ -16,7 +16,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from backends import BaseBackend, get_backend
-from media.stream_manager import start_oled_stream, stop_oled_stream
+from media.stream_manager import get_oled_stream_status, start_oled_stream, stop_oled_stream
 
 HOST = os.environ.get("PC_AGENT_HOST", "0.0.0.0")
 PORT = int(os.environ.get("PC_AGENT_PORT", "8765"))
@@ -49,11 +49,38 @@ def _load_token() -> str:
     return ""
 
 
+def _parse_bool(raw: object, default: bool = False) -> bool:
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, str):
+        return raw.strip().lower() in ("1", "true", "yes", "on")
+    return bool(raw)
+
+
+def _parse_float(raw: object, default: float = 1.35) -> float:
+    if raw is None or raw == "":
+        return default
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return default
+
+
 def dispatch_command(payload: dict, backend: BaseBackend | None = None) -> tuple[int, dict]:
     b = backend or BACKEND
     act = str(payload.get("action", "")).strip().lower()
     target = str(payload.get("target", "")).strip()
     value = str(payload.get("value", "")).strip()
+
+    if act == "oled_video_status":
+        return 200, {"ok": True, **get_oled_stream_status()}
+
+    oled_query = target or str(payload.get("query", "")).strip() or value
+    oled_mode = str(payload.get("mode") or (value if target else "") or "sync").strip() or "sync"
+    oled_invert = _parse_bool(payload.get("invert"), default=False)
+    oled_contrast = _parse_float(payload.get("contrast"), default=1.35)
 
     routes = {
         "status": lambda: b.status(),
@@ -71,14 +98,20 @@ def dispatch_command(payload: dict, backend: BaseBackend | None = None) -> tuple
         "media": lambda: b.media(value or target),
         "power": lambda: b.power(target or value, value),
         "find_file": lambda: b.find_file(target or value),
-        "oled_video": lambda: start_oled_stream(target or value, value if target else "sync"),
+        "oled_video": lambda: start_oled_stream(
+            oled_query,
+            mode=oled_mode,
+            invert=oled_invert,
+            contrast=oled_contrast,
+        ),
         "oled_video_stop": lambda: stop_oled_stream(),
     }
     fn = routes.get(act)
     if fn is None:
+        valid = list(routes.keys()) + ["oled_video_status"]
         return 400, {
             "ok": False,
-            "message": "Hành động hợp lệ: " + ", ".join(routes.keys()) + ".",
+            "message": "Hành động hợp lệ: " + ", ".join(valid) + ".",
         }
     return 200, {"ok": True, "message": fn()}
 

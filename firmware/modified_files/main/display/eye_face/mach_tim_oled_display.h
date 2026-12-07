@@ -35,6 +35,32 @@ public:
     MachTimFaceLayout GetLayout() const { return layout_; }
     void SetLayout(MachTimFaceLayout layout);
 
+    virtual const char* GetEyeStyle() const override {
+        return MachTimEyeStyleName(MachTimEyeStyleGet());
+    }
+    virtual bool SetEyeStyle(const char* name) override {
+        MachTimEyeStyle style;
+        if (!name || !MachTimEyeStyleParse(name, &style)) {
+            return false;
+        }
+        if (!MachTimEyeStyleSet(style)) {
+            return false;
+        }
+        ReloadEyeStyle();
+        return true;
+    }
+    virtual const char* GetDisplayMode() const override {
+        return MachTimFaceLayoutName(layout_);
+    }
+    virtual bool SetDisplayMode(const char* name) override {
+        MachTimFaceLayout layout;
+        if (!name || !MachTimFaceLayoutParse(name, &layout)) {
+            return false;
+        }
+        SetLayout(layout);
+        return true;
+    }
+
     /** Hien thi 1 khung hinh video 128x64 don sac 1-bit (1024 byte, MSB-first, 1=sang). */
     void ShowVideoFrame(const uint8_t* data, size_t len);
     /** Tat che do chieu video va khoi phuc mat robot binh thuong. */
