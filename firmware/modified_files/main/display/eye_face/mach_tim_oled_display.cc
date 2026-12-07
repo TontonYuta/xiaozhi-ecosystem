@@ -1,8 +1,13 @@
 #include "mach_tim_oled_display.h"
 
 #include <cstring>
+#include <ctime>
+#include <cstdio>
 
 #include <strings.h>
+
+LV_FONT_DECLARE(lv_font_montserrat_14);
+LV_FONT_DECLARE(lv_font_montserrat_28);
 
 #include <esp_heap_caps.h>
 #include <esp_log.h>
@@ -18,7 +23,9 @@ const char* kNvsLayoutKey = "layout";
 }  // namespace
 
 const char* MachTimFaceLayoutName(MachTimFaceLayout layout) {
-    return layout == MachTimFaceLayout::kWechat ? "wechat" : "face";
+    if (layout == MachTimFaceLayout::kWechat) return "wechat";
+    if (layout == MachTimFaceLayout::kClock) return "clock";
+    return "face";
 }
 
 bool MachTimFaceLayoutParse(const char* name, MachTimFaceLayout* out) {
@@ -28,6 +35,11 @@ bool MachTimFaceLayoutParse(const char* name, MachTimFaceLayout* out) {
     if (strcasecmp(name, "wechat") == 0 || strcasecmp(name, "chat") == 0 ||
         strcasecmp(name, "text") == 0) {
         *out = MachTimFaceLayout::kWechat;
+        return true;
+    }
+    if (strcasecmp(name, "clock") == 0 || strcasecmp(name, "dongho") == 0 ||
+        strcasecmp(name, "dong ho") == 0 || strcasecmp(name, "đồng hồ") == 0) {
+        *out = MachTimFaceLayout::kClock;
         return true;
     }
     if (strcasecmp(name, "face") == 0 || strcasecmp(name, "mat") == 0 ||
@@ -56,6 +68,10 @@ MachTimOledDisplay::~MachTimOledDisplay() {
     if (blink_timer_ != nullptr) {
         lv_timer_delete(blink_timer_);
         blink_timer_ = nullptr;
+    }
+    if (clock_timer_ != nullptr) {
+        lv_timer_delete(clock_timer_);
+        clock_timer_ = nullptr;
     }
     if (canvas_buffer_ != nullptr) {
         heap_caps_free(canvas_buffer_);
@@ -121,9 +137,12 @@ void MachTimOledDisplay::LoadLayout() {
     nvs_handle_t handle;
     if (nvs_open(kNvsNamespace, NVS_READONLY, &handle) == ESP_OK) {
         int32_t stored = 0;
-        if (nvs_get_i32(handle, kNvsLayoutKey, &stored) == ESP_OK &&
-            stored == static_cast<int32_t>(MachTimFaceLayout::kWechat)) {
-            layout_ = MachTimFaceLayout::kWechat;
+        if (nvs_get_i32(handle, kNvsLayoutKey, &stored) == ESP_OK) {
+            if (stored == static_cast<int32_t>(MachTimFaceLayout::kWechat)) {
+                layout_ = MachTimFaceLayout::kWechat;
+            } else if (stored == static_cast<int32_t>(MachTimFaceLayout::kClock)) {
+                layout_ = MachTimFaceLayout::kClock;
+            }
         }
         nvs_close(handle);
     }
@@ -163,6 +182,35 @@ void MachTimOledDisplay::ApplyLayout() {
     }
 
     const bool text_mode = TextMode();
+    const bool clock_mode = (layout_ == MachTimFaceLayout::kClock) && !talking_ && !video_active_;
+
+    if (clock_mode) {
+        CreateClockOverlay();
+        UpdateClockTick();
+        if (clock_container_ != nullptr) {
+            lv_obj_remove_flag(clock_container_, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_move_foreground(clock_container_);
+        }
+        if (clock_timer_ != nullptr) {
+            lv_timer_resume(clock_timer_);
+        }
+        if (content_left_ != nullptr) lv_obj_add_flag(content_left_, LV_OBJ_FLAG_HIDDEN);
+        if (emotion_label_ != nullptr) lv_obj_add_flag(emotion_label_, LV_OBJ_FLAG_HIDDEN);
+        if (content_right_ != nullptr) lv_obj_add_flag(content_right_, LV_OBJ_FLAG_HIDDEN);
+        if (eye_container_ != nullptr) lv_obj_add_flag(eye_container_, LV_OBJ_FLAG_HIDDEN);
+        if (anim_timer_ != nullptr) {
+            lv_timer_delete(anim_timer_);
+            anim_timer_ = nullptr;
+        }
+        return;
+    }
+
+    if (clock_container_ != nullptr) {
+        lv_obj_add_flag(clock_container_, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (clock_timer_ != nullptr) {
+        lv_timer_pause(clock_timer_);
+    }
 
     if (content_left_ != nullptr) {
         if (text_mode) {
@@ -451,6 +499,9 @@ void MachTimOledDisplay::ShowVideoFrame(const uint8_t* data, size_t len) {
         if (blink_timer_ != nullptr) {
             lv_timer_pause(blink_timer_);
         }
+        if (clock_timer_ != nullptr) {
+            lv_timer_pause(clock_timer_);
+        }
         lv_obj_remove_flag(video_canvas_, LV_OBJ_FLAG_HIDDEN);
         lv_obj_move_foreground(video_canvas_);
     }
@@ -478,4 +529,63 @@ void MachTimOledDisplay::StopVideo() {
         }
     }
     ApplyLayout();
+}
+
+void MachTimOledDisplay::CreateClockOverlay() {
+    if (clock_container_ != nullptr || container_ == nullptr) {
+        return;
+    }
+    constexpr int kStatusBarH = 16;
+    clock_container_ = lv_obj_create(container_);
+    lv_obj_set_size(clock_container_, kFaceW, kFaceH);
+    lv_obj_set_pos(clock_container_, 0, kStatusBarH);
+    lv_obj_set_style_bg_color(clock_container_, lv_color_white(), 0);
+    lv_obj_set_style_bg_opa(clock_container_, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(clock_container_, 0, 0);
+    lv_obj_set_style_pad_all(clock_container_, 0, 0);
+    lv_obj_set_style_radius(clock_container_, 0, 0);
+    lv_obj_clear_flag(clock_container_, LV_OBJ_FLAG_SCROLLABLE);
+
+    clock_time_label_ = lv_label_create(clock_container_);
+    lv_obj_set_style_text_font(clock_time_label_, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_color(clock_time_label_, lv_color_black(), 0);
+    lv_obj_align(clock_time_label_, LV_ALIGN_TOP_MID, 0, 2);
+    lv_label_set_text(clock_time_label_, "--:--");
+
+    clock_date_label_ = lv_label_create(clock_container_);
+    lv_obj_set_style_text_font(clock_date_label_, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(clock_date_label_, lv_color_black(), 0);
+    lv_obj_align(clock_date_label_, LV_ALIGN_BOTTOM_MID, 0, -1);
+    lv_label_set_text(clock_date_label_, "Dong ho");
+
+    clock_timer_ = lv_timer_create(
+        [](lv_timer_t* t) {
+            auto* self = static_cast<MachTimOledDisplay*>(lv_timer_get_user_data(t));
+            if (self) self->UpdateClockTick();
+        },
+        1000, this);
+}
+
+void MachTimOledDisplay::UpdateClockTick() {
+    if (clock_time_label_ == nullptr || clock_date_label_ == nullptr) {
+        return;
+    }
+    time_t now = time(nullptr);
+    struct tm tm_info;
+    localtime_r(&now, &tm_info);
+    if (tm_info.tm_year + 1900 < 2024) {
+        lv_label_set_text(clock_time_label_, "--:--");
+        lv_label_set_text(clock_date_label_, "Cho dong bo gio...");
+        return;
+    }
+    char time_buf[16];
+    snprintf(time_buf, sizeof(time_buf), "%02d:%02d", tm_info.tm_hour, tm_info.tm_min);
+    lv_label_set_text(clock_time_label_, time_buf);
+
+    static const char* kDays[] = {"CN", "T2", "T3", "T4", "T5", "T6", "T7"};
+    const char* wd = (tm_info.tm_wday >= 0 && tm_info.tm_wday < 7) ? kDays[tm_info.tm_wday] : "";
+    char date_buf[32];
+    snprintf(date_buf, sizeof(date_buf), "%s %02d/%02d  :%02d", wd, tm_info.tm_mday,
+             tm_info.tm_mon + 1, tm_info.tm_sec);
+    lv_label_set_text(clock_date_label_, date_buf);
 }

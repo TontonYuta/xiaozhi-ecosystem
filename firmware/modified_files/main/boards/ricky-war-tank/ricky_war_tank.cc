@@ -169,9 +169,8 @@ private:
 
         mcp_server.AddTool(
             "self.screen.set_display_mode",
-            "Doi che do hien thi va luu vao NVS. mode=face (luon hien khuon mat, "
-            "khong hien text) hoac wechat (dang noi thi an mat, hien text kem icon "
-            "mat nho; luc cho va lang nghe van hien khuon mat).",
+            "Doi che do hien thi va luu vao NVS. mode=face (khuon mat toan man), "
+            "wechat (dang noi hien chu kem icon mat nho), hoac clock (mat dong ho de ban).",
             PropertyList({
                 Property("mode", kPropertyTypeString),
             }),

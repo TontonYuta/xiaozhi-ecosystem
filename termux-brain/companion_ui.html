@@ -490,10 +490,9 @@
 
       <div class="list" id="oled-search-results"></div>
 
-      <div class="seg col3" style="margin-top:10px">
+      <div class="seg" style="margin-top:10px">
         <button type="button" id="vm-sync" class="active" onclick="setVideoMode('sync')">Hình + Tiếng</button>
         <button type="button" id="vm-video" onclick="setVideoMode('video')">Chỉ hình OLED</button>
-        <button type="button" id="vm-audio" onclick="setVideoMode('audio')">Chỉ tiếng</button>
       </div>
 
       <button type="button" class="btn danger full" onclick="stopOledVideo()">
@@ -531,9 +530,10 @@
       </div>
       <div class="screen-row">
         <span class="screen-lbl">Bố cục</span>
-        <div class="seg screen-seg">
-          <button type="button" id="dm-face" onclick="setDisplayMode('face')">Toàn mặt (Face)</button>
-          <button type="button" id="dm-wechat" onclick="setDisplayMode('wechat')">Chữ + Mắt (WeChat)</button>
+        <div class="seg col3 screen-seg">
+          <button type="button" id="dm-face" onclick="setDisplayMode('face')">Mặt</button>
+          <button type="button" id="dm-wechat" onclick="setDisplayMode('wechat')">Chữ</button>
+          <button type="button" id="dm-clock" onclick="setDisplayMode('clock')">Đồng hồ</button>
         </div>
       </div>
     </div>
@@ -544,17 +544,6 @@
         <button type="button" class="btn sm" id="btn-clear-recent" onclick="clearOledRecent()" style="display:none">Xóa</button>
       </div>
       <div class="list" id="oled-recent"><div class="empty">Chưa có video nào được chiếu gần đây</div></div>
-    </div>
-
-    <div class="section">
-      <div class="section-head">
-        <h2 class="section-title">Điều chỉnh âm lượng khi xem</h2>
-        <span class="section-meta" id="vol-val-v">—</span>
-      </div>
-      <div class="grid2">
-        <button type="button" class="btn" onclick="stepVolume(-10)">Giảm âm lượng (−10%)</button>
-        <button type="button" class="btn" onclick="stepVolume(10)">Tăng âm lượng (+10%)</button>
-      </div>
     </div>
   </section>
 
@@ -739,7 +728,7 @@ function setTarget(t){
 
 function setVideoMode(m){
   videoMode = m;
-  ['sync','video','audio'].forEach(k => $('vm-' + k).classList.toggle('active', k === m));
+  ['sync','video'].forEach(k => { const el = $('vm-' + k); if (el) el.classList.toggle('active', k === m); });
 }
 
 function toggleFavOnly(){
@@ -800,7 +789,6 @@ async function refreshStatus(){
           $('vol-slider').value = rb.volume;
           $('vol-val').textContent = rb.volume + '%';
         }
-        $('vol-val-v').textContent = rb.volume + '%';
       }
       $('s-rip').textContent = rb.ip;
       const rssi = rb.rssi || 0;
@@ -827,6 +815,7 @@ async function refreshStatus(){
       if (rb.display_mode) {
         $('dm-face').classList.toggle('active', rb.display_mode === 'face');
         $('dm-wechat').classList.toggle('active', rb.display_mode === 'wechat');
+        $('dm-clock').classList.toggle('active', rb.display_mode === 'clock');
       }
     } else {
       pill.classList.add('off');
@@ -876,7 +865,6 @@ function setVolume(v){
   currentVolume = vol;
   $('vol-slider').value = vol;
   $('vol-val').textContent = vol + '%';
-  $('vol-val-v').textContent = vol + '%';
   robotCtrl({action:'set_volume', volume: vol});
 }
 
@@ -969,6 +957,7 @@ function setEyeStyle(style){
 function setDisplayMode(mode){
   $('dm-face').classList.toggle('active', mode === 'face');
   $('dm-wechat').classList.toggle('active', mode === 'wechat');
+  $('dm-clock').classList.toggle('active', mode === 'clock');
   robotCtrl({action: 'set_display_mode', mode});
 }
 

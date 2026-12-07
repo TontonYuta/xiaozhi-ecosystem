@@ -5,10 +5,11 @@
 #include "display/oled_display.h"
 #include "mach_tim_eye_assets.h"
 
-/** Bo cuc man hinh: mat chiem toan bo, hoac kieu wechat (text + icon nho khi noi). */
+/** Bo cuc man hinh: mat toan man, wechat (text + icon nho), hoac dong ho de ban. */
 enum class MachTimFaceLayout {
     kFullFace = 0,
     kWechat = 1,
+    kClock = 2,
 };
 
 const char* MachTimFaceLayoutName(MachTimFaceLayout layout);
@@ -80,6 +81,8 @@ private:
 
     void SetupOttoFace();
     void CreateEyeCanvas();
+    void CreateClockOverlay();
+    void UpdateClockTick();
     void LoadLayout();
     void ApplyLayout();
     /** true khi phai an mat de nhuong cho text kieu wechat. */
@@ -97,6 +100,11 @@ private:
     lv_obj_t* video_canvas_ = nullptr;
     void* video_buffer_ = nullptr;
     bool video_active_ = false;
+
+    lv_obj_t* clock_container_ = nullptr;
+    lv_obj_t* clock_time_label_ = nullptr;
+    lv_obj_t* clock_date_label_ = nullptr;
+    lv_timer_t* clock_timer_ = nullptr;
 
     lv_timer_t* anim_timer_ = nullptr;
     lv_timer_t* blink_timer_ = nullptr;
