@@ -21,10 +21,7 @@ def ytdlp_base_cmd() -> list[str]:
 
 
 def resolve_live_target(query_or_url: str) -> tuple[str, str, str, bool]:
-    """Resolve YouTube URL/query or local path WITHOUT downloading the full video.
-
-    Returns (cache_key, title, target_or_path, is_local_file).
-    """
+    """Resolve YouTube URL/query or local path instantly WITHOUT an extra yt-dlp roundtrip."""
     os.makedirs(CACHE_DIR, exist_ok=True)
     if os.path.exists(query_or_url):
         title = os.path.basename(query_or_url)
@@ -32,15 +29,9 @@ def resolve_live_target(query_or_url: str) -> tuple[str, str, str, bool]:
         return key, title, query_or_url, True
 
     target = query_or_url if re.match(r"^https?://", query_or_url) else f"ytsearch1:{query_or_url}"
-    info_cmd = ytdlp_base_cmd() + ["--print", "%(id)s\t%(title)s", "--skip-download", target]
-    out = subprocess.check_output(info_cmd, text=True, stderr=subprocess.DEVNULL).strip().splitlines()
-    if out and "\t" in out[0]:
-        vid_id, title = out[0].split("\t", 1)
-        key = re.sub(r"[^a-zA-Z0-9_-]", "", vid_id)[:16] or hashlib.md5(target.encode()).hexdigest()[:12]
-    else:
-        title = query_or_url
-        key = hashlib.md5(target.encode()).hexdigest()[:12]
-    return key, title, target, False
+    m = re.search(r"(?:v=|youtu\.be/)([a-zA-Z0-9_-]{6,16})", target)
+    key = m.group(1) if m else hashlib.md5(target.encode()).hexdigest()[:12]
+    return key, query_or_url, target, False
 
 
 def open_ytdlp_pipe(target: str, need_audio: bool = True) -> subprocess.Popen:

@@ -81,7 +81,7 @@ def run_stream(
         cmd += [
             "-af", ANTI_CRACKLE_AF,
             "-ar", "24000", "-ac", "1", "-b:a", "96k",
-            "-write_xing", "0", "-id3v2_version", "0",
+            "-write_xing", "0", "-id3v2_version", "0", "-flush_packets", "1",
             "-f", "mp3", mp3_path,
         ]
 
@@ -107,15 +107,20 @@ def run_stream(
     try:
         if need_audio:
             audio_session = RobotAudioSession(ip, mp3_path, volume=volume, done_event=done_event)
-            if audio_session.wait_for_min_bytes(min_bytes=24576, timeout=15.0):
-                try:
-                    audio_session.start(wait_for_playback_sec=6.0)
-                except Exception as e:
-                    print(f"[Audio] Warning: failed to start robot speaker ({e})", flush=True)
-                    audio_session = None
+
+            def _start_audio_bg() -> None:
+                assert audio_session is not None
+                if audio_session.wait_for_min_bytes(min_bytes=16384, timeout=20.0):
+                    try:
+                        audio_session.start(wait_for_playback_sec=0)
+                    except Exception as e:
+                        print(f"[Audio] Warning: failed to start robot speaker ({e})", flush=True)
+
+            if need_video:
+                # Start audio in parallel so pipe:1 is drained immediately (zero ffmpeg deadlock)
+                threading.Thread(target=_start_audio_bg, daemon=True).start()
             else:
-                print("[Audio] Warning: no audio bytes produced, continuing video only.", flush=True)
-                audio_session = None
+                _start_audio_bg()
 
         if need_video:
             assert ff_proc.stdout is not None
