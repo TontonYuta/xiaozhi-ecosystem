@@ -138,7 +138,7 @@ def _post_pc_agent(payload: dict) -> tuple[int, dict]:
         headers["Authorization"] = f"Bearer {token}"
 
     req = urllib.request.Request(
-        f"http://{ip}:{port}/cmd",
+        f"http://{ip}:{port}/api/pc_control",
         data=json.dumps(payload).encode("utf-8"),
         headers=headers,
         method="POST",
