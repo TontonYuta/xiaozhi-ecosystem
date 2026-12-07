@@ -39,6 +39,21 @@ def _load_token() -> str:
 
 def _broadcast_targets() -> list[str]:
     targets: list[str] = ["255.255.255.255"]
+    # Works on Android 12+ Termux where `ip addr` is blocked by SELinux
+    for probe_ip in ("192.168.103.169", "192.168.137.1", "192.168.1.1", "192.168.43.1", "8.8.8.8"):
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect((probe_ip, 80))
+            local_ip = s.getsockname()[0]
+            s.close()
+            if local_ip and not local_ip.startswith(("127.", "100.")):
+                parts = local_ip.split(".")
+                if len(parts) == 4:
+                    bcast = f"{parts[0]}.{parts[1]}.{parts[2]}.255"
+                    if bcast not in targets:
+                        targets.insert(0, bcast)
+        except Exception:
+            pass
     try:
         import re
         import subprocess
