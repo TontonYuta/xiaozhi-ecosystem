@@ -296,15 +296,16 @@ def build_ffmpeg_cmd(
 
 def _build_ytdlp_cmd(query: str, mode: str) -> list[str]:
     target = query if query.startswith(("http://", "https://")) else f"ytsearch1:{query}"
-    # Fast low-res stream selection (144p-240p) for 128x64 OLED: 3-5x faster startup & low CPU on Mi 10S
-    fmt = (
-        "bestaudio[abr<=128]/bestaudio/best"
-        if mode == "audio"
-        else "best[height<=240][ext=mp4]/best[height<=360]/worst[height>=144]/best"
-    )
+    # Format 18 (360p H.264+AAC muxed MP4) streams cleanly to pipe:0 with zero merging
+    if mode == "audio":
+        fmt = "bestaudio[abr<=128]/bestaudio/best"
+    elif mode == "video":
+        fmt = "worstvideo[height>=144][ext=mp4]/18/best[height<=360]/best"
+    else:
+        fmt = "18/best[height<=360][ext=mp4]/best[height<=360]/worst[height>=144]/best"
     cmd = ["yt-dlp", "--no-playlist", "--quiet", "--no-warnings"]
     if shutil.which("node"):
-        cmd += ["--js-runtimes", "node"]
+        cmd += ["--js-runtimes", "node", "--remote-components", "ejs:github"]
     cmd += ["-f", fmt, "-o", "-", target]
     return cmd
 
