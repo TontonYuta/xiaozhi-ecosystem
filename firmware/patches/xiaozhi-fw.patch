@@ -1,5 +1,5 @@
 diff --git a/main/application.cc b/main/application.cc
-index f43d822..c3868d5 100644
+index f43d822..b7a5aaa 100644
 --- a/main/application.cc
 +++ b/main/application.cc
 @@ -525,7 +525,9 @@ void Application::Start() {
@@ -72,13 +72,14 @@ index f43d822..c3868d5 100644
                  if (oled_spectrum_mgr_ && oled_spectrum_mgr_->IsRunning()) {
                      return;  // already running
                  }
-@@ -1401,27 +1418,75 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
+@@ -1401,27 +1418,115 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
                      lvgl_port_unlock();
                  }
  
 +                const int title_h = (oled->height() >= 64) ? 16 : 0;
++                const int prog_h  = (oled->height() >= 64) ? 6 : 0;
 +                const int spec_y  = status_h + title_h;
-+                const int spec_h  = std::max(16, oled->height() - spec_y);
++                const int spec_h  = std::max(16, oled->height() - spec_y - prog_h);
 +
 +                auto format_oled_title = [this]() -> std::string {
 +                    auto info = BuildMusicInfo();
@@ -102,7 +103,7 @@ index f43d822..c3868d5 100644
 +                scfg.canvas_y       = spec_y;
                  scfg.canvas_width   = oled->width();                  // 128
 -                scfg.canvas_height  = oled->height() - status_h;     // 48 or 16
-+                scfg.canvas_height  = spec_h;                         // 32 on 128x64
++                scfg.canvas_height  = spec_h;                         // 26 on 128x64
                  scfg.lcd_width      = oled->width();
                  scfg.lcd_height     = oled->height();
                  scfg.status_bar_h   = status_h;
@@ -116,13 +117,25 @@ index f43d822..c3868d5 100644
                  oled_spectrum_mgr_->AllocateAudioBuffer(AUDIO_PCM_OUT_BUF_SIZE);
 +                if (title_h > 0) {
 +                    oled_spectrum_mgr_->SetPeriodicCallback([this, format_oled_title]() {
-+                        if (!oled_title_label_ || !lv_obj_is_valid(oled_title_label_)) return;
-+                        std::string cur = format_oled_title();
-+                        if (cur != oled_last_title_) {
-+                            oled_last_title_ = cur;
-+                            lv_label_set_text(oled_title_label_, cur.c_str());
++                        auto info = BuildMusicInfo();
++                        if (oled_title_label_ && lv_obj_is_valid(oled_title_label_)) {
++                            std::string cur = format_oled_title();
++                            if (cur != oled_last_title_) {
++                                oled_last_title_ = cur;
++                                lv_label_set_text(oled_title_label_, cur.c_str());
++                            }
 +                        }
-+                    }, 1000);
++                        if (oled_progress_bar_ && lv_obj_is_valid(oled_progress_bar_)) {
++                            if (info.duration_ms > 0) {
++                                int64_t pos = std::clamp(info.position_ms, (int64_t)0, info.duration_ms);
++                                int32_t permille = static_cast<int32_t>((pos * 1000) / info.duration_ms);
++                                lv_obj_remove_flag(oled_progress_bar_, LV_OBJ_FLAG_HIDDEN);
++                                lv_bar_set_value(oled_progress_bar_, permille, LV_ANIM_OFF);
++                            } else {
++                                lv_obj_add_flag(oled_progress_bar_, LV_OBJ_FLAG_HIDDEN);
++                            }
++                        }
++                    }, 500);
 +                }
                  oled_spectrum_mgr_->Start();
                  oled->SetMediaOverlayActive(true);
@@ -131,6 +144,9 @@ index f43d822..c3868d5 100644
 +                if (title_h > 0 && lvgl_port_lock(1000)) {
 +                    if (oled_title_label_ && lv_obj_is_valid(oled_title_label_)) {
 +                        lv_obj_delete(oled_title_label_);
++                    }
++                    if (oled_progress_bar_ && lv_obj_is_valid(oled_progress_bar_)) {
++                        lv_obj_delete(oled_progress_bar_);
 +                    }
 +                    oled_last_title_ = format_oled_title();
 +                    oled_title_label_ = lv_label_create(lv_screen_active());
@@ -145,22 +161,50 @@ index f43d822..c3868d5 100644
 +                    lv_obj_set_style_pad_all(oled_title_label_, 0, 0);
 +                    lv_label_set_text(oled_title_label_, oled_last_title_.c_str());
 +                    lv_obj_move_foreground(oled_title_label_);
++
++                    // Crisp 4px monochrome progress bar at bottom (y=59..62)
++                    auto init_info = BuildMusicInfo();
++                    oled_progress_bar_ = lv_bar_create(lv_screen_active());
++                    lv_obj_set_pos(oled_progress_bar_, 2, oled->height() - 5);
++                    lv_obj_set_size(oled_progress_bar_, oled->width() - 4, 4);
++                    lv_bar_set_range(oled_progress_bar_, 0, 1000);
++                    lv_obj_set_style_bg_color(oled_progress_bar_, lv_color_white(), LV_PART_MAIN);
++                    lv_obj_set_style_bg_opa(oled_progress_bar_, LV_OPA_COVER, LV_PART_MAIN);
++                    lv_obj_set_style_border_color(oled_progress_bar_, lv_color_black(), LV_PART_MAIN);
++                    lv_obj_set_style_border_width(oled_progress_bar_, 1, LV_PART_MAIN);
++                    lv_obj_set_style_radius(oled_progress_bar_, 0, LV_PART_MAIN);
++                    lv_obj_set_style_pad_all(oled_progress_bar_, 0, LV_PART_MAIN);
++                    lv_obj_set_style_bg_color(oled_progress_bar_, lv_color_black(), LV_PART_INDICATOR);
++                    lv_obj_set_style_bg_opa(oled_progress_bar_, LV_OPA_COVER, LV_PART_INDICATOR);
++                    lv_obj_set_style_radius(oled_progress_bar_, 0, LV_PART_INDICATOR);
++                    if (init_info.duration_ms > 0) {
++                        int64_t pos = std::clamp(init_info.position_ms, (int64_t)0, init_info.duration_ms);
++                        lv_bar_set_value(oled_progress_bar_, static_cast<int32_t>((pos * 1000) / init_info.duration_ms), LV_ANIM_OFF);
++                    } else {
++                        lv_bar_set_value(oled_progress_bar_, 0, LV_ANIM_OFF);
++                        lv_obj_add_flag(oled_progress_bar_, LV_OBJ_FLAG_HIDDEN);
++                    }
++                    lv_obj_move_foreground(oled_progress_bar_);
 +                    lvgl_port_unlock();
 +                }
 +
-+                ESP_LOGI(TAG, "OLED SpectrumManager + title started (title='%s')", oled_last_title_.c_str());
++                ESP_LOGI(TAG, "OLED SpectrumManager + title + progress started (title='%s')", oled_last_title_.c_str());
              }
          } else if (old_state == AudioPlayerState::Playing &&
                     (new_state == AudioPlayerState::Idle ||
-@@ -1431,6 +1496,14 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
+@@ -1431,6 +1536,18 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
              }
              if (oled_spectrum_mgr_) {
                  oled_spectrum_mgr_->Stop();
-+                if (oled_title_label_ && lvgl_port_lock(1000)) {
-+                    if (lv_obj_is_valid(oled_title_label_)) {
++                if ((oled_title_label_ || oled_progress_bar_) && lvgl_port_lock(1000)) {
++                    if (oled_title_label_ && lv_obj_is_valid(oled_title_label_)) {
 +                        lv_obj_delete(oled_title_label_);
 +                    }
++                    if (oled_progress_bar_ && lv_obj_is_valid(oled_progress_bar_)) {
++                        lv_obj_delete(oled_progress_bar_);
++                    }
 +                    oled_title_label_ = nullptr;
++                    oled_progress_bar_ = nullptr;
 +                    oled_last_title_.clear();
 +                    lvgl_port_unlock();
 +                }
@@ -168,17 +212,18 @@ index f43d822..c3868d5 100644
              }
          }
 diff --git a/main/application.h b/main/application.h
-index cbc99ef..f999fa0 100644
+index cbc99ef..2059996 100644
 --- a/main/application.h
 +++ b/main/application.h
-@@ -216,8 +216,10 @@ private:
+@@ -216,8 +216,11 @@ private:
      // Music spectrum visualizer (owned by Application, not Display)
      std::unique_ptr<music::MusicVisualizer> music_visualizer_;
  
 -    // OLED spectrum (simple bars, no music UI overlay)
-+    // OLED spectrum + scrolling song title label
++    // OLED spectrum + scrolling song title + progress bar
      std::unique_ptr<spectrum::SpectrumManager> oled_spectrum_mgr_;
 +    lv_obj_t* oled_title_label_ = nullptr;
++    lv_obj_t* oled_progress_bar_ = nullptr;
 +    std::string oled_last_title_;
  
      bool has_server_time_ = false;
@@ -2046,7 +2091,7 @@ index b949f74..d9b5c86 100644
      int blink_counter_ = 0;
      int blink_interval_ms_ = 0;
 diff --git a/main/ota_server.cc b/main/ota_server.cc
-index 2a6970d..b4f6eb4 100644
+index 2a6970d..de2b7b9 100644
 --- a/main/ota_server.cc
 +++ b/main/ota_server.cc
 @@ -6,12 +6,24 @@
@@ -2149,7 +2194,7 @@ index 2a6970d..b4f6eb4 100644
    return ESP_OK;
  }
  
-@@ -912,4 +983,763 @@ esp_err_t OtaServer::HandleAssetsUpload(httpd_req_t* req) {
+@@ -912,4 +983,765 @@ esp_err_t OtaServer::HandleAssetsUpload(httpd_req_t* req) {
    return ESP_OK;
  }
  
@@ -2685,6 +2730,8 @@ index 2a6970d..b4f6eb4 100644
 +  cJSON_AddBoolToObject(root, "is_playing", playing);
 +  cJSON_AddStringToObject(root, "song_title", (music && playing) ? music->GetTitle().c_str() : "");
 +  cJSON_AddStringToObject(root, "song_artist", (music && playing) ? music->GetArtist().c_str() : "");
++  cJSON_AddNumberToObject(root, "song_position_ms", (music && playing) ? static_cast<double>(music->GetPositionMs()) : 0);
++  cJSON_AddNumberToObject(root, "song_duration_ms", (music && playing) ? static_cast<double>(music->GetDurationMs()) : 0);
 +  cJSON_AddStringToObject(root, "eye_style", display ? display->GetEyeStyle() : "");
 +  cJSON_AddStringToObject(root, "display_mode", display ? display->GetDisplayMode() : "");
 +  cJSON_AddStringToObject(root, "clock_style", display ? display->GetClockStyle() : "");

@@ -1515,6 +1515,8 @@ esp_err_t OtaServer::HandleApiStatusGet(httpd_req_t* req) {
   cJSON_AddBoolToObject(root, "is_playing", playing);
   cJSON_AddStringToObject(root, "song_title", (music && playing) ? music->GetTitle().c_str() : "");
   cJSON_AddStringToObject(root, "song_artist", (music && playing) ? music->GetArtist().c_str() : "");
+  cJSON_AddNumberToObject(root, "song_position_ms", (music && playing) ? static_cast<double>(music->GetPositionMs()) : 0);
+  cJSON_AddNumberToObject(root, "song_duration_ms", (music && playing) ? static_cast<double>(music->GetDurationMs()) : 0);
   cJSON_AddStringToObject(root, "eye_style", display ? display->GetEyeStyle() : "");
   cJSON_AddStringToObject(root, "display_mode", display ? display->GetDisplayMode() : "");
   cJSON_AddStringToObject(root, "clock_style", display ? display->GetClockStyle() : "");

@@ -1419,8 +1419,9 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
                 }
 
                 const int title_h = (oled->height() >= 64) ? 16 : 0;
+                const int prog_h  = (oled->height() >= 64) ? 6 : 0;
                 const int spec_y  = status_h + title_h;
-                const int spec_h  = std::max(16, oled->height() - spec_y);
+                const int spec_h  = std::max(16, oled->height() - spec_y - prog_h);
 
                 auto format_oled_title = [this]() -> std::string {
                     auto info = BuildMusicInfo();
@@ -1442,7 +1443,7 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
                 scfg.canvas_x       = 0;
                 scfg.canvas_y       = spec_y;
                 scfg.canvas_width   = oled->width();                  // 128
-                scfg.canvas_height  = spec_h;                         // 32 on 128x64
+                scfg.canvas_height  = spec_h;                         // 26 on 128x64
                 scfg.lcd_width      = oled->width();
                 scfg.lcd_height     = oled->height();
                 scfg.status_bar_h   = status_h;
@@ -1455,13 +1456,25 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
                 oled_spectrum_mgr_->AllocateAudioBuffer(AUDIO_PCM_OUT_BUF_SIZE);
                 if (title_h > 0) {
                     oled_spectrum_mgr_->SetPeriodicCallback([this, format_oled_title]() {
-                        if (!oled_title_label_ || !lv_obj_is_valid(oled_title_label_)) return;
-                        std::string cur = format_oled_title();
-                        if (cur != oled_last_title_) {
-                            oled_last_title_ = cur;
-                            lv_label_set_text(oled_title_label_, cur.c_str());
+                        auto info = BuildMusicInfo();
+                        if (oled_title_label_ && lv_obj_is_valid(oled_title_label_)) {
+                            std::string cur = format_oled_title();
+                            if (cur != oled_last_title_) {
+                                oled_last_title_ = cur;
+                                lv_label_set_text(oled_title_label_, cur.c_str());
+                            }
                         }
-                    }, 1000);
+                        if (oled_progress_bar_ && lv_obj_is_valid(oled_progress_bar_)) {
+                            if (info.duration_ms > 0) {
+                                int64_t pos = std::clamp(info.position_ms, (int64_t)0, info.duration_ms);
+                                int32_t permille = static_cast<int32_t>((pos * 1000) / info.duration_ms);
+                                lv_obj_remove_flag(oled_progress_bar_, LV_OBJ_FLAG_HIDDEN);
+                                lv_bar_set_value(oled_progress_bar_, permille, LV_ANIM_OFF);
+                            } else {
+                                lv_obj_add_flag(oled_progress_bar_, LV_OBJ_FLAG_HIDDEN);
+                            }
+                        }
+                    }, 500);
                 }
                 oled_spectrum_mgr_->Start();
                 oled->SetMediaOverlayActive(true);
@@ -1469,6 +1482,9 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
                 if (title_h > 0 && lvgl_port_lock(1000)) {
                     if (oled_title_label_ && lv_obj_is_valid(oled_title_label_)) {
                         lv_obj_delete(oled_title_label_);
+                    }
+                    if (oled_progress_bar_ && lv_obj_is_valid(oled_progress_bar_)) {
+                        lv_obj_delete(oled_progress_bar_);
                     }
                     oled_last_title_ = format_oled_title();
                     oled_title_label_ = lv_label_create(lv_screen_active());
@@ -1483,10 +1499,34 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
                     lv_obj_set_style_pad_all(oled_title_label_, 0, 0);
                     lv_label_set_text(oled_title_label_, oled_last_title_.c_str());
                     lv_obj_move_foreground(oled_title_label_);
+
+                    // Crisp 4px monochrome progress bar at bottom (y=59..62)
+                    auto init_info = BuildMusicInfo();
+                    oled_progress_bar_ = lv_bar_create(lv_screen_active());
+                    lv_obj_set_pos(oled_progress_bar_, 2, oled->height() - 5);
+                    lv_obj_set_size(oled_progress_bar_, oled->width() - 4, 4);
+                    lv_bar_set_range(oled_progress_bar_, 0, 1000);
+                    lv_obj_set_style_bg_color(oled_progress_bar_, lv_color_white(), LV_PART_MAIN);
+                    lv_obj_set_style_bg_opa(oled_progress_bar_, LV_OPA_COVER, LV_PART_MAIN);
+                    lv_obj_set_style_border_color(oled_progress_bar_, lv_color_black(), LV_PART_MAIN);
+                    lv_obj_set_style_border_width(oled_progress_bar_, 1, LV_PART_MAIN);
+                    lv_obj_set_style_radius(oled_progress_bar_, 0, LV_PART_MAIN);
+                    lv_obj_set_style_pad_all(oled_progress_bar_, 0, LV_PART_MAIN);
+                    lv_obj_set_style_bg_color(oled_progress_bar_, lv_color_black(), LV_PART_INDICATOR);
+                    lv_obj_set_style_bg_opa(oled_progress_bar_, LV_OPA_COVER, LV_PART_INDICATOR);
+                    lv_obj_set_style_radius(oled_progress_bar_, 0, LV_PART_INDICATOR);
+                    if (init_info.duration_ms > 0) {
+                        int64_t pos = std::clamp(init_info.position_ms, (int64_t)0, init_info.duration_ms);
+                        lv_bar_set_value(oled_progress_bar_, static_cast<int32_t>((pos * 1000) / init_info.duration_ms), LV_ANIM_OFF);
+                    } else {
+                        lv_bar_set_value(oled_progress_bar_, 0, LV_ANIM_OFF);
+                        lv_obj_add_flag(oled_progress_bar_, LV_OBJ_FLAG_HIDDEN);
+                    }
+                    lv_obj_move_foreground(oled_progress_bar_);
                     lvgl_port_unlock();
                 }
 
-                ESP_LOGI(TAG, "OLED SpectrumManager + title started (title='%s')", oled_last_title_.c_str());
+                ESP_LOGI(TAG, "OLED SpectrumManager + title + progress started (title='%s')", oled_last_title_.c_str());
             }
         } else if (old_state == AudioPlayerState::Playing &&
                    (new_state == AudioPlayerState::Idle ||
@@ -1496,11 +1536,15 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
             }
             if (oled_spectrum_mgr_) {
                 oled_spectrum_mgr_->Stop();
-                if (oled_title_label_ && lvgl_port_lock(1000)) {
-                    if (lv_obj_is_valid(oled_title_label_)) {
+                if ((oled_title_label_ || oled_progress_bar_) && lvgl_port_lock(1000)) {
+                    if (oled_title_label_ && lv_obj_is_valid(oled_title_label_)) {
                         lv_obj_delete(oled_title_label_);
                     }
+                    if (oled_progress_bar_ && lv_obj_is_valid(oled_progress_bar_)) {
+                        lv_obj_delete(oled_progress_bar_);
+                    }
                     oled_title_label_ = nullptr;
+                    oled_progress_bar_ = nullptr;
                     oled_last_title_.clear();
                     lvgl_port_unlock();
                 }
