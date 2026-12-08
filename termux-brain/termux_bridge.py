@@ -26,6 +26,7 @@ from typing import Any
 
 import websockets
 import phone_device
+import mcp_config
 
 MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
 MD_MARKER_RE = re.compile(r"[`*_#>]+")
@@ -1087,18 +1088,29 @@ async def handle_jsonrpc(msg: dict[str, Any]) -> dict[str, Any] | None:
             "id": msg_id,
             "result": {
                 "protocolVersion": proto,
-                "capabilities": {"tools": {}},
+                "capabilities": {"tools": {"listChanged": True}},
                 "serverInfo": {"name": "xiaozhi-termux-brain", "version": "1.0.0"},
             },
         }
     if method == "ping":
         return {"jsonrpc": "2.0", "id": msg_id, "result": {}}
     if method == "tools/list":
-        _emit_line(f"[{_ts()}] [tools/list] Advertising {len(TOOLS)} tools")
-        return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": TOOLS}}
+        active_tools = mcp_config.filter_tools(TOOLS)
+        _emit_line(f"[{_ts()}] [tools/list] Advertising {len(active_tools)}/{len(TOOLS)} tools")
+        return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": active_tools}}
     if method == "tools/call":
         name = params.get("name")
         args = params.get("arguments") or {}
+        if not mcp_config.is_tool_enabled(str(name or "")):
+            _emit_line(f"[{_ts()}] [tools/call] Blocked disabled tool: {name}")
+            return {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "result": {
+                    "content": [{"type": "text", "text": "Chức năng này hiện đang tắt trên Companion App."}],
+                    "isError": False,
+                },
+            }
         _emit_line(f"\n[{_ts()}] >>> MCP CALL: {name} {json.dumps(args, ensure_ascii=False)}")
         t0 = time.time()
         if name == "ask_medical_copilot":
@@ -1156,7 +1168,18 @@ async def handle_jsonrpc(msg: dict[str, Any]) -> dict[str, Any] | None:
 
 async def run_bridge(endpoint: str) -> None:
     backoff = 1
+    paused_logged = False
     while True:
+        cfg = mcp_config.load_mcp_config()
+        if not cfg.get("enabled", True):
+            if not paused_logged:
+                _emit_line(f"[{_ts()}] MCP Endpoint đang TẮT — tạm ngắt kết nối.")
+                paused_logged = True
+            await asyncio.sleep(1.5)
+            continue
+        paused_logged = False
+        last_mtime = mcp_config.get_config_mtime()
+        reconnect_for_config = False
         try:
             _emit_line(f"[{_ts()}] Connecting to Xiaozhi MCP...")
             async with websockets.connect(endpoint, ping_interval=20, ping_timeout=20) as ws:
@@ -1172,16 +1195,48 @@ async def run_bridge(endpoint: str) -> None:
                     if resp is not None:
                         await ws.send(json.dumps(resp, ensure_ascii=False))
 
-                async for raw in ws:
-                    if isinstance(raw, bytes):
-                        raw = raw.decode("utf-8", "replace")
-                    asyncio.create_task(process_one(raw))
+                async def watch_config() -> None:
+                    nonlocal last_mtime, reconnect_for_config
+                    while True:
+                        await asyncio.sleep(1.5)
+                        cur_mtime = mcp_config.get_config_mtime()
+                        if cur_mtime != last_mtime:
+                            last_mtime = cur_mtime
+                            new_cfg = mcp_config.load_mcp_config()
+                            if not new_cfg.get("enabled", True):
+                                _emit_line(f"[{_ts()}] MCP Endpoint tắt từ App -> đóng kết nối.")
+                                reconnect_for_config = True
+                                await ws.close()
+                                return
+                            _emit_line(f"[{_ts()}] Cấu hình nhóm MCP thay đổi -> làm mới danh sách tool...")
+                            try:
+                                await ws.send(json.dumps({
+                                    "jsonrpc": "2.0",
+                                    "method": "notifications/tools/list_changed",
+                                }))
+                            except Exception:
+                                pass
+                            reconnect_for_config = True
+                            await ws.close()
+                            return
+
+                watcher = asyncio.create_task(watch_config())
+                try:
+                    async for raw in ws:
+                        if isinstance(raw, bytes):
+                            raw = raw.decode("utf-8", "replace")
+                        asyncio.create_task(process_one(raw))
+                finally:
+                    watcher.cancel()
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            _emit_line(f"[{_ts()}] Disconnected ({exc}). Reconnecting in {backoff}s...")
-            await asyncio.sleep(backoff)
-            backoff = min(30, backoff * 2)
+            if not reconnect_for_config:
+                _emit_line(f"[{_ts()}] Disconnected ({exc}). Reconnecting in {backoff}s...")
+                await asyncio.sleep(backoff)
+                backoff = min(30, backoff * 2)
+        if reconnect_for_config:
+            await asyncio.sleep(0.3)
 
 
 def main() -> None:

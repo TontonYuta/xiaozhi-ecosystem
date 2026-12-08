@@ -239,6 +239,18 @@
   }
   .screen-row + .screen-row { border-top: 1px solid rgba(39,39,48,0.65); padding-top: 10px; margin-top: 4px; }
   .screen-lbl { font-size: 13px; color: var(--muted); font-weight: 500; white-space: nowrap; }
+  .mcp-row { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:9px 0; border-bottom:1px solid var(--border); }
+  .mcp-row:last-child { border-bottom:none; }
+  .mcp-meta { min-width:0; flex:1; }
+  .mcp-name { font-size:13px; font-weight:600; color:var(--text); display:flex; align-items:center; gap:6px; }
+  .mcp-desc { font-size:11px; color:var(--muted); margin-top:2px; line-height:1.35; }
+  .mcp-cnt { font-size:10px; font-weight:700; padding:1px 6px; border-radius:999px; background:var(--surface2); color:var(--muted); border:1px solid var(--border); }
+  .sw { position:relative; width:42px; height:24px; border-radius:999px; background:var(--surface2); border:1px solid var(--border); cursor:pointer; transition:background .18s,border-color .18s; flex-shrink:0; padding:0; }
+  .sw::after { content:''; position:absolute; top:2px; left:2px; width:18px; height:18px; border-radius:50%; background:var(--muted); transition:transform .18s,background .18s; }
+  .sw.on { background:var(--accent); border-color:var(--accent); }
+  .sw.on::after { transform:translateX(18px); background:#fff; }
+  .sw:disabled { opacity:.45; cursor:not-allowed; }
+  .mcp-groups-wrap.dim { opacity:.45; pointer-events:none; }
   .screen-seg { margin-bottom: 0; flex: 1; max-width: 245px; }
   .screen-seg button { min-height: 34px; height: auto; padding: 6px 6px; line-height: 1.25; font-size: 12px; }
   .btn-oled-pick {
@@ -539,6 +551,13 @@
         <button type="button" class="vol-step" onclick="stepBrightness(10)" aria-label="Tăng độ sáng">+</button>
         <span class="vol-val" id="bright-val">80%</span>
       </div>
+      <div class="screen-row" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">
+        <span class="screen-lbl">Đèn RGB</span>
+        <div class="chips" style="flex:1">
+          <button type="button" class="chip" id="led-on" onclick="setRobotLed(true)">Bật</button>
+          <button type="button" class="chip active" id="led-off" onclick="setRobotLed(false)">Tắt</button>
+        </div>
+      </div>
     </div>
 
     <div class="section">
@@ -640,6 +659,23 @@
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="19" y1="9" x2="19" y2="15"/><line x1="16" y1="12" x2="22" y2="12"/></svg>
           <span>Âm lượng +</span>
         </button>
+      </div>
+    </div>
+
+    <div class="section" id="mcp-card">
+      <div class="section-head">
+        <h2 class="section-title">Chức năng MCP Endpoint</h2>
+        <span class="src-badge idle" id="mcp-count-badge">...</span>
+      </div>
+      <div class="mcp-row" style="padding-top:2px">
+        <div class="mcp-meta">
+          <div class="mcp-name">Kết nối MCP Endpoint</div>
+          <div class="mcp-desc">Bật/tắt toàn bộ cầu nối công cụ từ Mi 10S lên AI Xiaozhi</div>
+        </div>
+        <button type="button" class="sw on" id="sw-mcp-master" role="switch" aria-checked="true" aria-label="Bật tắt MCP Endpoint" onclick="toggleMcpMaster()"></button>
+      </div>
+      <div class="mcp-groups-wrap" id="mcp-groups-list">
+        <div class="empty">Đang tải danh sách nhóm MCP...</div>
       </div>
     </div>
 
@@ -828,6 +864,10 @@ async function refreshStatus(){
             $('bright-val').textContent = rb.brightness + '%';
           }
         }
+        if (typeof rb.led_enabled === 'boolean') {
+          $('led-on').classList.toggle('active', rb.led_enabled);
+          $('led-off').classList.toggle('active', !rb.led_enabled);
+        }
       }
     } else {
       pill.classList.add('off');
@@ -959,6 +999,12 @@ function setOledBrightness(v){
 }
 
 function stepBrightness(delta){ setOledBrightness(currentBrightness + delta); }
+
+function setRobotLed(enabled){
+  $('led-on').classList.toggle('active', !!enabled);
+  $('led-off').classList.toggle('active', !enabled);
+  robotCtrl({action: 'set_led', enabled: !!enabled});
+}
 
 function setEyeStyle(style){
   $('eye-otto').classList.toggle('active', style === 'otto');
@@ -1362,8 +1408,75 @@ async function updateAppFromGithub(){
   }
 }
 
+let mcpState = {enabled: true, groups: []};
+
+function renderMcpConfig(d){
+  if (!d || !Array.isArray(d.groups)) return;
+  mcpState = d;
+  const master = $('sw-mcp-master');
+  const badge = $('mcp-count-badge');
+  const list = $('mcp-groups-list');
+  if (master) {
+    master.classList.toggle('on', !!d.enabled);
+    master.setAttribute('aria-checked', d.enabled ? 'true' : 'false');
+  }
+  if (badge) {
+    badge.textContent = d.enabled ? `${d.enabled_tools}/${d.total_tools} tool` : 'Đã tắt';
+    badge.className = 'src-badge ' + (d.enabled ? 'pc' : 'idle');
+  }
+  if (list) {
+    list.classList.toggle('dim', !d.enabled);
+    list.innerHTML = d.groups.map(g => `
+      <div class="mcp-row">
+        <div class="mcp-meta">
+          <div class="mcp-name"><span>${esc(g.label)}</span><span class="mcp-cnt">${g.tool_count}</span></div>
+          <div class="mcp-desc">${esc(g.desc)}</div>
+        </div>
+        <button type="button" class="sw ${g.enabled ? 'on' : ''}" id="sw-mcp-${esc(g.id)}" role="switch" aria-checked="${g.enabled ? 'true' : 'false'}" aria-label="${esc(g.label)}" onclick="toggleMcpGroup('${esc(g.id)}')"></button>
+      </div>
+    `).join('');
+  }
+}
+
+async function loadMcpConfig(){
+  try {
+    const d = await api('/api/mcp_config');
+    if (d && d.ok) renderMcpConfig(d);
+  } catch (e) {}
+}
+
+async function toggleMcpMaster(){
+  const next = !mcpState.enabled;
+  try {
+    const d = await api('/api/mcp_config', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({enabled: next})
+    });
+    if (d && d.ok) {
+      renderMcpConfig(d);
+      toast(next ? 'Đã BẬT MCP Endpoint (đang đồng bộ...)' : 'Đã TẮT MCP Endpoint');
+    }
+  } catch (e) { toast('Lỗi cập nhật MCP Endpoint'); }
+}
+
+async function toggleMcpGroup(gid){
+  const cur = (mcpState.groups || []).find(g => g.id === gid);
+  const next = cur ? !cur.enabled : true;
+  try {
+    const d = await api('/api/mcp_config', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({group: gid, value: next})
+    });
+    if (d && d.ok) {
+      renderMcpConfig(d);
+      toast(`${cur ? cur.label : gid}: ${next ? 'BẬT' : 'TẮT'}`);
+    }
+  } catch (e) { toast('Lỗi cập nhật nhóm MCP'); }
+}
+
 renderOledRecent();
 refreshStatus();
+loadMcpConfig();
 setInterval(refreshStatus, 5000);
 </script>
 </body>

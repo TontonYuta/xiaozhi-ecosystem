@@ -16,6 +16,7 @@
 #include "config.h"
 #include "power_manager.h"
 #include "mach_tim_oled_display.h"
+#include "led/single_led.h"
 #include "mcp_server.h"
 #include "system_reset.h"
 #include "websocket_control_server.h"
@@ -362,6 +363,7 @@ public:
         InitializeSsd1306Display();
         InitializeButtons();
         InitializeEyeStyleTools();
+        (void)GetLed();  // Initialize WS2812 RGB LED and apply NVS enabled state (default OFF)
         ws_control_server_ = nullptr;
         ESP_LOGI(TAG, "Ricky War Tank board init, fw %s (eyes: %s)", RICKY_WAR_TANK_VERSION,
                  MachTimEyeStyleName(MachTimEyeStyleGet()));
@@ -376,6 +378,11 @@ public:
     }
 
     virtual Display* GetDisplay() override { return display_; }
+
+    virtual Led* GetLed() override {
+        static SingleLed led(BUILTIN_LED_GPIO, ALT_LED_GPIO, false);
+        return &led;
+    }
 };
 
 DECLARE_BOARD(RickyWarTank);

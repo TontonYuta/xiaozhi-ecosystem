@@ -82,6 +82,19 @@ index 6e2c9aa..bd7b4a6 100644
          wifi_station.Stop();
          wifi_config_mode_ = true;
          EnterWifiConfigMode();
+diff --git a/main/boards/ricky-war-tank/config.h b/main/boards/ricky-war-tank/config.h
+index 55d08e4..670cdf3 100644
+--- a/main/boards/ricky-war-tank/config.h
++++ b/main/boards/ricky-war-tank/config.h
+@@ -36,6 +36,8 @@
+ #define DISPLAY_MIRROR_Y true
+ 
+ #define BOOT_BUTTON_GPIO GPIO_NUM_0
++#define BUILTIN_LED_GPIO GPIO_NUM_48
++#define ALT_LED_GPIO GPIO_NUM_38
+ 
+ /** Dưới ngưỡng này coi như 0 (motor N20 yếu/không quay ổn). */
+ #define TANK_SPEED_MIN_EFFECTIVE 30
 diff --git a/main/boards/ricky-war-tank/power_manager.h b/main/boards/ricky-war-tank/power_manager.h
 index 13d8ff3..d2d2343 100644
 --- a/main/boards/ricky-war-tank/power_manager.h
@@ -193,15 +206,16 @@ index 13d8ff3..d2d2343 100644
  #endif  // __POWER_MANAGER_H__
 \ No newline at end of file
 diff --git a/main/boards/ricky-war-tank/ricky_war_tank.cc b/main/boards/ricky-war-tank/ricky_war_tank.cc
-index 1e08651..f75f67f 100644
+index 1e08651..bd71ccf 100644
 --- a/main/boards/ricky-war-tank/ricky_war_tank.cc
 +++ b/main/boards/ricky-war-tank/ricky_war_tank.cc
-@@ -14,11 +14,21 @@
+@@ -14,11 +14,22 @@
  #include "button.h"
  #include "codecs/no_audio_codec.h"
  #include "config.h"
 +#include "power_manager.h"
  #include "mach_tim_oled_display.h"
++#include "led/single_led.h"
  #include "mcp_server.h"
  #include "system_reset.h"
  #include "websocket_control_server.h"
@@ -218,7 +232,7 @@ index 1e08651..f75f67f 100644
  
  #define TAG "RickyWarTank"
  
-@@ -31,6 +41,7 @@ private:
+@@ -31,6 +42,7 @@ private:
      MachTimOledDisplay* eye_display_ = nullptr;
      Button boot_button_;
      WebSocketControlServer* ws_control_server_;
@@ -226,7 +240,7 @@ index 1e08651..f75f67f 100644
      esp_lcd_panel_io_handle_t panel_io_ = nullptr;
      esp_lcd_panel_handle_t panel_ = nullptr;
  
-@@ -158,9 +169,8 @@ private:
+@@ -158,9 +170,8 @@ private:
  
          mcp_server.AddTool(
              "self.screen.set_display_mode",
@@ -238,7 +252,7 @@ index 1e08651..f75f67f 100644
              PropertyList({
                  Property("mode", kPropertyTypeString),
              }),
-@@ -176,6 +186,76 @@ private:
+@@ -176,6 +187,76 @@ private:
                  eye_display_->SetLayout(layout);
                  return std::string(MachTimFaceLayoutName(layout));
              });
@@ -315,7 +329,7 @@ index 1e08651..f75f67f 100644
      }
  
      void InitializeButtons() {
-@@ -201,10 +281,79 @@ private:
+@@ -201,10 +282,79 @@ private:
      }
  
      void StartNetwork() override {
@@ -398,6 +412,26 @@ index 1e08651..f75f67f 100644
      }
  
  public:
+@@ -213,6 +363,7 @@ public:
+         InitializeSsd1306Display();
+         InitializeButtons();
+         InitializeEyeStyleTools();
++        (void)GetLed();  // Initialize WS2812 RGB LED and apply NVS enabled state (default OFF)
+         ws_control_server_ = nullptr;
+         ESP_LOGI(TAG, "Ricky War Tank board init, fw %s (eyes: %s)", RICKY_WAR_TANK_VERSION,
+                  MachTimEyeStyleName(MachTimEyeStyleGet()));
+@@ -227,6 +378,11 @@ public:
+     }
+ 
+     virtual Display* GetDisplay() override { return display_; }
++
++    virtual Led* GetLed() override {
++        static SingleLed led(BUILTIN_LED_GPIO, ALT_LED_GPIO, false);
++        return &led;
++    }
+ };
+ 
+ DECLARE_BOARD(RickyWarTank);
 diff --git a/main/boards/ricky-war-tank/websocket_control_server.cc b/main/boards/ricky-war-tank/websocket_control_server.cc
 index 2d14673..b306a2e 100644
 --- a/main/boards/ricky-war-tank/websocket_control_server.cc
@@ -1418,11 +1452,196 @@ index 617e753..fa55379 100644
  }
  
  /* ================================================================== */
+diff --git a/main/led/led.h b/main/led/led.h
+index 251fd6a..ec61b0f 100644
+--- a/main/led/led.h
++++ b/main/led/led.h
+@@ -6,6 +6,8 @@ public:
+     virtual ~Led() = default;
+     // Set the led state based on the device state
+     virtual void OnStateChanged() = 0;
++    virtual bool IsEnabled() const { return false; }
++    virtual void SetEnabled(bool enabled) { (void)enabled; }
+ };
+ 
+ 
+diff --git a/main/led/single_led.cc b/main/led/single_led.cc
+index 338af0a..37c0265 100644
+--- a/main/led/single_led.cc
++++ b/main/led/single_led.cc
+@@ -1,6 +1,7 @@
+ #include "single_led.h"
+ #include "application.h"
+-#include <esp_log.h> 
++#include <esp_log.h>
++#include <nvs.h>
+ 
+ #define TAG "SingleLed"
+ 
+@@ -11,10 +12,22 @@
+ #define BLINK_INFINITE -1
+ 
+ 
+-SingleLed::SingleLed(gpio_num_t gpio) {
++SingleLed::SingleLed(gpio_num_t gpio, gpio_num_t alt_gpio, bool default_enabled) {
+     // If the gpio is not connected, you should use NoLed class
+     assert(gpio != GPIO_NUM_NC);
+ 
++    // Load persisted LED enabled state from NVS (fallback to default_enabled)
++    bool en = default_enabled;
++    nvs_handle_t nvs;
++    if (nvs_open("face", NVS_READONLY, &nvs) == ESP_OK) {
++        int32_t v = default_enabled ? 1 : 0;
++        if (nvs_get_i32(nvs, "led_on", &v) == ESP_OK) {
++            en = (v != 0);
++        }
++        nvs_close(nvs);
++    }
++    enabled_.store(en);
++
+     led_strip_config_t strip_config = {};
+     strip_config.strip_gpio_num = gpio;
+     strip_config.max_leds = 1;
+@@ -27,6 +40,14 @@ SingleLed::SingleLed(gpio_num_t gpio) {
+     ESP_ERROR_CHECK(led_strip_new_rmt_device(&strip_config, &rmt_config, &led_strip_));
+     led_strip_clear(led_strip_);
+ 
++    if (alt_gpio != GPIO_NUM_NC) {
++        led_strip_config_t alt_cfg = strip_config;
++        alt_cfg.strip_gpio_num = alt_gpio;
++        if (led_strip_new_rmt_device(&alt_cfg, &rmt_config, &alt_led_strip_) == ESP_OK) {
++            led_strip_clear(alt_led_strip_);
++        }
++    }
++
+     esp_timer_create_args_t blink_timer_args = {
+         .callback = [](void *arg) {
+             auto led = static_cast<SingleLed*>(arg);
+@@ -45,6 +66,24 @@ SingleLed::~SingleLed() {
+     if (led_strip_ != nullptr) {
+         led_strip_del(led_strip_);
+     }
++    if (alt_led_strip_ != nullptr) {
++        led_strip_del(alt_led_strip_);
++    }
++}
++
++void SingleLed::SetEnabled(bool enabled) {
++    enabled_.store(enabled);
++    nvs_handle_t nvs;
++    if (nvs_open("face", NVS_READWRITE, &nvs) == ESP_OK) {
++        nvs_set_i32(nvs, "led_on", enabled ? 1 : 0);
++        nvs_commit(nvs);
++        nvs_close(nvs);
++    }
++    if (!enabled) {
++        TurnOff();
++    } else {
++        OnStateChanged();
++    }
+ }
+ 
+ 
+@@ -58,11 +97,19 @@ void SingleLed::TurnOn() {
+     if (led_strip_ == nullptr) {
+         return;
+     }
+-    
++    if (!enabled_.load()) {
++        TurnOff();
++        return;
++    }
++
+     std::lock_guard<std::mutex> lock(mutex_);
+     esp_timer_stop(blink_timer_);
+     led_strip_set_pixel(led_strip_, 0, r_, g_, b_);
+     led_strip_refresh(led_strip_);
++    if (alt_led_strip_ != nullptr) {
++        led_strip_set_pixel(alt_led_strip_, 0, r_, g_, b_);
++        led_strip_refresh(alt_led_strip_);
++    }
+ }
+ 
+ void SingleLed::TurnOff() {
+@@ -73,6 +120,9 @@ void SingleLed::TurnOff() {
+     std::lock_guard<std::mutex> lock(mutex_);
+     esp_timer_stop(blink_timer_);
+     led_strip_clear(led_strip_);
++    if (alt_led_strip_ != nullptr) {
++        led_strip_clear(alt_led_strip_);
++    }
+ }
+ 
+ void SingleLed::BlinkOnce() {
+@@ -102,12 +152,27 @@ void SingleLed::StartBlinkTask(int times, int interval_ms) {
+ 
+ void SingleLed::OnBlinkTimer() {
+     std::lock_guard<std::mutex> lock(mutex_);
++    if (!enabled_.load()) {
++        esp_timer_stop(blink_timer_);
++        led_strip_clear(led_strip_);
++        if (alt_led_strip_ != nullptr) {
++            led_strip_clear(alt_led_strip_);
++        }
++        return;
++    }
+     blink_counter_--;
+     if (blink_counter_ & 1) {
+         led_strip_set_pixel(led_strip_, 0, r_, g_, b_);
+         led_strip_refresh(led_strip_);
++        if (alt_led_strip_ != nullptr) {
++            led_strip_set_pixel(alt_led_strip_, 0, r_, g_, b_);
++            led_strip_refresh(alt_led_strip_);
++        }
+     } else {
+         led_strip_clear(led_strip_);
++        if (alt_led_strip_ != nullptr) {
++            led_strip_clear(alt_led_strip_);
++        }
+ 
+         if (blink_counter_ == 0) {
+             esp_timer_stop(blink_timer_);
+@@ -117,6 +182,10 @@ void SingleLed::OnBlinkTimer() {
+ 
+ 
+ void SingleLed::OnStateChanged() {
++    if (!enabled_.load()) {
++        TurnOff();
++        return;
++    }
+     auto& app = Application::GetInstance();
+     auto device_state = app.GetDeviceState();
+     switch (device_state) {
+diff --git a/main/led/single_led.h b/main/led/single_led.h
+index b949f74..d9b5c86 100644
+--- a/main/led/single_led.h
++++ b/main/led/single_led.h
+@@ -10,15 +10,19 @@
+ 
+ class SingleLed : public Led {
+ public:
+-    SingleLed(gpio_num_t gpio);
++    SingleLed(gpio_num_t gpio, gpio_num_t alt_gpio = GPIO_NUM_NC, bool default_enabled = true);
+     virtual ~SingleLed();
+ 
+     void OnStateChanged() override;
++    bool IsEnabled() const override { return enabled_.load(); }
++    void SetEnabled(bool enabled) override;
+ 
+ private:
+     std::mutex mutex_;
+     TaskHandle_t blink_task_ = nullptr;
+     led_strip_handle_t led_strip_ = nullptr;
++    led_strip_handle_t alt_led_strip_ = nullptr;
++    std::atomic<bool> enabled_{true};
+     uint8_t r_ = 0, g_ = 0, b_ = 0;
+     int blink_counter_ = 0;
+     int blink_interval_ms_ = 0;
 diff --git a/main/ota_server.cc b/main/ota_server.cc
-index 2a6970d..648f3c1 100644
+index 2a6970d..b4f6eb4 100644
 --- a/main/ota_server.cc
 +++ b/main/ota_server.cc
-@@ -6,12 +6,23 @@
+@@ -6,12 +6,24 @@
  #include "esp_log.h"
  #include "esp_ota_ops.h"
  #include "esp_system.h"
@@ -1434,6 +1653,7 @@ index 2a6970d..648f3c1 100644
 +#include "audio/audio_codec.h"
  #include "board.h"
  #include "display.h"
++#include "led/led.h"
 +#include "features/music/esp32_music.h"
 +#include "settings.h"
 +
@@ -1446,7 +1666,7 @@ index 2a6970d..648f3c1 100644
  
  namespace ota {
  namespace {
-@@ -45,6 +56,9 @@ esp_err_t OtaServer::Start(int port) {
+@@ -45,6 +57,9 @@ esp_err_t OtaServer::Start(int port) {
  
    httpd_config_t config = HTTPD_DEFAULT_CONFIG();
    config.server_port = port;
@@ -1456,7 +1676,7 @@ index 2a6970d..648f3c1 100644
    // Avoid ctrl_port clash when another httpd is already running (e.g. Otto /ws on 8080).
    config.ctrl_port = ESP_HTTPD_DEF_CTRL_PORT + 1;
    esp_err_t ret = httpd_start(&server_handle_, &config);
-@@ -81,7 +95,63 @@ esp_err_t OtaServer::Start(int port) {
+@@ -81,7 +96,63 @@ esp_err_t OtaServer::Start(int port) {
        .user_ctx = nullptr};
    httpd_register_uri_handler(server_handle_, &assets_upload);
  
@@ -1521,7 +1741,7 @@ index 2a6970d..648f3c1 100644
    return ESP_OK;
  }
  
-@@ -912,4 +982,744 @@ esp_err_t OtaServer::HandleAssetsUpload(httpd_req_t* req) {
+@@ -912,4 +983,763 @@ esp_err_t OtaServer::HandleAssetsUpload(httpd_req_t* req) {
    return ESP_OK;
  }
  
@@ -2061,6 +2281,8 @@ index 2a6970d..648f3c1 100644
 +  cJSON_AddStringToObject(root, "display_mode", display ? display->GetDisplayMode() : "");
 +  cJSON_AddStringToObject(root, "clock_style", display ? display->GetClockStyle() : "");
 +  cJSON_AddNumberToObject(root, "brightness", display ? display->GetBrightness() : 80);
++  auto* led = board.GetLed();
++  cJSON_AddBoolToObject(root, "led_enabled", led ? led->IsEnabled() : false);
 +
 +  char* out = cJSON_PrintUnformatted(root);
 +  httpd_resp_set_type(req, "application/json; charset=utf-8");
@@ -2249,6 +2471,23 @@ index 2a6970d..648f3c1 100644
 +    char resp[128];
 +    snprintf(resp, sizeof(resp), "{\"success\":true,\"brightness\":%d,\"message\":\"Độ sáng màn hình: %d%%\"}",
 +             pct, pct);
++    httpd_resp_sendstr(req, resp);
++    return ESP_OK;
++  }
++
++  if (action == "set_led") {
++    cJSON* j_en = cJSON_GetObjectItem(root, "enabled");
++    bool enabled = cJSON_IsBool(j_en) ? cJSON_IsTrue(j_en) : false;
++    cJSON_Delete(root);
++    auto* led = Board::GetInstance().GetLed();
++    if (!led) {
++      httpd_resp_sendstr(req, "{\"success\":false,\"message\":\"Board không hỗ trợ LED RGB\"}");
++      return ESP_OK;
++    }
++    led->SetEnabled(enabled);
++    char resp[128];
++    snprintf(resp, sizeof(resp), "{\"success\":true,\"led_enabled\":%s,\"message\":\"Đèn RGB: %s\"}",
++             enabled ? "true" : "false", enabled ? "BẬT" : "TẮT");
 +    httpd_resp_sendstr(req, resp);
 +    return ESP_OK;
 +  }

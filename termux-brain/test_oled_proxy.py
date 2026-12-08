@@ -420,6 +420,7 @@ def test_proxy_pc_quick_whitelist_and_safety(monkeypatch):
 def test_update_app_from_github_atomic_success(monkeypatch, tmp_path):
     fake_files = {
         "companion_ui.html": b"<!doctype html><html><body>Updated Companion UI</body></html>",
+        "mcp_config.py": b"# updated mcp_config\nENABLED = True\nprint(ENABLED)\n",
         "oled_proxy.py": b"# updated oled_proxy\nVALUE = 42\nprint(VALUE)\n",
         "oled_local_worker.py": b"# updated oled_local_worker\nOK = True\nprint(OK)\n",
         "music_server.py": b"# updated music_server\nPORT = 8888\nprint(PORT)\n",

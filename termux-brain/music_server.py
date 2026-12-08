@@ -987,6 +987,7 @@ UPDATE_APP_BASE_URL = (
 )
 UPDATE_APP_FILES = (
     "companion_ui.html",
+    "mcp_config.py",
     "oled_proxy.py",
     "oled_local_worker.py",
     "music_server.py",
@@ -1564,6 +1565,12 @@ class MusicHandler(BaseHTTPRequestHandler):
             st, body = oled_proxy.proxy_pc_quick(self._read_json_body())
             self._send_json(body, st)
             return
+        if path == "/api/mcp_config":
+            import mcp_config
+            payload = self._read_json_body()
+            mcp_config.update_mcp_config(payload)
+            self._send_json(mcp_config.build_api_payload(), 200)
+            return
         if path == "/api/update_app":
             st, body = update_app_from_github()
             self._send_json(body, st)
@@ -1614,6 +1621,11 @@ class MusicHandler(BaseHTTPRequestHandler):
         if path == "/api/pc_status":
             import oled_proxy
             self._send_json(oled_proxy.get_pc_status(), 200)
+            return
+
+        if path == "/api/mcp_config":
+            import mcp_config
+            self._send_json(mcp_config.build_api_payload(), 200)
             return
 
         if path == "/api/search":

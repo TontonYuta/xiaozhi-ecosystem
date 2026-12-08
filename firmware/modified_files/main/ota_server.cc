@@ -14,6 +14,7 @@
 #include "audio/audio_codec.h"
 #include "board.h"
 #include "display.h"
+#include "led/led.h"
 #include "features/music/esp32_music.h"
 #include "settings.h"
 
@@ -1518,6 +1519,8 @@ esp_err_t OtaServer::HandleApiStatusGet(httpd_req_t* req) {
   cJSON_AddStringToObject(root, "display_mode", display ? display->GetDisplayMode() : "");
   cJSON_AddStringToObject(root, "clock_style", display ? display->GetClockStyle() : "");
   cJSON_AddNumberToObject(root, "brightness", display ? display->GetBrightness() : 80);
+  auto* led = board.GetLed();
+  cJSON_AddBoolToObject(root, "led_enabled", led ? led->IsEnabled() : false);
 
   char* out = cJSON_PrintUnformatted(root);
   httpd_resp_set_type(req, "application/json; charset=utf-8");
@@ -1706,6 +1709,23 @@ esp_err_t OtaServer::HandleApiControlPost(httpd_req_t* req) {
     char resp[128];
     snprintf(resp, sizeof(resp), "{\"success\":true,\"brightness\":%d,\"message\":\"Độ sáng màn hình: %d%%\"}",
              pct, pct);
+    httpd_resp_sendstr(req, resp);
+    return ESP_OK;
+  }
+
+  if (action == "set_led") {
+    cJSON* j_en = cJSON_GetObjectItem(root, "enabled");
+    bool enabled = cJSON_IsBool(j_en) ? cJSON_IsTrue(j_en) : false;
+    cJSON_Delete(root);
+    auto* led = Board::GetInstance().GetLed();
+    if (!led) {
+      httpd_resp_sendstr(req, "{\"success\":false,\"message\":\"Board không hỗ trợ LED RGB\"}");
+      return ESP_OK;
+    }
+    led->SetEnabled(enabled);
+    char resp[128];
+    snprintf(resp, sizeof(resp), "{\"success\":true,\"led_enabled\":%s,\"message\":\"Đèn RGB: %s\"}",
+             enabled ? "true" : "false", enabled ? "BẬT" : "TẮT");
     httpd_resp_sendstr(req, resp);
     return ESP_OK;
   }
