@@ -321,26 +321,87 @@
     box-shadow: 0 0 12px rgba(14,165,233,0.22);
   }
 
-  /* Lists */
-  .list { display: flex; flex-direction: column; gap: 6px; }
+  /* Lists & Song Cards */
+  .list { display: flex; flex-direction: column; gap: 7px; }
   .list:empty { display: none; }
   .item {
-    display: flex; align-items: center; gap: 8px;
-    padding: 9px 10px; border-radius: var(--radius-sm);
-    background: var(--bg); border: 1px solid var(--border);
+    display: flex; align-items: center; gap: 10px;
+    padding: 8px 10px; border-radius: 12px;
+    background: linear-gradient(135deg, rgba(255,255,255,0.025), rgba(255,255,255,0.006)), rgba(0,0,0,0.34);
+    border: 1px solid var(--border);
+    transition: transform .13s, border-color .18s, background .18s, box-shadow .18s;
   }
+  .item:active { transform: scale(0.985); }
+  .item.playing {
+    border-color: rgba(56,189,248,0.55);
+    background: linear-gradient(135deg, rgba(14,165,233,0.18), rgba(139,92,246,0.10) 65%, rgba(0,0,0,0.35));
+    box-shadow: 0 0 18px rgba(14,165,233,0.18), inset 0 1px 0 rgba(125,211,252,0.22);
+  }
+  .item.playing .item-title { color: #bae6fd; }
+  .song-art {
+    position: relative; width: 42px; height: 42px; border-radius: 10px;
+    background: linear-gradient(135deg, var(--c1, #0ea5e9), var(--c2, #6366f1));
+    display: flex; align-items: center; justify-content: center;
+    flex-shrink: 0; overflow: hidden;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.35), inset 0 1px 0 rgba(255,255,255,0.24);
+    color: rgba(255,255,255,0.92);
+  }
+  .song-art img {
+    position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+  }
+  .art-eq {
+    position: absolute; inset: 0; display: none; align-items: center; justify-content: center; gap: 3px;
+    background: rgba(7,8,13,0.62); backdrop-filter: blur(2px);
+  }
+  .item.playing .art-eq { display: flex; }
+  .art-eq i {
+    display: block; width: 3px; height: 16px; border-radius: 999px;
+    background: linear-gradient(180deg, #7dd3fc, #38bdf8);
+    transform-origin: bottom; animation: eqBounce 0.85s ease-in-out infinite;
+  }
+  .art-eq i:nth-child(2) { animation-delay: 0.2s; animation-duration: 0.68s; }
+  .art-eq i:nth-child(3) { animation-delay: 0.38s; animation-duration: 1.0s; }
   .item-body { min-width: 0; flex: 1; cursor: pointer; }
-  .item-title { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .item-sub { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
-  .icon-btn {
-    width: 32px; height: 32px; border-radius: 8px;
-    background: var(--surface); border: 1px solid var(--border);
-    color: var(--muted); display: flex; align-items: center; justify-content: center;
-    cursor: pointer; flex-shrink: 0;
+  .item-title { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .item-sub { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+  .dur-pill {
+    font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 6px;
+    background: rgba(255,255,255,0.07); color: var(--muted); font-variant-numeric: tabular-nums; flex-shrink: 0;
   }
-  .icon-btn.fav.on { color: var(--warn); border-color: rgba(245,158,11,0.4); }
-  .icon-btn.del:hover { color: #fca5a5; }
+  .icon-btn {
+    width: 32px; height: 32px; border-radius: 9px;
+    background: var(--surface-2); border: 1px solid var(--border);
+    color: var(--muted); display: flex; align-items: center; justify-content: center;
+    cursor: pointer; flex-shrink: 0; transition: transform .12s, color .15s, border-color .15s, box-shadow .15s;
+  }
+  .icon-btn:active { transform: scale(0.9); }
+  .icon-btn.fav.on { color: #fbbf24; border-color: rgba(245,158,11,0.48); background: rgba(245,158,11,0.14); box-shadow: 0 0 10px rgba(245,158,11,0.22); }
+  .icon-btn.del:hover { color: #fda4af; border-color: rgba(244,63,94,0.35); }
   .empty { text-align: center; color: var(--subtle); font-size: 12.5px; padding: 14px 6px; }
+
+  /* Color-Coded Radio Chips */
+  .chip.radio {
+    display: inline-flex; align-items: center; gap: 6px;
+    border-color: color-mix(in srgb, var(--rc, #0ea5e9) 34%, transparent);
+    background: color-mix(in srgb, var(--rc, #0ea5e9) 10%, var(--surface-2));
+  }
+  .chip.radio::before {
+    content: ''; width: 7px; height: 7px; border-radius: 50%;
+    background: var(--rc, #0ea5e9); box-shadow: 0 0 7px var(--rc, #0ea5e9);
+  }
+  .chip.radio.active {
+    background: color-mix(in srgb, var(--rc, #0ea5e9) 24%, var(--surface-2));
+    border-color: var(--rc, #0ea5e9); color: #fff;
+    box-shadow: 0 0 14px color-mix(in srgb, var(--rc, #0ea5e9) 35%, transparent);
+  }
+
+  /* Shimmer Skeleton for Song Search */
+  @keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+  .skel {
+    height: 58px; border-radius: 12px; border: 1px solid var(--border);
+    background: linear-gradient(90deg, rgba(255,255,255,0.03) 25%, rgba(56,189,248,0.08) 50%, rgba(255,255,255,0.03) 75%);
+    background-size: 200% 100%; animation: shimmer 1.2s infinite;
+  }
 
   /* OLED Live Banner */
   .oled-bar {
@@ -561,15 +622,15 @@
 
       <div class="card">
         <div class="card-head">
-          <h2 class="card-title">Radio trực tiếp</h2>
+          <h2 class="card-title"><span class="accent-dot cyan"></span>Radio trực tiếp</h2>
         </div>
-        <div class="chips">
-          <button type="button" class="chip" onclick="playRadio('VOV1')">VOV1</button>
-          <button type="button" class="chip" onclick="playRadio('VOV3')">VOV3</button>
-          <button type="button" class="chip" onclick="playRadio('VOV_GT_HN')">VOV GT HN</button>
-          <button type="button" class="chip" onclick="playRadio('HANOI90')">FM90</button>
-          <button type="button" class="chip" onclick="playRadio('LOFI')">Lofi Chill</button>
-          <button type="button" class="chip" onclick="playRadio('MRADIO')">M Radio</button>
+        <div class="chips" id="radio-chips">
+          <button type="button" class="chip radio" data-station="VOV1" style="--rc:#f43f5e" onclick="playRadio('VOV1',this)">VOV1</button>
+          <button type="button" class="chip radio" data-station="VOV3" style="--rc:#0ea5e9" onclick="playRadio('VOV3',this)">VOV3</button>
+          <button type="button" class="chip radio" data-station="VOV_GT_HN" style="--rc:#f59e0b" onclick="playRadio('VOV_GT_HN',this)">VOV GT HN</button>
+          <button type="button" class="chip radio" data-station="HANOI90" style="--rc:#8b5cf6" onclick="playRadio('HANOI90',this)">FM90</button>
+          <button type="button" class="chip radio" data-station="LOFI" style="--rc:#10b981" onclick="playRadio('LOFI',this)">Lofi Chill</button>
+          <button type="button" class="chip radio" data-station="MRADIO" style="--rc:#ec4899" onclick="playRadio('MRADIO',this)">M Radio</button>
         </div>
       </div>
 
@@ -771,7 +832,43 @@ let isRobotPlaying = false;
 let isOledLive = false;
 let currentPlayingTitle = '';
 let currentOledTitle = '';
+let activeSongId = '';
+let activeRadio = '';
 let toastTimer = null;
+
+const SONG_PALETTES = [
+  ['#0ea5e9', '#2563eb'],
+  ['#8b5cf6', '#ec4899'],
+  ['#f59e0b', '#f43f5e'],
+  ['#10b981', '#0ea5e9'],
+  ['#6366f1', '#06b6d4'],
+  ['#ec4899', '#f59e0b'],
+];
+function songGrad(seed){
+  let h = 0;
+  const s = String(seed || 'x');
+  for (let i = 0; i < s.length; i++) h = ((h << 5) - h + s.charCodeAt(i)) | 0;
+  return SONG_PALETTES[Math.abs(h) % SONG_PALETTES.length];
+}
+function ytIdFrom(str){
+  const s = String(str || '').trim();
+  if (/^[A-Za-z0-9_-]{11}$/.test(s)) return s;
+  const m = s.match(/(?:v=|youtu\.be\/|shorts\/)([A-Za-z0-9_-]{11})/);
+  return m ? m[1] : '';
+}
+function songArtHtml(idOrUrl, title){
+  const [c1, c2] = songGrad(title || idOrUrl);
+  const ytid = ytIdFrom(idOrUrl);
+  const img = ytid ? `<img src="https://i.ytimg.com/vi/${esc(ytid)}/mqdefault.jpg" alt="" loading="lazy" onerror="this.remove()">` : '';
+  return `<div class="song-art" style="--c1:${c1};--c2:${c2}">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+    ${img}
+    <span class="art-eq" aria-hidden="true"><i></i><i></i><i></i></span>
+  </div>`;
+}
+function skeletonHtml(n){
+  return Array.from({length: n || 3}, () => '<div class="skel"></div>').join('');
+}
 
 function esc(s){ return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function syncSliderFill(el){
@@ -860,15 +957,20 @@ function renderLibrary(){
     box.innerHTML = `<div class="empty">${cachedItems.length ? 'Không tìm thấy bài phù hợp' : 'Chưa có bài nào trong kho'}</div>`;
     return;
   }
-  box.innerHTML = list.map(it => `
-    <div class="item">
-      <div class="item-body" onclick="playVid('${esc(it.id)}')">
+  const curLow = (currentPlayingTitle || '').toLowerCase();
+  box.innerHTML = list.map(it => {
+    const isNow = (activeSongId && activeSongId === it.id) || (isRobotPlaying && curLow && (it.title || '').toLowerCase() === curLow);
+    return `
+    <div class="item ${isNow ? 'playing' : ''}" data-sid="${esc(it.id)}">
+      ${songArtHtml(it.id, it.title)}
+      <div class="item-body" onclick="playVid('${esc(it.id)}','${esc(it.title || '')}')">
         <div class="item-title">${esc(it.title || it.id)}</div>
-        <div class="item-sub">${esc(it.artist || 'Nhạc đã lưu')}${it.size_mb ? ' • ' + it.size_mb + ' MB' : ''}</div>
+        <div class="item-sub"><span>${esc(it.artist || 'Nhạc đã lưu')}</span>${it.size_mb ? `<span class="dur-pill">${it.size_mb} MB</span>` : ''}</div>
       </div>
       <button type="button" class="icon-btn fav ${it.favorite ? 'on' : ''}" onclick="toggleFav('${esc(it.id)}')" aria-label="Yêu thích">★</button>
       <button type="button" class="icon-btn del" onclick="delSong('${esc(it.id)}')" aria-label="Xóa">✕</button>
-    </div>`).join('');
+    </div>`;
+  }).join('');
 }
 
 function toggleFavOnly(){
@@ -1056,16 +1158,17 @@ async function searchSongs(){
   const q = $('song-input').value.trim();
   if (!q) return toast('Nhập tên bài hát cần tìm');
   const box = $('search-results');
-  box.innerHTML = '<div class="empty">Đang tìm...</div>';
+  box.innerHTML = skeletonHtml(3);
   try {
     const d = await api('/api/search?q=' + encodeURIComponent(q));
     lastSearchItems = d.items || [];
     if (!lastSearchItems.length) { box.innerHTML = '<div class="empty">Không thấy kết quả</div>'; return; }
     box.innerHTML = lastSearchItems.map((it, i) => `
-      <div class="item">
+      <div class="item" id="sr-${i}">
+        ${songArtHtml(it.id || it.url, it.title)}
         <div class="item-body" onclick="playSearchItem(${i})">
           <div class="item-title">${esc(it.title)}</div>
-          <div class="item-sub">${esc(it.artist || '')}${it.duration ? ' • ' + esc(it.duration) : ''}</div>
+          <div class="item-sub"><span>${esc(it.artist || 'YouTube')}</span>${it.duration ? `<span class="dur-pill">${esc(it.duration)}</span>` : ''}</div>
         </div>
         <button type="button" class="btn sm primary" onclick="playSearchItem(${i})">Phát</button>
       </div>`).join('');
@@ -1075,19 +1178,26 @@ async function searchSongs(){
 async function playSearchItem(idx){
   const item = lastSearchItems[idx];
   if (!item) return;
+  activeSongId = item.id || '';
+  activeRadio = '';
+  document.querySelectorAll('#radio-chips .chip').forEach(b => b.classList.remove('active'));
+  document.querySelectorAll('#search-results .item').forEach((el, i) => el.classList.toggle('playing', i === idx));
   toast(`Đang phát "${item.title}"...`);
   const d = await api('/api/play_item', {
     method: 'POST', headers: {'Content-Type':'application/json'},
     body: JSON.stringify({...item, target: playTarget})
   });
   toast(d.message || d.error || 'Đang phát...');
-  $('search-results').innerHTML = '';
   setTimeout(refreshStatus, 900);
 }
 
-async function playVid(id){
+async function playVid(id, title){
+  activeSongId = id;
+  activeRadio = '';
+  document.querySelectorAll('#radio-chips .chip').forEach(b => b.classList.remove('active'));
+  renderLibrary();
   if (playTarget === 'robot') {
-    toast('Đang phát trên Robot...');
+    toast(title ? `Đang phát "${title}"...` : 'Đang phát trên Robot...');
     await robotCtrl({action:'play_music', song: 'vid:' + id, artist:''});
   } else {
     const d = await api('/api/phone_play', {
@@ -1117,7 +1227,8 @@ function renderOledRecent(){
   const box = $('oled-recent');
   if (!arr.length) { box.innerHTML = '<div class="empty">Chưa có video nào</div>'; return; }
   box.innerHTML = arr.map((it, i) => `
-    <div class="item">
+    <div class="item ${isOledLive && currentOledTitle === it.title ? 'playing' : ''}">
+      ${songArtHtml(it.url, it.title)}
       <div class="item-body" onclick="playOledRecent(${i})">
         <div class="item-title">${esc(it.title || it.url)}</div>
         <div class="item-sub">${esc(it.artist || 'YouTube')}</div>
@@ -1161,16 +1272,17 @@ async function searchOledVideos(){
   const q = $('oled-query').value.trim();
   if (!q) return toast('Nhập từ khóa YouTube');
   const box = $('oled-search-results');
-  box.innerHTML = '<div class="empty">Đang tìm video...</div>';
+  box.innerHTML = skeletonHtml(3);
   try {
     const d = await api('/api/search?q=' + encodeURIComponent(q));
     lastOledSearchItems = d.items || [];
     if (!lastOledSearchItems.length) { box.innerHTML = '<div class="empty">Không tìm thấy video</div>'; return; }
     box.innerHTML = lastOledSearchItems.map((it, i) => `
-      <div class="item">
+      <div class="item" id="osr-${i}">
+        ${songArtHtml(it.id || it.url, it.title)}
         <div class="item-body" onclick="castOledSearchItem(${i})">
           <div class="item-title">${esc(it.title)}</div>
-          <div class="item-sub">${esc(it.artist || '')}${it.duration ? ' • ' + esc(it.duration) : ''}</div>
+          <div class="item-sub"><span>${esc(it.artist || 'YouTube')}</span>${it.duration ? `<span class="dur-pill">${esc(it.duration)}</span>` : ''}</div>
         </div>
         <button type="button" class="btn sm primary" onclick="castOledSearchItem(${i})">Chiếu</button>
       </div>`).join('');
@@ -1257,8 +1369,19 @@ async function uploadMp3(input){
   } catch (e) { toast('Lỗi tải file lên'); }
   input.value = '';
 }
-function playRadio(station){ toast('Đang mở ' + station + '...'); robotCtrl({action:'play_radio', station}); }
+function playRadio(station, btn){
+  activeRadio = station;
+  activeSongId = '';
+  document.querySelectorAll('#radio-chips .chip').forEach(b => b.classList.toggle('active', b === btn || b.dataset.station === station));
+  renderLibrary();
+  toast('Đang mở ' + station + '...');
+  robotCtrl({action:'play_radio', station});
+}
 async function stopAll(){
+  activeSongId = '';
+  activeRadio = '';
+  document.querySelectorAll('#radio-chips .chip').forEach(b => b.classList.remove('active'));
+  renderLibrary();
   await api('/api/stop_all', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
   toast('Đã dừng phát');
   setTimeout(refreshStatus, 700);
