@@ -71,6 +71,13 @@ AudioStreamPlayer::~AudioStreamPlayer()
     ESP_LOGI(TAG, "Destroying AudioStreamPlayer");
     StopStream();
 
+#if AUDIO_STREAM_STATIC_TASK_CREATION == 1
+    if (source_task_buffer_) { heap_caps_free(source_task_buffer_); source_task_buffer_ = nullptr; }
+    if (source_task_stack_)  { heap_caps_free(source_task_stack_);  source_task_stack_  = nullptr; }
+    if (play_task_buffer_)   { heap_caps_free(play_task_buffer_);   play_task_buffer_   = nullptr; }
+    if (play_task_stack_)    { heap_caps_free(play_task_stack_);    play_task_stack_    = nullptr; }
+#endif
+
     if (buffer_mutex_)     vSemaphoreDelete(buffer_mutex_);
     if (buffer_data_sem_)  vSemaphoreDelete(buffer_data_sem_);
     if (buffer_space_sem_) vSemaphoreDelete(buffer_space_sem_);
@@ -83,6 +90,8 @@ AudioStreamPlayer::~AudioStreamPlayer()
 
 bool AudioStreamPlayer::StartStream(const std::string& source, AudioDecoderType type)
 {
+    std::lock_guard<std::recursive_mutex> lock(stream_mutex_);
+
     if (source.empty()) {
         ESP_LOGE(TAG, "Stream source is empty");
         return false;
@@ -90,8 +99,12 @@ bool AudioStreamPlayer::StartStream(const std::string& source, AudioDecoderType 
 
     ESP_LOGI(TAG, "StartStream: source=%s, type=%d", source.c_str(), (int)type);
 
-    /* Stop previous session */
+    /* Stop previous session cleanly before reusing static task buffers */
     StopStream();
+    if (source_task_handle_.load() != nullptr || play_task_handle_.load() != nullptr) {
+        ESP_LOGE(TAG, "Previous stream tasks still alive; aborting StartStream to prevent panic");
+        return false;
+    }
 
     SetPlayerState(AudioPlayerState::Loading);
     Board::GetInstance().SetPowerSaveMode(false);
@@ -117,23 +130,26 @@ bool AudioStreamPlayer::StartStream(const std::string& source, AudioDecoderType 
         source_task_buffer_ = (StaticTask_t*)heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_INTERNAL);
         assert(source_task_buffer_ != nullptr);
     }
-    source_task_handle_ = xTaskCreateStaticPinnedToCore(
+    TaskHandle_t src_h = xTaskCreateStaticPinnedToCore(
         SourceTaskEntry, "stream_src",
         AUDIO_SOURCE_TASK_STACK, this,
         AUDIO_SOURCE_TASK_PRIO, source_task_stack_, source_task_buffer_,
         AUDIO_SOURCE_TASK_CORE);
+    source_task_handle_.store(src_h);
 
-    if (source_task_handle_ == nullptr) {
+    if (src_h == nullptr) {
         ESP_LOGE(TAG, "Failed to create source task");
         is_source_active_ = false;
         return false;
     }
 #else
+    TaskHandle_t src_h = nullptr;
     BaseType_t ret = xTaskCreatePinnedToCore(
         SourceTaskEntry, "stream_src",
         AUDIO_SOURCE_TASK_STACK, this,
-        AUDIO_SOURCE_TASK_PRIO, &source_task_handle_,
+        AUDIO_SOURCE_TASK_PRIO, &src_h,
         AUDIO_SOURCE_TASK_CORE);
+    source_task_handle_.store(src_h);
     
     if (ret != pdPASS) {
         ESP_LOGE(TAG, "Failed to create source task");
@@ -153,24 +169,27 @@ bool AudioStreamPlayer::StartStream(const std::string& source, AudioDecoderType 
         play_task_buffer_ = (StaticTask_t*)heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_INTERNAL);
         assert(play_task_buffer_ != nullptr);
     }
-    play_task_handle_ = xTaskCreateStaticPinnedToCore(
+    TaskHandle_t play_h = xTaskCreateStaticPinnedToCore(
         PlayTaskEntry, "stream_play",
         AUDIO_PLAY_TASK_STACK, this,
         AUDIO_PLAY_TASK_PRIO, play_task_stack_, play_task_buffer_,
         AUDIO_PLAY_TASK_CORE);
+    play_task_handle_.store(play_h);
     
-    if (play_task_handle_ == nullptr) {
+    if (play_h == nullptr) {
         ESP_LOGE(TAG, "Failed to create playback task");
         is_playing_       = false;
         is_source_active_ = false;
         return false;
     }
 #else
+    TaskHandle_t play_h = nullptr;
     ret = xTaskCreatePinnedToCore(
         PlayTaskEntry, "stream_play",
         AUDIO_PLAY_TASK_STACK, this,
-        AUDIO_PLAY_TASK_PRIO, &play_task_handle_,
+        AUDIO_PLAY_TASK_PRIO, &play_h,
         AUDIO_PLAY_TASK_CORE);
+    play_task_handle_.store(play_h);
 
     if (ret != pdPASS) {
         ESP_LOGE(TAG, "Failed to create playback task");
@@ -186,12 +205,15 @@ bool AudioStreamPlayer::StartStream(const std::string& source, AudioDecoderType 
 
 bool AudioStreamPlayer::StopStream()
 {
-    if (!is_playing_ && !is_source_active_) {
+    std::lock_guard<std::recursive_mutex> lock(stream_mutex_);
+
+    bool had_tasks = (source_task_handle_.load() != nullptr || play_task_handle_.load() != nullptr);
+    if (!is_playing_ && !is_source_active_ && !had_tasks) {
         return true;
     }
 
-    ESP_LOGI(TAG, "StopStream: src=%d, play=%d",
-             is_source_active_.load(), is_playing_.load());
+    ESP_LOGI(TAG, "StopStream: src=%d, play=%d, handles=%d",
+             is_source_active_.load(), is_playing_.load(), had_tasks ? 1 : 0);
 
     SetPlayerState(AudioPlayerState::Stopping);
 
@@ -199,54 +221,31 @@ bool AudioStreamPlayer::StopStream()
     is_playing_       = false;
     is_paused_        = false;
 
-    /* Wake up paused playback */
-    if (pause_sem_) xSemaphoreGive(pause_sem_);
-
-    /* Signal semaphores so tasks can exit */
+    /* Wake up paused playback & producer/consumer */
+    if (pause_sem_)        xSemaphoreGive(pause_sem_);
     if (buffer_data_sem_)  xSemaphoreGive(buffer_data_sem_);
     if (buffer_space_sem_) xSemaphoreGive(buffer_space_sem_);
 
-    /* Wait for source task */
-    if (source_task_handle_) {
-        for (int i = 0; i < 50 && source_task_handle_; ++i) {
-            xSemaphoreGive(buffer_space_sem_);
-            vTaskDelay(pdMS_TO_TICKS(100));
-            if (source_task_handle_ == nullptr) break;
-            if (eTaskGetState(source_task_handle_) == eDeleted) break;
+    /* Wait safely for both tasks to clear their atomic handles (up to 6s).
+     * Never call eTaskGetState() on a self-deleting task and never free static
+     * task stack/TCB buffers here — keep them reusable until destructor. */
+    for (int i = 0; i < 240; ++i) {
+        if (source_task_handle_.load() == nullptr && play_task_handle_.load() == nullptr) {
+            break;
         }
-        source_task_handle_ = nullptr;
-#if AUDIO_STREAM_STATIC_TASK_CREATION == 1
-        if (source_task_buffer_) {
-            heap_caps_free(source_task_buffer_);
-            source_task_buffer_ = nullptr;
-        }
-        if (source_task_stack_) {
-            heap_caps_free(source_task_stack_);
-            source_task_stack_ = nullptr;
-        }
-#endif
+        if (buffer_space_sem_) xSemaphoreGive(buffer_space_sem_);
+        if (buffer_data_sem_)  xSemaphoreGive(buffer_data_sem_);
+        if (pause_sem_)        xSemaphoreGive(pause_sem_);
+        vTaskDelay(pdMS_TO_TICKS(25));
     }
 
-    /* Wait for play task */
-    if (play_task_handle_) {
-        for (int i = 0; i < 50 && play_task_handle_; ++i) {
-            xSemaphoreGive(buffer_data_sem_);
-            if (pause_sem_) xSemaphoreGive(pause_sem_);
-            vTaskDelay(pdMS_TO_TICKS(100));
-            if (play_task_handle_ == nullptr) break;
-            if (eTaskGetState(play_task_handle_) == eDeleted) break;
-        }
-        play_task_handle_ = nullptr;
-#if AUDIO_STREAM_STATIC_TASK_CREATION == 1
-        if (play_task_buffer_) {
-            heap_caps_free(play_task_buffer_);
-            play_task_buffer_ = nullptr;
-        }
-        if (play_task_stack_) {
-            heap_caps_free(play_task_stack_);
-            play_task_stack_ = nullptr;
-        }
-#endif
+    if (source_task_handle_.load() != nullptr || play_task_handle_.load() != nullptr) {
+        ESP_LOGW(TAG, "StopStream timeout: src_h=%p play_h=%p",
+                 (void*)source_task_handle_.load(), (void*)play_task_handle_.load());
+    } else if (had_tasks) {
+        /* Allow vTaskDelete(nullptr) and Idle task to finish removing static TCBs
+         * before StartStream() can reuse source_task_buffer_/play_task_buffer_. */
+        vTaskDelay(pdMS_TO_TICKS(80));
     }
 
     ClearAudioBuffer();
@@ -335,6 +334,7 @@ void AudioStreamPlayer::SourceDataLoop(const std::string& source)
     auto network = Board::GetInstance().GetNetwork();
     auto http = network->CreateHttp(0);
 
+    http->SetTimeout(4000);
     http->SetHeader("User-Agent", "ESP32-Music-Player/1.0");
     http->SetHeader("Accept", "*/*");
     http->SetHeader("Range", "bytes=0-");
@@ -374,6 +374,9 @@ void AudioStreamPlayer::SourceDataLoop(const std::string& source)
         int n = http->Read(buf, AUDIO_HTTP_CHUNK_SIZE);
 
         if (n <= 0) {
+            if (!is_source_active_ || !is_playing_) {
+                break;
+            }
             if (n == 0 && reconnects == 0) {
                 ESP_LOGI(TAG, "HTTP stream ended after %zu bytes", total);
                 break;

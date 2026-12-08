@@ -1096,12 +1096,16 @@ void Application::PlaySound(const std::string_view& sound) {
  * ================================================================== */
 
 bool Application::PlayMusic(const std::string& song_name, const std::string& artist_name) {
+    static std::mutex s_media_switch_mtx;
+    std::lock_guard<std::mutex> lock(s_media_switch_mtx);
+
     if (!music_) {
         ESP_LOGW(TAG, "Music module not available");
         return false;
     }
 
-    // Stop other media before playing music
+    // Stop any currently playing music & other media cleanly before downloading new song
+    music_->StopStreaming();
     StopOtherMedia(MediaComponent::kMusic);
 
     // Ensure device is idle before starting playback
@@ -1118,12 +1122,16 @@ bool Application::PlayMusic(const std::string& song_name, const std::string& art
 }
 
 bool Application::PlayRadio(const std::string& station_name) {
+    static std::mutex s_radio_switch_mtx;
+    std::lock_guard<std::mutex> lock(s_radio_switch_mtx);
+
     if (!radio_) {
         ESP_LOGW(TAG, "Radio module not available");
         return false;
     }
 
-    // Stop other media before playing radio
+    // Stop current radio & other media before switching station
+    radio_->Stop();
     StopOtherMedia(MediaComponent::kRadio);
 
     // Ensure device is idle before starting playback

@@ -20,6 +20,7 @@
 #include <string>
 #include <queue>
 #include <atomic>
+#include <mutex>
 #include <vector>
 #include <functional>
 #include <cstdint>
@@ -318,12 +319,13 @@ private:
     AudioPcmCallback   pcm_callback_;
 
     /* ---- FreeRTOS handles ---- */
-    TaskHandle_t source_task_handle_;
+    std::recursive_mutex stream_mutex_;
+    std::atomic<TaskHandle_t> source_task_handle_;
 #if AUDIO_STREAM_STATIC_TASK_CREATION == 1
     StaticTask_t* source_task_buffer_;
     StackType_t* source_task_stack_;
 #endif
-    TaskHandle_t play_task_handle_;
+    std::atomic<TaskHandle_t> play_task_handle_;
 #if AUDIO_STREAM_STATIC_TASK_CREATION == 1
     StaticTask_t* play_task_buffer_;
     StackType_t* play_task_stack_;
