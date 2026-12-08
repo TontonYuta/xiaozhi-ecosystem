@@ -8,6 +8,32 @@ cd "$APP_DIR" || exit 1
 termux-wake-lock 2>/dev/null || true
 sshd 2>/dev/null || true
 
+# Clean stale temporary files from interrupted streams
+find "$APP_DIR/music_cache" "${TMPDIR:-/tmp}/xiaozhi_oled_cache" -maxdepth 1 -name '*.tmp' -mmin +30 -delete 2>/dev/null || true
+
+# Cap log files at ~1 MB (keep last 2000 lines) so storage never bloats over months
+trim_log() {
+  local f="$1"
+  [ -f "$f" ] || return 0
+  local sz
+  sz=$(wc -c < "$f" 2>/dev/null || echo 0)
+  if [ "$sz" -gt 1048576 ]; then
+    tail -n 2000 "$f" > "${f}.tmp" && mv -f "${f}.tmp" "$f"
+  fi
+}
+
+# Non-blocking weekly yt-dlp update check (keeps YouTube extraction working long-term)
+(
+  STAMP="$APP_DIR/.ytdlp_last_update"
+  NOW=$(date +%s)
+  LAST=$(cat "$STAMP" 2>/dev/null || echo 0)
+  if [ $((NOW - LAST)) -gt 604800 ]; then
+    if pip install -q -U yt-dlp >/dev/null 2>&1; then
+      echo "$NOW" > "$STAMP"
+    fi
+  fi
+) &
+
 # Persistent status notification on Android shade with 1-tap Dashboard button
 (
   command -v termux-notification >/dev/null 2>&1 && termux-notification \
@@ -15,7 +41,7 @@ sshd 2>/dev/null || true
     --ongoing \
     --priority low \
     --title "Xiaozhi Brain đang chạy" \
-    --content "Nhạc 96k + 15 tools MCP • http://127.0.0.1:8888" \
+    --content "Companion App + 19 tools MCP • http://127.0.0.1:8888" \
     --button1 "Mở App" \
     --button1-action "termux-open-url http://127.0.0.1:8888" \
     2>/dev/null || true
@@ -25,10 +51,21 @@ start_loop() {
   local script="$1"
   local logfile="$2"
   while true; do
+    trim_log "$logfile"
     echo "[$(date +%H:%M:%S)] [watchdog] Starting $script..." >> "$logfile"
     python3 "$APP_DIR/$script" >> "$logfile" 2>&1
     echo "[$(date +%H:%M:%S)] [watchdog] $script exited ($?). Restarting in 3s..." >> "$logfile"
     sleep 3
+  done
+}
+
+# Periodic 6-hour maintenance (log trimming + stale tmp cleanup)
+maintenance_loop() {
+  while true; do
+    sleep 21600
+    trim_log "$APP_DIR/music.log"
+    trim_log "$APP_DIR/bridge.log"
+    find "$APP_DIR/music_cache" "${TMPDIR:-/tmp}/xiaozhi_oled_cache" -maxdepth 1 -name '*.tmp' -mmin +60 -delete 2>/dev/null || true
   done
 }
 
@@ -46,6 +83,8 @@ start_loop "music_server.py" "$APP_DIR/music.log" &
 P1=$!
 start_loop "termux_bridge.py" "$APP_DIR/bridge.log" &
 P2=$!
+maintenance_loop &
+P3=$!
 
-trap 'kill "$P1" "$P2" 2>/dev/null || true; rm -f "$APP_DIR/watchdog.pid"; exit 0' EXIT INT TERM
+trap 'kill "$P1" "$P2" "$P3" 2>/dev/null || true; rm -f "$APP_DIR/watchdog.pid"; exit 0' EXIT INT TERM
 wait
