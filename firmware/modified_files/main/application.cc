@@ -1414,14 +1414,79 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
                 const int spec_y  = full64 ? 17 : 0;
                 const int spec_h  = full64 ? 28 : oled->height();
 
-                auto format_oled_title = [this]() -> std::string {
+                auto fold_vietnamese_ascii = [](const std::string& in) -> std::string {
+                    static const struct { const char* utf8; char ascii; } kMap[] = {
+                        {"á",'a'},{"à",'a'},{"ả",'a'},{"ã",'a'},{"ạ",'a'},
+                        {"ă",'a'},{"ắ",'a'},{"ằ",'a'},{"ẳ",'a'},{"ẵ",'a'},{"ặ",'a'},
+                        {"â",'a'},{"ấ",'a'},{"ầ",'a'},{"ẩ",'a'},{"ẫ",'a'},{"ậ",'a'},
+                        {"Á",'A'},{"À",'A'},{"Ả",'A'},{"Ã",'A'},{"Ạ",'A'},
+                        {"Ă",'A'},{"Ắ",'A'},{"Ằ",'A'},{"Ẳ",'A'},{"Ẵ",'A'},{"Ặ",'A'},
+                        {"Â",'A'},{"Ấ",'A'},{"Ầ",'A'},{"Ẩ",'A'},{"Ẫ",'A'},{"Ậ",'A'},
+                        {"é",'e'},{"è",'e'},{"ẻ",'e'},{"ẽ",'e'},{"ẹ",'e'},
+                        {"ê",'e'},{"ế",'e'},{"ề",'e'},{"ể",'e'},{"ễ",'e'},{"ệ",'e'},
+                        {"É",'E'},{"È",'E'},{"Ẻ",'E'},{"Ẽ",'E'},{"Ẹ",'E'},
+                        {"Ê",'E'},{"Ế",'E'},{"Ề",'E'},{"Ể",'E'},{"Ễ",'E'},{"Ệ",'E'},
+                        {"í",'i'},{"ì",'i'},{"ỉ",'i'},{"ĩ",'i'},{"ị",'i'},
+                        {"Í",'I'},{"Ì",'I'},{"Ỉ",'I'},{"Ĩ",'I'},{"Ị",'I'},
+                        {"ó",'o'},{"ò",'o'},{"ỏ",'o'},{"õ",'o'},{"ọ",'o'},
+                        {"ô",'o'},{"ố",'o'},{"ồ",'o'},{"ổ",'o'},{"ỗ",'o'},{"ộ",'o'},
+                        {"ơ",'o'},{"ớ",'o'},{"ờ",'o'},{"ở",'o'},{"ỡ",'o'},{"ợ",'o'},
+                        {"Ó",'O'},{"Ò",'O'},{"Ỏ",'O'},{"Õ",'O'},{"Ọ",'O'},
+                        {"Ô",'O'},{"Ố",'O'},{"Ồ",'O'},{"Ổ",'O'},{"Ỗ",'O'},{"Ộ",'O'},
+                        {"Ơ",'O'},{"Ớ",'O'},{"Ờ",'O'},{"Ở",'O'},{"Ỡ",'O'},{"Ợ",'O'},
+                        {"ú",'u'},{"ù",'u'},{"ủ",'u'},{"ũ",'u'},{"ụ",'u'},
+                        {"ư",'u'},{"ứ",'u'},{"ừ",'u'},{"ử",'u'},{"ữ",'u'},{"ự",'u'},
+                        {"Ú",'U'},{"Ù",'U'},{"Ủ",'U'},{"Ũ",'U'},{"Ụ",'U'},
+                        {"Ư",'U'},{"Ứ",'U'},{"Ừ",'U'},{"Ử",'U'},{"Ữ",'U'},{"Ự",'U'},
+                        {"ý",'y'},{"ỳ",'y'},{"ỷ",'y'},{"ỹ",'y'},{"ỵ",'y'},
+                        {"Ý",'Y'},{"Ỳ",'Y'},{"Ỷ",'Y'},{"Ỹ",'Y'},{"Ỵ",'Y'},
+                        {"đ",'d'},{"Đ",'D'},
+                    };
+                    std::string out;
+                    out.reserve(in.size());
+                    for (size_t i = 0; i < in.size();) {
+                        unsigned char c = static_cast<unsigned char>(in[i]);
+                        if (c < 0x80) {
+                            if (c >= 0x20 && c <= 0x7E) out.push_back(static_cast<char>(c));
+                            ++i;
+                            continue;
+                        }
+                        bool matched = false;
+                        for (const auto& kv : kMap) {
+                            size_t len = strlen(kv.utf8);
+                            if (i + len <= in.size() && memcmp(in.data() + i, kv.utf8, len) == 0) {
+                                out.push_back(kv.ascii);
+                                i += len;
+                                matched = true;
+                                break;
+                            }
+                        }
+                        if (!matched) {
+                            // Skip multi-byte UTF-8 sequence (emoji/CJK/symbols unsupported by 14px OLED font)
+                            size_t seq = (c >= 0xF0) ? 4 : (c >= 0xE0) ? 3 : (c >= 0xC0) ? 2 : 1;
+                            i += seq;
+                            if (!out.empty() && out.back() != ' ') out.push_back(' ');
+                        }
+                    }
+                    // Collapse extra spaces & trim
+                    std::string clean;
+                    clean.reserve(out.size());
+                    for (char ch : out) {
+                        if (ch == ' ' && (clean.empty() || clean.back() == ' ')) continue;
+                        clean.push_back(ch);
+                    }
+                    while (!clean.empty() && clean.back() == ' ') clean.pop_back();
+                    return clean;
+                };
+
+                auto format_oled_title = [this, fold_vietnamese_ascii]() -> std::string {
                     auto info = BuildMusicInfo();
-                    std::string t = info.title;
+                    std::string t = fold_vietnamese_ascii(info.title);
                     if (t.empty()) {
                         switch (info.source) {
                             case music::SourceType::RADIO:   t = "FM Radio"; break;
-                            case music::SourceType::SD_CARD: t = "Nhạc thẻ nhớ"; break;
-                            default:                         t = "Đang phát nhạc"; break;
+                            case music::SourceType::SD_CARD: t = "SD Music"; break;
+                            default:                         t = "Dang phat nhac"; break;
                         }
                     }
                     return t;
@@ -1500,13 +1565,20 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
                     safe_del(oled_time_cur_label_);
                     safe_del(oled_time_dur_label_);
 
-                    // Row 1 (y=0..15): Scrolling Vietnamese song title
+                    // Row 1 (y=0..15): Crisp ASCII song title marquee (smooth readable scroll)
                     oled_last_title_ = format_oled_title();
                     oled_title_label_ = lv_label_create(lv_screen_active());
                     lv_obj_set_pos(oled_title_label_, 2, 0);
                     lv_obj_set_size(oled_title_label_, oled->width() - 4, title_h);
+                    lv_obj_set_style_text_font(oled_title_label_, &lv_font_montserrat_14, 0);
                     lv_label_set_long_mode(oled_title_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);
-                    lv_obj_set_style_text_align(oled_title_label_, LV_TEXT_ALIGN_CENTER, 0);
+                    lv_obj_set_style_text_align(oled_title_label_, LV_TEXT_ALIGN_LEFT, 0);
+                    static lv_anim_t title_anim;
+                    lv_anim_init(&title_anim);
+                    lv_anim_set_delay(&title_anim, 900);
+                    lv_anim_set_repeat_count(&title_anim, LV_ANIM_REPEAT_INFINITE);
+                    lv_obj_set_style_anim(oled_title_label_, &title_anim, LV_PART_MAIN);
+                    lv_obj_set_style_anim_duration(oled_title_label_, lv_anim_speed_clamped(26, 1000, 60000), LV_PART_MAIN);
                     // On SSD1306 OledDisplay: black = lit pixel (ON), white = dark pixel (OFF)
                     lv_obj_set_style_text_color(oled_title_label_, lv_color_black(), 0);
                     lv_obj_set_style_bg_color(oled_title_label_, lv_color_white(), 0);
