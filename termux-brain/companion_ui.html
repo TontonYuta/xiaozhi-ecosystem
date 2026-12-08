@@ -299,11 +299,6 @@
     box-shadow: 0 0 14px rgba(14,165,233,0.42);
   }
   .sw.on::after { transform: translateX(20px); background: #fff; }
-  .sw.rgb.on {
-    background: linear-gradient(135deg, #0ea5e9, #8b5cf6 55%, #f59e0b);
-    border-color: rgba(167,139,250,0.65);
-    box-shadow: 0 0 16px rgba(139,92,246,0.5);
-  }
   .dim { opacity: 0.4; pointer-events: none; }
 
   /* Chips */
@@ -636,7 +631,7 @@
 
     <div class="card">
       <div class="card-head">
-        <h2 class="card-title"><span class="accent-dot amber"></span>Màn hình &amp; Đèn Robot</h2>
+        <h2 class="card-title"><span class="accent-dot amber"></span>Màn hình Robot</h2>
       </div>
       <div class="ctrl-row">
         <span class="row-lbl">Bố cục</span>
@@ -661,18 +656,12 @@
           <button type="button" class="chip" id="ck-desk" onclick="setClockStyle('desk')">Để bàn</button>
         </div>
       </div>
-      <div class="slider-row" style="margin-top:0;border-top:0;padding-top:10px;padding-bottom:10px;border-bottom:1px solid var(--border)">
+      <div class="slider-row" style="margin-top:0;border-top:0;padding-top:10px;padding-bottom:0">
         <span class="row-lbl">Độ sáng</span>
         <button type="button" class="step-btn" onclick="stepBrightness(-10)" aria-label="Giảm độ sáng">−</button>
         <input type="range" class="warm" id="bright-slider" min="0" max="100" value="80" style="--p:80%" aria-label="Độ sáng màn hình OLED" oninput="syncSliderFill(this);$('bright-val').textContent=this.value+'%'" onchange="setOledBrightness(this.value)">
         <button type="button" class="step-btn" onclick="stepBrightness(10)" aria-label="Tăng độ sáng">+</button>
         <span class="slider-val" id="bright-val">80%</span>
-      </div>
-      <div class="ctrl-row" style="padding-top:10px">
-        <div class="ctrl-meta">
-          <div class="ctrl-name">Đèn RGB trên mạch</div>
-        </div>
-        <button type="button" class="sw rgb" id="sw-robot-led" role="switch" aria-checked="false" aria-label="Bật tắt đèn RGB" onclick="toggleRobotLed()"></button>
       </div>
     </div>
   </section>
@@ -821,7 +810,6 @@ let playTarget = 'robot';
 let videoMode = 'sync';
 let currentVolume = 40;
 let currentBrightness = 80;
-let currentLedEnabled = false;
 let favOnly = false;
 let cachedItems = [];
 let lastSearchItems = [];
@@ -1055,12 +1043,6 @@ async function refreshStatus(){
           $('bright-val').textContent = rb.brightness + '%';
         }
       }
-      if (typeof rb.led_enabled === 'boolean') {
-        currentLedEnabled = rb.led_enabled;
-        const sw = $('sw-robot-led');
-        sw.classList.toggle('on', rb.led_enabled);
-        sw.setAttribute('aria-checked', rb.led_enabled ? 'true' : 'false');
-      }
     } else {
       isRobotPlaying = false;
       pill.classList.add('off');
@@ -1124,15 +1106,6 @@ function setOledBrightness(v){
   robotCtrl({action: 'set_brightness', brightness: pct});
 }
 function stepBrightness(delta){ setOledBrightness(currentBrightness + delta); }
-
-function toggleRobotLed(){
-  const next = !currentLedEnabled;
-  currentLedEnabled = next;
-  const sw = $('sw-robot-led');
-  sw.classList.toggle('on', next);
-  sw.setAttribute('aria-checked', next ? 'true' : 'false');
-  robotCtrl({action: 'set_led', enabled: next});
-}
 
 function setEyeStyle(style){
   $('eye-otto').classList.toggle('active', style === 'otto');
