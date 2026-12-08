@@ -165,5 +165,39 @@ class TestMultiRobotSwitcher(unittest.TestCase):
                 self.assertEqual(len(r_del["robots"]), 1)
 
 
+class TestRoundLcdMjpegVideo(unittest.TestCase):
+    def test_ffmpeg_cmd_lcd_color_240(self):
+        import oled_local_worker
+        cmd = oled_local_worker.build_ffmpeg_cmd(
+            ff_in="pipe:0",
+            mode="sync",
+            mp3_path="/tmp/live.mp3",
+            fps=15,
+            target_type="lcd",
+        )
+        self.assertIn("mjpeg", cmd)
+        self.assertIn("image2pipe", cmd)
+        vf = cmd[cmd.index("-vf") + 1]
+        self.assertIn("scale=240:240", vf)
+        self.assertIn("crop=min(iw\\,ih):min(iw\\,ih)", vf)
+
+    def test_pack_and_iter_mjpeg_frames(self):
+        import io
+        import struct
+        import threading
+        import oled_local_worker
+
+        f1 = b"\xff\xd8" + b"\x11" * 200 + b"\xff\xd9"
+        f2 = b"\xff\xd8" + b"\x22" * 300 + b"\xff\xd9"
+        stream = io.BytesIO(b"junk" + f1 + f2)
+        frames = list(oled_local_worker._iter_mjpeg_frames(stream, threading.Event()))
+        self.assertEqual(frames, [f1, f2])
+
+        pkt = oled_local_worker.pack_mjpeg_packet(f1)
+        self.assertEqual(pkt[:4], b"MJPG")
+        self.assertEqual(struct.unpack("<I", pkt[4:8])[0], len(f1))
+        self.assertEqual(pkt[8:], f1)
+
+
 if __name__ == "__main__":
     unittest.main()

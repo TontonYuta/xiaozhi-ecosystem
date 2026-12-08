@@ -703,7 +703,7 @@
   <section id="tab-oled" class="tab-panel">
     <div class="card" id="oled-video-card">
       <div class="card-head">
-        <h2 class="card-title"><span class="accent-dot cyan"></span>Chiếu YouTube lên OLED 128×64</h2>
+        <h2 class="card-title"><span class="accent-dot cyan"></span><span id="oled-video-title">Chiếu YouTube lên OLED 128×64</span></h2>
         <span class="badge" id="oled-status-src">Rảnh</span>
       </div>
 
@@ -722,12 +722,12 @@
         <button type="button" class="btn primary" id="btn-oled-go" onclick="submitOledInput()">Tìm</button>
       </div>
 
-      <div class="grid2" style="margin-bottom:8px">
+      <div class="grid2" id="video-opts-grid" style="margin-bottom:8px">
         <div class="seg compact">
           <button type="button" id="vm-sync" class="active" onclick="setVideoMode('sync')">Hình + Tiếng</button>
           <button type="button" id="vm-video" onclick="setVideoMode('video')">Chỉ hình</button>
         </div>
-        <div class="seg compact">
+        <div class="seg compact" id="vp-seg">
           <button type="button" id="vp-detail" class="active" onclick="setVideoPreset('detail')">Chi tiết</button>
           <button type="button" id="vp-anime" onclick="setVideoPreset('anime')">Nét vẽ</button>
         </div>
@@ -1253,7 +1253,7 @@ async function refreshStatus(){
   } finally {
     isRefreshing = false;
   }
-  if (currentRobotType !== 'lcd' && (currentTab === 'oled' || isOledLive)) refreshOledStatus();
+  if (currentTab === 'oled' || isOledLive) refreshOledStatus();
   if (pcEnabled && currentTab === 'utils') refreshPcStatus();
   updateMiniBar();
 }
@@ -1629,12 +1629,16 @@ let currentLedEnabled = true;
 function applyRobotCapabilities(rtype, rb){
   const isLcd = rtype === 'lcd';
   currentRobotType = isLcd ? 'lcd' : 'oled';
-  const vidCard = $('oled-video-card');
+  const vidTitle = $('oled-video-title');
+  const vpSeg = $('vp-seg');
+  const vGrid = $('video-opts-grid');
   const oledCtrls = $('oled-only-ctrls');
   const rgbRow = $('lcd-rgb-row');
   const tabLbl = $('tab-oled-lbl');
   const hwBadge = $('disp-hw-badge');
-  if (vidCard) vidCard.style.display = isLcd ? 'none' : '';
+  if (vidTitle) vidTitle.textContent = isLcd ? 'Chiếu YouTube màu 240×240' : 'Chiếu YouTube lên OLED 128×64';
+  if (vpSeg) vpSeg.style.display = isLcd ? 'none' : '';
+  if (vGrid) vGrid.style.gridTemplateColumns = isLcd ? '1fr' : '';
   if (oledCtrls) oledCtrls.style.display = isLcd ? 'none' : '';
   if (rgbRow) rgbRow.style.display = isLcd ? 'flex' : 'none';
   if (tabLbl) tabLbl.textContent = isLcd ? 'Màn hình' : 'OLED';

@@ -21,6 +21,7 @@ import re
 import shutil
 import socket
 import socketserver
+import struct
 import subprocess
 import tempfile
 import threading
@@ -31,8 +32,13 @@ OLED_W = 128
 OLED_H = 64
 FRAME_BYTES = (OLED_W * OLED_H) // 8  # 1024 bytes
 UDP_PORT = 8890
+LCD_TCP_PORT = 8891
+LCD_SIZE = 240
+LCD_FPS = 15
 MAGIC_FRAME = b"XZV1"
 MAGIC_STOP = b"XZV0"
+MAGIC_MJPG = b"MJPG"
+MAGIC_MJPG_STOP = b"STOP"
 
 ANTI_CRACKLE_AF = "highpass=f=180,volume=-4dB,alimiter=limit=0.85"
 PREBUFFER_BYTES = 12 * 1024  # 12 KB (~1.5s of 64kbps mono MP3 for instant startup)
@@ -261,12 +267,14 @@ def build_ffmpeg_cmd(
     contrast: float = DEFAULT_CONTRAST,
     invert: bool = False,
     preset: str = DEFAULT_PRESET,
+    target_type: str = "oled",
 ) -> list[str]:
-    """Construct the ffmpeg command for 1-bit OLED video and/or anti-crackle MP3 audio."""
+    """Construct the ffmpeg command for 1-bit OLED or 240x240 MJPEG LCD video and/or anti-crackle MP3 audio."""
     need_video = mode in ("video", "sync")
     need_audio = mode in ("audio", "sync")
     clamped_contrast = max(0.5, min(3.0, float(contrast)))
     p = str(preset or DEFAULT_PRESET).strip().lower()
+    tt = str(target_type or "oled").strip().lower()
 
     cmd = [
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
@@ -275,44 +283,63 @@ def build_ffmpeg_cmd(
         "-i", ff_in,
     ]
     if need_video:
-        if p == "anime":
-            vf_parts = [
-                f"fps={fps}",
-                f"scale={OLED_W}:{OLED_H}:force_original_aspect_ratio=increase:flags=lanczos",
-                f"crop={OLED_W}:{OLED_H}",
-                "unsharp=5:5:1.4",
-                "format=gray",
-                f"eq=contrast={max(1.6, clamped_contrast):.2f}:brightness=0.04",
+        if tt == "lcd":
+            vf_lcd = f"fps={fps},crop=min(iw\\,ih):min(iw\\,ih),scale={LCD_SIZE}:{LCD_SIZE}:flags=fast_bilinear"
+            cmd += [
+                "-map",
+                "0:v:0",
+                "-an",
+                "-vf",
+                vf_lcd,
+                "-f",
+                "image2pipe",
+                "-vcodec",
+                "mjpeg",
+                "-q:v",
+                "10",
+                "-pix_fmt",
+                "yuvj420p",
+                "pipe:1",
             ]
-            if invert:
-                vf_parts.append("negate")
-            vf_parts.append("format=monob")
         else:
-            # "detail" preset: full-screen 128x64 + gentle unsharp + Floyd-Steinberg error-diffusion dithering
-            vf_parts = [
-                f"fps={fps}",
-                f"scale={OLED_W}:{OLED_H}:force_original_aspect_ratio=increase:flags=lanczos",
-                f"crop={OLED_W}:{OLED_H}",
-                "unsharp=3:3:0.9",
-                "format=gray",
-                f"eq=contrast={clamped_contrast:.2f}:gamma=1.05",
+            if p == "anime":
+                vf_parts = [
+                    f"fps={fps}",
+                    f"scale={OLED_W}:{OLED_H}:force_original_aspect_ratio=increase:flags=lanczos",
+                    f"crop={OLED_W}:{OLED_H}",
+                    "unsharp=5:5:1.4",
+                    "format=gray",
+                    f"eq=contrast={max(1.6, clamped_contrast):.2f}:brightness=0.04",
+                ]
+                if invert:
+                    vf_parts.append("negate")
+                vf_parts.append("format=monob")
+            else:
+                # "detail" preset: full-screen 128x64 + gentle unsharp + Floyd-Steinberg error-diffusion dithering
+                vf_parts = [
+                    f"fps={fps}",
+                    f"scale={OLED_W}:{OLED_H}:force_original_aspect_ratio=increase:flags=lanczos",
+                    f"crop={OLED_W}:{OLED_H}",
+                    "unsharp=3:3:0.9",
+                    "format=gray",
+                    f"eq=contrast={clamped_contrast:.2f}:gamma=1.05",
+                ]
+                if invert:
+                    vf_parts.append("negate")
+                vf_parts.append(f"scale={OLED_W}:{OLED_H}:sws_dither=ed")
+                vf_parts.append("format=monob")
+            cmd += [
+                "-map",
+                "0:v:0",
+                "-an",
+                "-vf",
+                ",".join(vf_parts),
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "monob",
+                "pipe:1",
             ]
-            if invert:
-                vf_parts.append("negate")
-            vf_parts.append(f"scale={OLED_W}:{OLED_H}:sws_dither=ed")
-            vf_parts.append("format=monob")
-        cmd += [
-            "-map",
-            "0:v:0",
-            "-an",
-            "-vf",
-            ",".join(vf_parts),
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "monob",
-            "pipe:1",
-        ]
 
     if need_audio:
         cmd += [
@@ -403,8 +430,50 @@ def _tee_stream_to_cache(
                 pass
 
 
+def _iter_mjpeg_frames(stdout, stop_event: threading.Event):
+    """Yield complete JPEG frames (SOI 0xFFD8 .. EOI 0xFFD9) from an ffmpeg image2pipe stream."""
+    buf = bytearray()
+    while not stop_event.is_set():
+        chunk = stdout.read(16384)
+        if not chunk:
+            break
+        buf.extend(chunk)
+        while True:
+            soi = buf.find(b"\xff\xd8")
+            if soi < 0:
+                if len(buf) > 65536:
+                    buf.clear()
+                break
+            if soi > 0:
+                del buf[:soi]
+            eoi = buf.find(b"\xff\xd9", 2)
+            if eoi < 0:
+                if len(buf) > 131072:
+                    buf.clear()
+                break
+            frame = bytes(buf[: eoi + 2])
+            del buf[: eoi + 2]
+            if len(frame) <= 32768:
+                yield frame
+
+
+def pack_mjpeg_packet(jpeg_bytes: bytes) -> bytes:
+    """Pack a single JPEG frame for ESP32-S3 TCP :8891 receiver."""
+    return MAGIC_MJPG + struct.pack("<I", len(jpeg_bytes)) + jpeg_bytes
+
+
+def _send_lcd_stop(robot_ip: str, port: int = LCD_TCP_PORT) -> None:
+    if not robot_ip:
+        return
+    try:
+        with socket.create_connection((robot_ip, port), timeout=1.0) as s:
+            s.sendall(MAGIC_MJPG_STOP)
+    except OSError:
+        pass
+
+
 class _LocalStreamSession:
-    """Manages one active Termux-local OLED/audio live-pipe session."""
+    """Manages one active Termux-local OLED/LCD/audio live-pipe session."""
 
     def __init__(
         self,
@@ -416,6 +485,7 @@ class _LocalStreamSession:
         fps: int = DEFAULT_FPS,
         preset: str = DEFAULT_PRESET,
         title: str = "",
+        target_type: str = "oled",
     ):
         self.query = query
         self.title = (title or query).strip()
@@ -423,7 +493,8 @@ class _LocalStreamSession:
         self.mode = mode
         self.invert = bool(invert)
         self.contrast = float(contrast)
-        self.fps = int(fps)
+        self.target_type = str(target_type or "oled").strip().lower()
+        self.fps = int(LCD_FPS if self.target_type == "lcd" else fps)
         self.preset = str(preset or DEFAULT_PRESET).strip().lower()
         self.started_at = time.monotonic()
 
@@ -453,7 +524,10 @@ class _LocalStreamSession:
             self._audio_server.stop()
             self._audio_server = None
         if self.mode in ("video", "sync"):
-            _send_udp_stop(self.robot_ip)
+            if self.target_type == "lcd":
+                _send_lcd_stop(self.robot_ip)
+            else:
+                _send_udp_stop(self.robot_ip)
         if self._audio_started:
             _post_robot_control(self.robot_ip, {"action": "stop_media"}, timeout=2.0)
             self._audio_started = False
@@ -564,6 +638,72 @@ class _LocalStreamSession:
             self.first_frame_event.set()
             sock.close()
 
+    def _stream_lcd_frames(self, stdout) -> None:
+        frame_interval = 1.0 / max(1, self.fps)
+        frame_iter = _iter_mjpeg_frames(stdout, self.stop_event)
+        buffered: list[bytes] = []
+
+        if self.mode == "sync":
+            sync_deadline = time.monotonic() + 2.5
+            while not self.stop_event.is_set() and not self.audio_ready_event.is_set() and time.monotonic() < sync_deadline:
+                try:
+                    fr = next(frame_iter)
+                except StopIteration:
+                    break
+                if len(buffered) < self.fps * 4:
+                    buffered.append(fr)
+            if not self.stop_event.is_set() and self.audio_ready_event.is_set():
+                end_hold = time.monotonic() + SYNC_AUDIO_HOLD_S
+                while not self.stop_event.is_set() and time.monotonic() < end_hold:
+                    time.sleep(0.05)
+
+        sock = None
+        try:
+            sock = socket.create_connection((self.robot_ip, LCD_TCP_PORT), timeout=4.0)
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            sock.settimeout(4.0)
+        except OSError:
+            self.first_frame_event.set()
+            return
+
+        self.started_at = time.monotonic()
+        next_t = time.monotonic()
+        buf_idx = 0
+        try:
+            while not self.stop_event.is_set():
+                if buf_idx < len(buffered):
+                    fr = buffered[buf_idx]
+                    buf_idx += 1
+                    if buf_idx == len(buffered):
+                        buffered.clear()
+                else:
+                    try:
+                        fr = next(frame_iter)
+                    except StopIteration:
+                        break
+                if not self.first_frame_event.is_set():
+                    self.first_frame_event.set()
+                try:
+                    sock.sendall(pack_mjpeg_packet(fr))
+                except OSError:
+                    break
+                next_t += frame_interval
+                sleep_s = next_t - time.monotonic()
+                if sleep_s > 0:
+                    time.sleep(sleep_s)
+                else:
+                    next_t = time.monotonic()
+        finally:
+            self.first_frame_event.set()
+            try:
+                sock.sendall(MAGIC_MJPG_STOP)
+            except OSError:
+                pass
+            try:
+                sock.close()
+            except OSError:
+                pass
+
     def _run(self) -> None:
         os.makedirs(CACHE_DIR, exist_ok=True)
         prune_cache(CACHE_DIR, MAX_CACHE_BYTES)
@@ -573,7 +713,7 @@ class _LocalStreamSession:
         cache_key = hashlib.sha1(f"{self.query}|{time.time()}".encode("utf-8")).hexdigest()[:12]
         mp3_path = os.path.join(CACHE_DIR, f"{cache_key}_live.mp3")
 
-        if need_video:
+        if need_video and self.target_type != "lcd":
             threading.Thread(target=self._loading_spinner_loop, daemon=True).start()
 
         yt_id = _extract_yt_id(self.query)
@@ -611,6 +751,7 @@ class _LocalStreamSession:
                 contrast=self.contrast,
                 invert=self.invert,
                 preset=self.preset,
+                target_type=self.target_type,
             )
             self._ff_proc = subprocess.Popen(
                 ff_cmd,
@@ -645,7 +786,10 @@ class _LocalStreamSession:
                     self._wait_and_trigger_audio(mp3_path)
 
             if need_video and self._ff_proc and self._ff_proc.stdout is not None:
-                self._stream_frames(self._ff_proc.stdout)
+                if self.target_type == "lcd":
+                    self._stream_lcd_frames(self._ff_proc.stdout)
+                else:
+                    self._stream_frames(self._ff_proc.stdout)
             elif need_audio:
                 while not self.stop_event.is_set() and not self.done_event.is_set():
                     time.sleep(0.2)
@@ -661,7 +805,10 @@ class _LocalStreamSession:
                 self._audio_server.stop()
                 self._audio_server = None
             if need_video:
-                _send_udp_stop(self.robot_ip)
+                if self.target_type == "lcd":
+                    _send_lcd_stop(self.robot_ip)
+                else:
+                    _send_udp_stop(self.robot_ip)
             self.active = False
             prune_cache(CACHE_DIR, MAX_CACHE_BYTES)
 
@@ -674,6 +821,7 @@ def start_local_stream(
     contrast: float = DEFAULT_CONTRAST,
     preset: str = DEFAULT_PRESET,
     title: str = "",
+    target_type: str = "oled",
 ) -> tuple[int, dict]:
     """Start a Termux-local OLED/audio stream targeting `robot_ip`."""
     global _ACTIVE_SESSION
@@ -722,14 +870,16 @@ def start_local_stream(
             contrast=c,
             preset=p,
             title=display_title,
+            target_type=target_type,
         )
         _ACTIVE_SESSION = session
         session.start()
 
+    is_lcd = str(target_type or "oled").strip().lower() == "lcd"
     mode_label = {
-        "video": "chỉ hình OLED",
+        "video": "chỉ hình màu 240×240" if is_lcd else "chỉ hình OLED",
         "audio": "chỉ tiếng loa robot",
-        "sync": "hình OLED kèm tiếng",
+        "sync": "hình màu 240×240 kèm tiếng" if is_lcd else "hình OLED kèm tiếng",
     }[m]
     return 200, {
         "ok": True,
@@ -737,7 +887,8 @@ def start_local_stream(
         "engine": "local",
         "mode": m,
         "preset": p,
-        "fps": DEFAULT_FPS,
+        "target_type": "lcd" if is_lcd else "oled",
+        "fps": LCD_FPS if is_lcd else DEFAULT_FPS,
         "title": display_title,
         "robot_ip": ip,
         "message": f"Đang chiếu từ Mi 10S: '{display_title}' ({mode_label}).",

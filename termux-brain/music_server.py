@@ -1781,9 +1781,14 @@ class MusicHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/oled_video":
             import oled_proxy
+            active_type = "oled"
+            with _ROBOTS_LOCK:
+                if _LAST_ROBOT_IP in _ROBOTS:
+                    active_type = str(_ROBOTS[_LAST_ROBOT_IP].get("type") or "oled")
             st, body = oled_proxy.start_oled_video_from_app(
                 self._read_json_body(),
                 robot_ip=_LAST_ROBOT_IP,
+                target_type=active_type,
             )
             self._send_json(body, st)
             return
