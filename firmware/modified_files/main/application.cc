@@ -1404,24 +1404,15 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
                 ESP_LOGI(TAG, "MusicVisualizer started for LCD display with status bar height %d", status_h);
             } else {
                 Display* oled  = display;
-                // ── OLED path: scrolling Vietnamese song title + monochrome spectrum ──
+                // ── OLED path: full-screen 128x64 music player (header hidden) ──
                 if (oled_spectrum_mgr_ && oled_spectrum_mgr_->IsRunning()) {
                     return;  // already running
                 }
 
-                // Compute status bar height
-                int status_h = 16;  // OLED default
-                if (lvgl_port_lock(1000)) {
-                    lv_obj_t* container = lv_obj_get_child(lv_screen_active(), 0);
-                    lv_obj_t* sb = container ? lv_obj_get_child(container, 0) : nullptr;
-                    if (sb) status_h = lv_obj_get_height(sb);
-                    lvgl_port_unlock();
-                }
-
-                const int title_h = (oled->height() >= 64) ? 16 : 0;
-                const int prog_h  = (oled->height() >= 64) ? 6 : 0;
-                const int spec_y  = status_h + title_h;
-                const int spec_h  = std::max(16, oled->height() - spec_y - prog_h);
+                const bool full64 = (oled->height() >= 64);
+                const int title_h = full64 ? 16 : 0;
+                const int spec_y  = full64 ? 17 : 0;
+                const int spec_h  = full64 ? 28 : oled->height();
 
                 auto format_oled_title = [this]() -> std::string {
                     auto info = BuildMusicInfo();
@@ -1436,6 +1427,14 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
                     return t;
                 };
 
+                auto format_mmss = [](int64_t ms) -> std::string {
+                    if (ms < 0) ms = 0;
+                    int total_s = static_cast<int>(ms / 1000);
+                    char buf[16];
+                    snprintf(buf, sizeof(buf), "%02d:%02d", total_s / 60, total_s % 60);
+                    return std::string(buf);
+                };
+
                 spectrum::SpectrumConfig scfg;
                 scfg.monochrome     = true;
                 scfg.fft_size       = 256;
@@ -1443,10 +1442,10 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
                 scfg.canvas_x       = 0;
                 scfg.canvas_y       = spec_y;
                 scfg.canvas_width   = oled->width();                  // 128
-                scfg.canvas_height  = spec_h;                         // 26 on 128x64
+                scfg.canvas_height  = spec_h;                         // 28 on 128x64
                 scfg.lcd_width      = oled->width();
                 scfg.lcd_height     = oled->height();
-                scfg.status_bar_h   = status_h;
+                scfg.status_bar_h   = 0;
                 scfg.bar_max_height = std::max(12, spec_h - 2);
                 scfg.task_stack_size = 3 * 1024;
                 scfg.task_priority   = 1;
@@ -1454,8 +1453,8 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
 
                 oled_spectrum_mgr_ = std::make_unique<spectrum::SpectrumManager>(scfg);
                 oled_spectrum_mgr_->AllocateAudioBuffer(AUDIO_PCM_OUT_BUF_SIZE);
-                if (title_h > 0) {
-                    oled_spectrum_mgr_->SetPeriodicCallback([this, format_oled_title]() {
+                if (full64) {
+                    oled_spectrum_mgr_->SetPeriodicCallback([this, format_oled_title, format_mmss]() {
                         auto info = BuildMusicInfo();
                         if (oled_title_label_ && lv_obj_is_valid(oled_title_label_)) {
                             std::string cur = format_oled_title();
@@ -1474,21 +1473,37 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
                                 lv_obj_add_flag(oled_progress_bar_, LV_OBJ_FLAG_HIDDEN);
                             }
                         }
+                        if (oled_time_cur_label_ && lv_obj_is_valid(oled_time_cur_label_)) {
+                            std::string cur_s = format_mmss(info.position_ms);
+                            lv_label_set_text(oled_time_cur_label_, cur_s.c_str());
+                        }
+                        if (oled_time_dur_label_ && lv_obj_is_valid(oled_time_dur_label_)) {
+                            if (info.duration_ms > 0) {
+                                std::string dur_s = format_mmss(info.duration_ms);
+                                lv_label_set_text(oled_time_dur_label_, dur_s.c_str());
+                            } else {
+                                lv_label_set_text(oled_time_dur_label_, "LIVE");
+                            }
+                        }
                     }, 500);
                 }
                 oled_spectrum_mgr_->Start();
                 oled->SetMediaOverlayActive(true);
 
-                if (title_h > 0 && lvgl_port_lock(1000)) {
-                    if (oled_title_label_ && lv_obj_is_valid(oled_title_label_)) {
-                        lv_obj_delete(oled_title_label_);
-                    }
-                    if (oled_progress_bar_ && lv_obj_is_valid(oled_progress_bar_)) {
-                        lv_obj_delete(oled_progress_bar_);
-                    }
+                if (full64 && lvgl_port_lock(1000)) {
+                    auto safe_del = [](lv_obj_t*& obj) {
+                        if (obj && lv_obj_is_valid(obj)) lv_obj_delete(obj);
+                        obj = nullptr;
+                    };
+                    safe_del(oled_title_label_);
+                    safe_del(oled_progress_bar_);
+                    safe_del(oled_time_cur_label_);
+                    safe_del(oled_time_dur_label_);
+
+                    // Row 1 (y=0..15): Scrolling Vietnamese song title
                     oled_last_title_ = format_oled_title();
                     oled_title_label_ = lv_label_create(lv_screen_active());
-                    lv_obj_set_pos(oled_title_label_, 2, status_h);
+                    lv_obj_set_pos(oled_title_label_, 2, 0);
                     lv_obj_set_size(oled_title_label_, oled->width() - 4, title_h);
                     lv_label_set_long_mode(oled_title_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);
                     lv_obj_set_style_text_align(oled_title_label_, LV_TEXT_ALIGN_CENTER, 0);
@@ -1500,10 +1515,10 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
                     lv_label_set_text(oled_title_label_, oled_last_title_.c_str());
                     lv_obj_move_foreground(oled_title_label_);
 
-                    // Crisp 4px monochrome progress bar at bottom (y=59..62)
+                    // Row 3 (y=46..49): Crisp 4px monochrome progress bar
                     auto init_info = BuildMusicInfo();
                     oled_progress_bar_ = lv_bar_create(lv_screen_active());
-                    lv_obj_set_pos(oled_progress_bar_, 2, oled->height() - 5);
+                    lv_obj_set_pos(oled_progress_bar_, 2, 46);
                     lv_obj_set_size(oled_progress_bar_, oled->width() - 4, 4);
                     lv_bar_set_range(oled_progress_bar_, 0, 1000);
                     lv_obj_set_style_bg_color(oled_progress_bar_, lv_color_white(), LV_PART_MAIN);
@@ -1523,10 +1538,35 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
                         lv_obj_add_flag(oled_progress_bar_, LV_OBJ_FLAG_HIDDEN);
                     }
                     lv_obj_move_foreground(oled_progress_bar_);
+
+                    // Row 4 (y=50..63): Elapsed time (left) & Total duration / LIVE (right)
+                    oled_time_cur_label_ = lv_label_create(lv_screen_active());
+                    lv_obj_set_pos(oled_time_cur_label_, 2, 50);
+                    lv_obj_set_size(oled_time_cur_label_, 60, 14);
+                    lv_obj_set_style_text_font(oled_time_cur_label_, &lv_font_montserrat_14, 0);
+                    lv_obj_set_style_text_align(oled_time_cur_label_, LV_TEXT_ALIGN_LEFT, 0);
+                    lv_obj_set_style_text_color(oled_time_cur_label_, lv_color_black(), 0);
+                    lv_obj_set_style_bg_color(oled_time_cur_label_, lv_color_white(), 0);
+                    lv_obj_set_style_bg_opa(oled_time_cur_label_, LV_OPA_COVER, 0);
+                    lv_label_set_text(oled_time_cur_label_, format_mmss(init_info.position_ms).c_str());
+                    lv_obj_move_foreground(oled_time_cur_label_);
+
+                    oled_time_dur_label_ = lv_label_create(lv_screen_active());
+                    lv_obj_set_pos(oled_time_dur_label_, oled->width() - 62, 50);
+                    lv_obj_set_size(oled_time_dur_label_, 60, 14);
+                    lv_obj_set_style_text_font(oled_time_dur_label_, &lv_font_montserrat_14, 0);
+                    lv_obj_set_style_text_align(oled_time_dur_label_, LV_TEXT_ALIGN_RIGHT, 0);
+                    lv_obj_set_style_text_color(oled_time_dur_label_, lv_color_black(), 0);
+                    lv_obj_set_style_bg_color(oled_time_dur_label_, lv_color_white(), 0);
+                    lv_obj_set_style_bg_opa(oled_time_dur_label_, LV_OPA_COVER, 0);
+                    lv_label_set_text(oled_time_dur_label_,
+                                      init_info.duration_ms > 0 ? format_mmss(init_info.duration_ms).c_str() : "LIVE");
+                    lv_obj_move_foreground(oled_time_dur_label_);
+
                     lvgl_port_unlock();
                 }
 
-                ESP_LOGI(TAG, "OLED SpectrumManager + title + progress started (title='%s')", oled_last_title_.c_str());
+                ESP_LOGI(TAG, "OLED full-screen music player started (title='%s')", oled_last_title_.c_str());
             }
         } else if (old_state == AudioPlayerState::Playing &&
                    (new_state == AudioPlayerState::Idle ||
@@ -1536,15 +1576,16 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
             }
             if (oled_spectrum_mgr_) {
                 oled_spectrum_mgr_->Stop();
-                if ((oled_title_label_ || oled_progress_bar_) && lvgl_port_lock(1000)) {
-                    if (oled_title_label_ && lv_obj_is_valid(oled_title_label_)) {
-                        lv_obj_delete(oled_title_label_);
-                    }
-                    if (oled_progress_bar_ && lv_obj_is_valid(oled_progress_bar_)) {
-                        lv_obj_delete(oled_progress_bar_);
-                    }
-                    oled_title_label_ = nullptr;
-                    oled_progress_bar_ = nullptr;
+                if ((oled_title_label_ || oled_progress_bar_ || oled_time_cur_label_ || oled_time_dur_label_) &&
+                    lvgl_port_lock(1000)) {
+                    auto safe_del = [](lv_obj_t*& obj) {
+                        if (obj && lv_obj_is_valid(obj)) lv_obj_delete(obj);
+                        obj = nullptr;
+                    };
+                    safe_del(oled_title_label_);
+                    safe_del(oled_progress_bar_);
+                    safe_del(oled_time_cur_label_);
+                    safe_del(oled_time_dur_label_);
                     oled_last_title_.clear();
                     lvgl_port_unlock();
                 }

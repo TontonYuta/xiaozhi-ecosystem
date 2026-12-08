@@ -216,10 +216,12 @@ private:
     // Music spectrum visualizer (owned by Application, not Display)
     std::unique_ptr<music::MusicVisualizer> music_visualizer_;
 
-    // OLED spectrum + scrolling song title + progress bar
+    // OLED full-screen music player: title + spectrum + progress bar + mm:ss time
     std::unique_ptr<spectrum::SpectrumManager> oled_spectrum_mgr_;
     lv_obj_t* oled_title_label_ = nullptr;
     lv_obj_t* oled_progress_bar_ = nullptr;
+    lv_obj_t* oled_time_cur_label_ = nullptr;
+    lv_obj_t* oled_time_dur_label_ = nullptr;
     std::string oled_last_title_;
 
     bool has_server_time_ = false;
