@@ -648,9 +648,43 @@ void MachTimOledDisplay::CreateClockOverlay() {
     lv_obj_clear_flag(clock_extra_obj_, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(clock_extra_obj_, LV_OBJ_FLAG_HIDDEN);
 
+    clock_extra_obj2_ = lv_obj_create(clock_container_);
+    lv_obj_set_style_bg_color(clock_extra_obj2_, lv_color_white(), 0);
+    lv_obj_set_style_bg_opa(clock_extra_obj2_, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_color(clock_extra_obj2_, lv_color_black(), 0);
+    lv_obj_set_style_border_width(clock_extra_obj2_, 1, 0);
+    lv_obj_set_style_pad_all(clock_extra_obj2_, 0, 0);
+    lv_obj_clear_flag(clock_extra_obj2_, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(clock_extra_obj2_, LV_OBJ_FLAG_HIDDEN);
+
+    clock_sec_bar_ = lv_bar_create(clock_container_);
+    lv_bar_set_range(clock_sec_bar_, 0, 59);
+    lv_obj_set_size(clock_sec_bar_, 112, 3);
+    lv_obj_set_style_bg_color(clock_sec_bar_, lv_color_white(), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(clock_sec_bar_, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_color(clock_sec_bar_, lv_color_black(), LV_PART_MAIN);
+    lv_obj_set_style_border_width(clock_sec_bar_, 1, LV_PART_MAIN);
+    lv_obj_set_style_radius(clock_sec_bar_, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(clock_sec_bar_, 0, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(clock_sec_bar_, lv_color_black(), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(clock_sec_bar_, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_obj_set_style_radius(clock_sec_bar_, 0, LV_PART_INDICATOR);
+    lv_obj_add_flag(clock_sec_bar_, LV_OBJ_FLAG_HIDDEN);
+
     clock_time_label_ = lv_label_create(clock_container_);
     lv_obj_set_style_text_color(clock_time_label_, lv_color_black(), 0);
     lv_label_set_text(clock_time_label_, "--:--");
+
+    clock_time_label2_ = lv_label_create(clock_container_);
+    lv_obj_set_style_text_color(clock_time_label2_, lv_color_black(), 0);
+    lv_label_set_text(clock_time_label2_, "");
+    lv_obj_add_flag(clock_time_label2_, LV_OBJ_FLAG_HIDDEN);
+
+    clock_colon_label_ = lv_label_create(clock_container_);
+    lv_obj_set_style_text_color(clock_colon_label_, lv_color_black(), 0);
+    lv_obj_set_style_text_font(clock_colon_label_, &lv_font_montserrat_28, 0);
+    lv_label_set_text(clock_colon_label_, ":");
+    lv_obj_add_flag(clock_colon_label_, LV_OBJ_FLAG_HIDDEN);
 
     clock_date_label_ = lv_label_create(clock_container_);
     lv_obj_set_style_text_color(clock_date_label_, lv_color_black(), 0);
@@ -684,46 +718,95 @@ void MachTimOledDisplay::CreateClockOverlay() {
 void MachTimOledDisplay::ApplyClockStyleWidgets() {
     if (clock_time_label_ == nullptr || clock_date_label_ == nullptr) return;
     if (clock_extra_obj_) lv_obj_add_flag(clock_extra_obj_, LV_OBJ_FLAG_HIDDEN);
+    if (clock_extra_obj2_) lv_obj_add_flag(clock_extra_obj2_, LV_OBJ_FLAG_HIDDEN);
+    if (clock_sec_bar_) lv_obj_add_flag(clock_sec_bar_, LV_OBJ_FLAG_HIDDEN);
+    if (clock_time_label2_) lv_obj_add_flag(clock_time_label2_, LV_OBJ_FLAG_HIDDEN);
+    if (clock_colon_label_) lv_obj_add_flag(clock_colon_label_, LV_OBJ_FLAG_HIDDEN);
     if (analog_canvas_) lv_obj_add_flag(analog_canvas_, LV_OBJ_FLAG_HIDDEN);
 
     switch (clock_style_) {
         case MachTimClockStyle::kMinimal:
+            // Fixed-width centered container prevents horizontal jitter when seconds change
             lv_obj_set_style_text_font(clock_time_label_, &lv_font_montserrat_20, 0);
-            lv_obj_align(clock_time_label_, LV_ALIGN_TOP_MID, 0, 10);
+            lv_obj_set_width(clock_time_label_, 116);
+            lv_obj_set_style_text_align(clock_time_label_, LV_TEXT_ALIGN_CENTER, 0);
+            lv_obj_align(clock_time_label_, LV_ALIGN_TOP_MID, 0, 8);
             if (clock_extra_obj_) {
-                lv_obj_set_size(clock_extra_obj_, 100, 1);
-                lv_obj_align(clock_extra_obj_, LV_ALIGN_CENTER, 0, 4);
+                lv_obj_set_size(clock_extra_obj_, 96, 1);
                 lv_obj_set_style_radius(clock_extra_obj_, 0, 0);
+                lv_obj_align(clock_extra_obj_, LV_ALIGN_CENTER, 0, 3);
                 lv_obj_remove_flag(clock_extra_obj_, LV_OBJ_FLAG_HIDDEN);
             }
             lv_obj_set_style_text_font(clock_date_label_, &lv_font_montserrat_14, 0);
-            lv_obj_align(clock_date_label_, LV_ALIGN_BOTTOM_MID, 0, -8);
+            lv_obj_set_width(clock_date_label_, 120);
+            lv_obj_set_style_text_align(clock_date_label_, LV_TEXT_ALIGN_CENTER, 0);
+            lv_obj_align(clock_date_label_, LV_ALIGN_BOTTOM_MID, 0, -7);
             break;
+
         case MachTimClockStyle::kAnalog:
             if (analog_canvas_) lv_obj_remove_flag(analog_canvas_, LV_OBJ_FLAG_HIDDEN);
             lv_obj_set_style_text_font(clock_time_label_, &lv_font_montserrat_20, 0);
-            lv_obj_align(clock_time_label_, LV_ALIGN_TOP_RIGHT, -4, 12);
+            lv_obj_set_width(clock_time_label_, 62);
+            lv_obj_set_style_text_align(clock_time_label_, LV_TEXT_ALIGN_RIGHT, 0);
+            lv_obj_align(clock_time_label_, LV_ALIGN_TOP_RIGHT, -3, 11);
             lv_obj_set_style_text_font(clock_date_label_, &lv_font_montserrat_14, 0);
-            lv_obj_align(clock_date_label_, LV_ALIGN_BOTTOM_RIGHT, -4, -12);
+            lv_obj_set_width(clock_date_label_, 62);
+            lv_obj_set_style_text_align(clock_date_label_, LV_TEXT_ALIGN_RIGHT, 0);
+            lv_obj_align(clock_date_label_, LV_ALIGN_BOTTOM_RIGHT, -3, -11);
             break;
+
         case MachTimClockStyle::kDesk:
-            lv_obj_set_style_text_font(clock_time_label_, &lv_font_montserrat_28, 0);
-            lv_obj_align(clock_time_label_, LV_ALIGN_LEFT_MID, 3, 0);
+            // Flip-clock dual rounded cards: [HH] : [MM] + bottom date/seconds row (zero overlap!)
             if (clock_extra_obj_) {
-                lv_obj_set_size(clock_extra_obj_, 42, 48);
-                lv_obj_align(clock_extra_obj_, LV_ALIGN_RIGHT_MID, -2, 0);
+                lv_obj_set_size(clock_extra_obj_, 48, 38);
                 lv_obj_set_style_radius(clock_extra_obj_, 6, 0);
+                lv_obj_set_pos(clock_extra_obj_, 11, 3);
                 lv_obj_remove_flag(clock_extra_obj_, LV_OBJ_FLAG_HIDDEN);
             }
+            if (clock_extra_obj2_) {
+                lv_obj_set_size(clock_extra_obj2_, 48, 38);
+                lv_obj_set_style_radius(clock_extra_obj2_, 6, 0);
+                lv_obj_set_pos(clock_extra_obj2_, 69, 3);
+                lv_obj_remove_flag(clock_extra_obj2_, LV_OBJ_FLAG_HIDDEN);
+            }
+            lv_obj_set_style_text_font(clock_time_label_, &lv_font_montserrat_28, 0);
+            lv_obj_set_width(clock_time_label_, 48);
+            lv_obj_set_style_text_align(clock_time_label_, LV_TEXT_ALIGN_CENTER, 0);
+            lv_obj_set_pos(clock_time_label_, 11, 8);
+
+            if (clock_time_label2_) {
+                lv_obj_set_style_text_font(clock_time_label2_, &lv_font_montserrat_28, 0);
+                lv_obj_set_width(clock_time_label2_, 48);
+                lv_obj_set_style_text_align(clock_time_label2_, LV_TEXT_ALIGN_CENTER, 0);
+                lv_obj_set_pos(clock_time_label2_, 69, 8);
+                lv_obj_remove_flag(clock_time_label2_, LV_OBJ_FLAG_HIDDEN);
+            }
+            if (clock_colon_label_) {
+                lv_obj_set_width(clock_colon_label_, 10);
+                lv_obj_set_style_text_align(clock_colon_label_, LV_TEXT_ALIGN_CENTER, 0);
+                lv_obj_set_pos(clock_colon_label_, 59, 6);
+                lv_obj_remove_flag(clock_colon_label_, LV_OBJ_FLAG_HIDDEN);
+            }
             lv_obj_set_style_text_font(clock_date_label_, &lv_font_montserrat_14, 0);
-            lv_obj_align(clock_date_label_, LV_ALIGN_RIGHT_MID, -5, 0);
+            lv_obj_set_width(clock_date_label_, 124);
+            lv_obj_set_style_text_align(clock_date_label_, LV_TEXT_ALIGN_CENTER, 0);
+            lv_obj_align(clock_date_label_, LV_ALIGN_BOTTOM_MID, 0, -4);
             break;
+
         case MachTimClockStyle::kDigital:
         default:
             lv_obj_set_style_text_font(clock_time_label_, &lv_font_montserrat_28, 0);
-            lv_obj_align(clock_time_label_, LV_ALIGN_TOP_MID, 0, 8);
+            lv_obj_set_width(clock_time_label_, 120);
+            lv_obj_set_style_text_align(clock_time_label_, LV_TEXT_ALIGN_CENTER, 0);
+            lv_obj_align(clock_time_label_, LV_ALIGN_TOP_MID, 0, 4);
+            if (clock_sec_bar_) {
+                lv_obj_align(clock_sec_bar_, LV_ALIGN_CENTER, 0, 8);
+                lv_obj_remove_flag(clock_sec_bar_, LV_OBJ_FLAG_HIDDEN);
+            }
             lv_obj_set_style_text_font(clock_date_label_, &lv_font_montserrat_14, 0);
-            lv_obj_align(clock_date_label_, LV_ALIGN_BOTTOM_MID, 0, -7);
+            lv_obj_set_width(clock_date_label_, 120);
+            lv_obj_set_style_text_align(clock_date_label_, LV_TEXT_ALIGN_CENTER, 0);
+            lv_obj_align(clock_date_label_, LV_ALIGN_BOTTOM_MID, 0, -4);
             break;
     }
 }
@@ -740,12 +823,25 @@ void MachTimOledDisplay::DrawAnalogDial(int hour, int minute, int second) {
             px[y * kStride + (x >> 3)] |= (0x80 >> (x & 7));
         }
     };
-    auto draw_line = [&](int x0, int y0, int x1, int y1) {
+    auto set_dot = [&](int x, int y, int r_px) {
+        for (int dy = -r_px; dy <= r_px; ++dy) {
+            for (int dx = -r_px; dx <= r_px; ++dx) {
+                if (dx * dx + dy * dy <= r_px * r_px) set_pt(x + dx, y + dy);
+            }
+        }
+    };
+    auto draw_line = [&](int x0, int y0, int x1, int y1, int thickness) {
         int dx = abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
         int dy = -abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
         int err = dx + dy;
         while (true) {
-            set_pt(x0, y0);
+            if (thickness <= 1) {
+                set_pt(x0, y0);
+            } else if (thickness == 2) {
+                set_pt(x0, y0); set_pt(x0 + 1, y0); set_pt(x0, y0 + 1);
+            } else {
+                set_dot(x0, y0, 1);
+            }
             if (x0 == x1 && y0 == y1) break;
             int e2 = 2 * err;
             if (e2 >= dy) { err += dy; x0 += sx; }
@@ -754,25 +850,34 @@ void MachTimOledDisplay::DrawAnalogDial(int hour, int minute, int second) {
     };
 
     const int cx = 27, cy = 27, r = 26;
-    for (int a = 0; a < 96; ++a) {
-        float rad = a * (3.1415926f / 48.0f);
+    // Crisp outer bezel
+    for (int a = 0; a < 120; ++a) {
+        float rad = a * (3.1415926f / 60.0f);
         set_pt(cx + static_cast<int>(roundf(cosf(rad) * r)), cy + static_cast<int>(roundf(sinf(rad) * r)));
     }
+    // 12 hour markers: bold 2px at 12/3/6/9, crisp 1px at others
     for (int h = 0; h < 12; ++h) {
         float rad = (h * 30.0f - 90.0f) * (3.1415926f / 180.0f);
-        int len = (h % 3 == 0) ? 5 : 2;
+        bool major = (h % 3 == 0);
+        int len = major ? 5 : 2;
         draw_line(cx + static_cast<int>(roundf(cosf(rad) * (r - len))),
                   cy + static_cast<int>(roundf(sinf(rad) * (r - len))),
                   cx + static_cast<int>(roundf(cosf(rad) * (r - 1))),
-                  cy + static_cast<int>(roundf(sinf(rad) * (r - 1))));
+                  cy + static_cast<int>(roundf(sinf(rad) * (r - 1))),
+                  major ? 2 : 1);
     }
+    // Hour hand (3px bold, short)
     float ha = (((hour % 12) + minute / 60.0f) * 30.0f - 90.0f) * (3.1415926f / 180.0f);
-    draw_line(cx, cy, cx + static_cast<int>(roundf(cosf(ha) * 13)), cy + static_cast<int>(roundf(sinf(ha) * 13)));
+    draw_line(cx, cy, cx + static_cast<int>(roundf(cosf(ha) * 13)), cy + static_cast<int>(roundf(sinf(ha) * 13)), 3);
+    // Minute hand (2px medium, long)
     float ma = ((minute + second / 60.0f) * 6.0f - 90.0f) * (3.1415926f / 180.0f);
-    draw_line(cx, cy, cx + static_cast<int>(roundf(cosf(ma) * 19)), cy + static_cast<int>(roundf(sinf(ma) * 19)));
+    draw_line(cx, cy, cx + static_cast<int>(roundf(cosf(ma) * 19)), cy + static_cast<int>(roundf(sinf(ma) * 19)), 2);
+    // Second hand (1px fine with 4px counterweight tail)
     float sa = (second * 6.0f - 90.0f) * (3.1415926f / 180.0f);
-    draw_line(cx, cy, cx + static_cast<int>(roundf(cosf(sa) * 22)), cy + static_cast<int>(roundf(sinf(sa) * 22)));
-    set_pt(cx, cy); set_pt(cx + 1, cy); set_pt(cx, cy + 1); set_pt(cx - 1, cy); set_pt(cx, cy - 1);
+    draw_line(cx - static_cast<int>(roundf(cosf(sa) * 4)), cy - static_cast<int>(roundf(sinf(sa) * 4)),
+              cx + static_cast<int>(roundf(cosf(sa) * 22)), cy + static_cast<int>(roundf(sinf(sa) * 22)), 1);
+    // Bold center hub
+    set_dot(cx, cy, 2);
     lv_obj_invalidate(analog_canvas_);
 }
 
@@ -785,12 +890,24 @@ void MachTimOledDisplay::UpdateClockTick() {
     localtime_r(&now, &tm_info);
     if (tm_info.tm_year + 1900 < 2024) {
         lv_label_set_text(clock_time_label_, "--:--");
+        if (clock_time_label2_) lv_label_set_text(clock_time_label2_, "--");
         lv_label_set_text(clock_date_label_, "Cho gio...");
         return;
     }
+
+    // Gentle 1px OLED burn-in pixel shift once per minute
+    if (clock_container_ && tm_info.tm_min != clock_shift_min_) {
+        clock_shift_min_ = tm_info.tm_min;
+        int dx = (tm_info.tm_min & 1);
+        int dy = ((tm_info.tm_min >> 1) & 1);
+        lv_obj_set_pos(clock_container_, dx, dy);
+    }
+
     static const char* kDays[] = {"CN", "T2", "T3", "T4", "T5", "T6", "T7"};
     const char* wd = (tm_info.tm_wday >= 0 && tm_info.tm_wday < 7) ? kDays[tm_info.tm_wday] : "";
+    const char sep = (tm_info.tm_sec % 2 == 0) ? ':' : ' ';
     char time_buf[24];
+    char time2_buf[12] = "";
     char date_buf[36];
 
     switch (clock_style_) {
@@ -801,18 +918,23 @@ void MachTimOledDisplay::UpdateClockTick() {
             break;
         case MachTimClockStyle::kAnalog:
             DrawAnalogDial(tm_info.tm_hour, tm_info.tm_min, tm_info.tm_sec);
-            snprintf(time_buf, sizeof(time_buf), "%02d:%02d", tm_info.tm_hour, tm_info.tm_min);
+            snprintf(time_buf, sizeof(time_buf), "%02d%c%02d", tm_info.tm_hour, sep, tm_info.tm_min);
             snprintf(date_buf, sizeof(date_buf), "%s %02d/%02d", wd, tm_info.tm_mday, tm_info.tm_mon + 1);
             break;
         case MachTimClockStyle::kDesk:
-            snprintf(time_buf, sizeof(time_buf), "%02d:%02d", tm_info.tm_hour, tm_info.tm_min);
-            snprintf(date_buf, sizeof(date_buf), ":%02d\n%02d/%02d", tm_info.tm_sec, tm_info.tm_mday, tm_info.tm_mon + 1);
+            snprintf(time_buf, sizeof(time_buf), "%02d", tm_info.tm_hour);
+            snprintf(time2_buf, sizeof(time2_buf), "%02d", tm_info.tm_min);
+            if (clock_colon_label_) lv_label_set_text(clock_colon_label_, sep == ':' ? ":" : " ");
+            if (clock_time_label2_) lv_label_set_text(clock_time_label2_, time2_buf);
+            snprintf(date_buf, sizeof(date_buf), "%s %02d/%02d  :%02d", wd, tm_info.tm_mday,
+                     tm_info.tm_mon + 1, tm_info.tm_sec);
             break;
         case MachTimClockStyle::kDigital:
         default:
-            snprintf(time_buf, sizeof(time_buf), "%02d:%02d", tm_info.tm_hour, tm_info.tm_min);
-            snprintf(date_buf, sizeof(date_buf), "%s %02d/%02d  :%02d", wd, tm_info.tm_mday,
-                     tm_info.tm_mon + 1, tm_info.tm_sec);
+            snprintf(time_buf, sizeof(time_buf), "%02d%c%02d", tm_info.tm_hour, sep, tm_info.tm_min);
+            snprintf(date_buf, sizeof(date_buf), "%s  %02d/%02d/%04d", wd, tm_info.tm_mday,
+                     tm_info.tm_mon + 1, tm_info.tm_year + 1900);
+            if (clock_sec_bar_) lv_bar_set_value(clock_sec_bar_, tm_info.tm_sec, LV_ANIM_OFF);
             break;
     }
     lv_label_set_text(clock_time_label_, time_buf);

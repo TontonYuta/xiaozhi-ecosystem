@@ -129,12 +129,17 @@ private:
 
     lv_obj_t* clock_container_ = nullptr;
     lv_obj_t* clock_time_label_ = nullptr;
+    lv_obj_t* clock_time_label2_ = nullptr;
+    lv_obj_t* clock_colon_label_ = nullptr;
     lv_obj_t* clock_date_label_ = nullptr;
     lv_obj_t* clock_extra_obj_ = nullptr;
+    lv_obj_t* clock_extra_obj2_ = nullptr;
+    lv_obj_t* clock_sec_bar_ = nullptr;
     lv_obj_t* analog_canvas_ = nullptr;
     void* analog_buffer_ = nullptr;
     lv_timer_t* clock_timer_ = nullptr;
     MachTimClockStyle clock_style_ = MachTimClockStyle::kDigital;
+    int clock_shift_min_ = -1;
     int brightness_pct_ = 80;
 
     lv_timer_t* anim_timer_ = nullptr;
