@@ -773,6 +773,8 @@
           <button type="button" class="chip" id="ck-minimal" onclick="setClockStyle('minimal')">Tối giản</button>
           <button type="button" class="chip" id="ck-analog" onclick="setClockStyle('analog')">Kim tròn</button>
           <button type="button" class="chip" id="ck-desk" onclick="setClockStyle('desk')">Để bàn</button>
+          <button type="button" class="chip" id="ck-radar" onclick="setClockStyle('radar')" style="display:none">Radar</button>
+          <button type="button" class="chip" id="ck-astro" onclick="setClockStyle('astro')" style="display:none">Phi hành</button>
         </div>
       </div>
       <div class="ctrl-row" id="lcd-rgb-row" style="display:none;padding-top:2px">
@@ -1198,7 +1200,7 @@ async function refreshStatus(){
         $('dm-wechat').classList.toggle('active', rb.display_mode === 'wechat');
         const ckFace = $('ck-face');
         if (ckFace) ckFace.classList.toggle('active', rb.display_mode === 'face');
-        ['digital','minimal','analog','desk'].forEach(k => {
+        ['digital','minimal','analog','desk','radar','astro'].forEach(k => {
           const el = $('ck-' + k);
           if (el) el.classList.toggle('active', rb.display_mode === 'clock' && rb.clock_style === k);
         });
@@ -1646,6 +1648,8 @@ function applyRobotCapabilities(rtype, rb){
   if (oledCtrls) oledCtrls.style.display = isLcd ? 'none' : '';
   if (rgbRow) rgbRow.style.display = isLcd ? 'flex' : 'none';
   if (ckFace) ckFace.style.display = isLcd ? '' : 'none';
+  if ($('ck-radar')) $('ck-radar').style.display = isLcd ? '' : 'none';
+  if ($('ck-astro')) $('ck-astro').style.display = isLcd ? '' : 'none';
   if (tabLbl) tabLbl.textContent = isLcd ? 'Màn hình' : 'OLED';
   if (hwBadge) hwBadge.textContent = isLcd ? 'Màn tròn 240×240' : 'OLED 128×64';
   if (rb && typeof rb.led_enabled === 'boolean') {
