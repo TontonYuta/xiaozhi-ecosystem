@@ -15,7 +15,9 @@ from __future__ import annotations
 import hashlib
 import http.server
 import json
+import math
 import os
+import re
 import shutil
 import socket
 import socketserver
@@ -33,11 +35,11 @@ MAGIC_FRAME = b"XZV1"
 MAGIC_STOP = b"XZV0"
 
 ANTI_CRACKLE_AF = "highpass=f=180,volume=-4dB,alimiter=limit=0.85"
-PREBUFFER_BYTES = 16 * 1024  # 16 KB (~2s of 64kbps mono MP3 for instant startup)
+PREBUFFER_BYTES = 12 * 1024  # 12 KB (~1.5s of 64kbps mono MP3 for instant startup)
 DEFAULT_FPS = 18
 DEFAULT_CONTRAST = 1.35
 DEFAULT_PRESET = "detail"  # "detail" (Floyd-Steinberg dither) or "anime" (crisp edges)
-SYNC_AUDIO_HOLD_S = 0.35  # Short A/V sync hold so video starts promptly with audio
+SYNC_AUDIO_HOLD_S = 0.2  # Minimal A/V sync hold so video starts immediately with audio
 
 CACHE_DIR = os.path.join(tempfile.gettempdir(), "xiaozhi_oled_cache")
 MAX_CACHE_BYTES = 200 * 1024 * 1024  # 200 MB
@@ -212,6 +214,45 @@ class _EphemeralAudioServer:
             self._httpd = None
 
 
+def _extract_yt_id(query: str) -> str:
+    s = str(query or "").strip()
+    if re.fullmatch(r"[A-Za-z0-9_-]{11}", s):
+        return s
+    m = re.search(r"(?:v=|youtu\.be/|shorts/)([A-Za-z0-9_-]{11})", s)
+    return m.group(1) if m else ""
+
+
+def _make_loading_frame(phase: float) -> bytes:
+    """Crisp 128x64 1-bit animated YouTube play-icon + spinning bar while buffering."""
+    buf = bytearray(FRAME_BYTES)
+
+    def set_px(x: int, y: int) -> None:
+        if 0 <= x < OLED_W and 0 <= y < OLED_H:
+            buf[y * 16 + (x >> 3)] |= 0x80 >> (x & 7)
+
+    # Rounded YouTube badge outline (44..84, 12..38)
+    for x in range(46, 83):
+        set_px(x, 12); set_px(x, 13); set_px(x, 37); set_px(x, 38)
+    for y in range(14, 37):
+        set_px(44, y); set_px(45, y); set_px(83, y); set_px(84, y)
+    # Play triangle inside
+    for y in range(19, 32):
+        dy = abs(y - 25)
+        span = max(0, 10 - int(dy * 1.6))
+        for x in range(60, 60 + span):
+            set_px(x, y)
+    # Animated sliding progress bar (y=48..52, x=24..104)
+    for x in range(24, 105):
+        set_px(x, 47); set_px(x, 53)
+    for y in range(47, 54):
+        set_px(24, y); set_px(104, y)
+    pos = int((math.sin(phase * 3.5) * 0.5 + 0.5) * 56)
+    for x in range(26 + pos, min(103, 26 + pos + 22)):
+        for y in range(49, 52):
+            set_px(x, y)
+    return bytes(buf)
+
+
 def build_ffmpeg_cmd(
     ff_in: str,
     mode: str,
@@ -227,7 +268,12 @@ def build_ffmpeg_cmd(
     clamped_contrast = max(0.5, min(3.0, float(contrast)))
     p = str(preset or DEFAULT_PRESET).strip().lower()
 
-    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", ff_in]
+    cmd = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+        "-analyzeduration", "400000", "-probesize", "256k",
+        "-fflags", "+nobuffer",
+        "-i", ff_in,
+    ]
     if need_video:
         if p == "anime":
             vf_parts = [
@@ -338,6 +384,7 @@ class _LocalStreamSession:
         self.stop_event = threading.Event()
         self.done_event = threading.Event()
         self.audio_ready_event = threading.Event()
+        self.first_frame_event = threading.Event()
         self._ytdlp_proc: subprocess.Popen | None = None
         self._ff_proc: subprocess.Popen | None = None
         self._audio_server: _EphemeralAudioServer | None = None
@@ -404,6 +451,21 @@ class _LocalStreamSession:
             self._audio_started = True
         self.audio_ready_event.set()
 
+    def _loading_spinner_loop(self) -> None:
+        """Show instant animated loading indicator on OLED until first real frame arrives."""
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        t0 = time.monotonic()
+        try:
+            while not self.stop_event.is_set() and not self.first_frame_event.is_set():
+                frame = _make_loading_frame(time.monotonic() - t0)
+                try:
+                    sock.sendto(MAGIC_FRAME + frame, (self.robot_ip, UDP_PORT))
+                except OSError:
+                    pass
+                time.sleep(0.1)
+        finally:
+            sock.close()
+
     def _stream_frames(self, stdout) -> None:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         frame_interval = 1.0 / max(1, self.fps)
@@ -411,12 +473,12 @@ class _LocalStreamSession:
         # In sync mode, drain frames into a small RAM queue while waiting for audio
         # to trigger on the robot (prevents ffmpeg pipe deadlock AND aligns frame 0 with audio!)
         if self.mode == "sync":
-            sync_deadline = time.monotonic() + 3.0
+            sync_deadline = time.monotonic() + 2.5
             while not self.stop_event.is_set() and not self.audio_ready_event.is_set() and time.monotonic() < sync_deadline:
                 buf = stdout.read(FRAME_BYTES)
                 if not buf or len(buf) < FRAME_BYTES:
                     break
-                if len(buffered) < self.fps * 6:
+                if len(buffered) < self.fps * 5:
                     buffered.append(buf)
             if not self.stop_event.is_set() and self.audio_ready_event.is_set():
                 end_hold = time.monotonic() + SYNC_AUDIO_HOLD_S
@@ -437,6 +499,8 @@ class _LocalStreamSession:
                     buf = stdout.read(FRAME_BYTES)
                     if not buf or len(buf) < FRAME_BYTES:
                         break
+                if not self.first_frame_event.is_set():
+                    self.first_frame_event.set()
                 try:
                     sock.sendto(MAGIC_FRAME + buf, (self.robot_ip, UDP_PORT))
                 except OSError:
@@ -448,6 +512,7 @@ class _LocalStreamSession:
                 else:
                     next_t = time.monotonic()
         finally:
+            self.first_frame_event.set()
             sock.close()
 
     def _run(self) -> None:
@@ -459,10 +524,26 @@ class _LocalStreamSession:
         cache_key = hashlib.sha1(f"{self.query}|{time.time()}".encode("utf-8")).hexdigest()[:12]
         mp3_path = os.path.join(CACHE_DIR, f"{cache_key}_live.mp3")
 
+        if need_video:
+            threading.Thread(target=self._loading_spinner_loop, daemon=True).start()
+
+        yt_id = _extract_yt_id(self.query)
+        cached_mp4 = os.path.join(CACHE_DIR, f"vid_{yt_id}.mp4") if yt_id else ""
+        use_cached_mp4 = bool(cached_mp4 and os.path.isfile(cached_mp4) and os.path.getsize(cached_mp4) > 32 * 1024)
+        tee_tmp_path = f"{cached_mp4}.tmp" if (cached_mp4 and not use_cached_mp4 and self.mode == "sync") else ""
+
         try:
             is_local = os.path.isfile(self.query)
             if is_local:
                 ff_in = self.query
+                ff_stdin = None
+            elif use_cached_mp4:
+                # Instant replay from local disk cache (~0.15s startup!)
+                try:
+                    os.utime(cached_mp4, None)
+                except OSError:
+                    pass
+                ff_in = cached_mp4
                 ff_stdin = None
             else:
                 self._ytdlp_proc = subprocess.Popen(
@@ -471,7 +552,7 @@ class _LocalStreamSession:
                     stderr=subprocess.DEVNULL,
                 )
                 ff_in = "pipe:0"
-                ff_stdin = self._ytdlp_proc.stdout
+                ff_stdin = subprocess.PIPE if tee_tmp_path else self._ytdlp_proc.stdout
 
             ff_cmd = build_ffmpeg_cmd(
                 ff_in=ff_in,
@@ -488,7 +569,48 @@ class _LocalStreamSession:
                 stdout=subprocess.PIPE if need_video else subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-            if self._ytdlp_proc and self._ytdlp_proc.stdout:
+            if tee_tmp_path and self._ytdlp_proc and self._ytdlp_proc.stdout and self._ff_proc.stdin:
+                # Tee yt-dlp stream to both ffmpeg stdin and local cache file simultaneously
+                def _tee_to_cache(src, dst_pipe, tmp_file, final_file) -> None:
+                    completed = False
+                    try:
+                        with open(tmp_file, "wb") as f:
+                            while not self.stop_event.is_set():
+                                chunk = src.read(32768)
+                                if not chunk:
+                                    completed = True
+                                    break
+                                f.write(chunk)
+                                try:
+                                    dst_pipe.write(chunk)
+                                except BrokenPipeError:
+                                    break
+                    except Exception:
+                        pass
+                    finally:
+                        for s in (src, dst_pipe):
+                            try:
+                                s.close()
+                            except Exception:
+                                pass
+                        if completed and not self.stop_event.is_set() and os.path.exists(tmp_file) and os.path.getsize(tmp_file) > 32 * 1024:
+                            try:
+                                os.replace(tmp_file, final_file)
+                            except OSError:
+                                pass
+                        else:
+                            try:
+                                if os.path.exists(tmp_file):
+                                    os.remove(tmp_file)
+                            except OSError:
+                                pass
+
+                threading.Thread(
+                    target=_tee_to_cache,
+                    args=(self._ytdlp_proc.stdout, self._ff_proc.stdin, tee_tmp_path, cached_mp4),
+                    daemon=True,
+                ).start()
+            elif self._ytdlp_proc and self._ytdlp_proc.stdout:
                 self._ytdlp_proc.stdout.close()
 
             def _watch_ff() -> None:
