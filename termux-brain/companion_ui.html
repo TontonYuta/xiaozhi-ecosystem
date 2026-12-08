@@ -699,9 +699,9 @@
     </div>
   </section>
 
-  <!-- TAB 2: OLED (Chiếu Video YouTube 128x64 + Màn hình, Đồng hồ, Độ sáng & Đèn RGB) -->
+  <!-- TAB 2: MÀN HÌNH / OLED (Tự thích ứng theo Robot OLED 128x64 hoặc Robot Màn tròn 240x240) -->
   <section id="tab-oled" class="tab-panel">
-    <div class="card">
+    <div class="card" id="oled-video-card">
       <div class="card-head">
         <h2 class="card-title"><span class="accent-dot cyan"></span>Chiếu YouTube lên OLED 128×64</h2>
         <span class="badge" id="oled-status-src">Rảnh</span>
@@ -747,36 +747,46 @@
     <div class="card">
       <div class="card-head">
         <h2 class="card-title"><span class="accent-dot amber"></span>Màn hình Robot</h2>
+        <span class="badge accent" id="disp-hw-badge">OLED 128×64</span>
       </div>
-      <div class="ctrl-row">
-        <span class="row-lbl">Bố cục</span>
-        <div class="seg compact" style="flex:1">
-          <button type="button" id="dm-face" onclick="setDisplayMode('face')">Mặt robot</button>
-          <button type="button" id="dm-wechat" onclick="setDisplayMode('wechat')">Chữ + Mắt</button>
+      <div id="oled-only-ctrls">
+        <div class="ctrl-row">
+          <span class="row-lbl">Bố cục</span>
+          <div class="seg compact" style="flex:1">
+            <button type="button" id="dm-face" onclick="setDisplayMode('face')">Mặt robot</button>
+            <button type="button" id="dm-wechat" onclick="setDisplayMode('wechat')">Chữ + Mắt</button>
+          </div>
+        </div>
+        <div class="ctrl-row">
+          <span class="row-lbl">Kiểu mắt</span>
+          <div class="seg compact" style="flex:1">
+            <button type="button" id="eye-otto" onclick="setEyeStyle('otto')">Otto</button>
+            <button type="button" id="eye-pika" onclick="setEyeStyle('pika')">Pika</button>
+          </div>
+        </div>
+        <div class="ctrl-row" style="align-items:flex-start">
+          <span class="row-lbl" style="padding-top:6px">Đồng hồ</span>
+          <div class="chips" style="flex:1;justify-content:flex-end">
+            <button type="button" class="chip" id="ck-digital" onclick="setClockStyle('digital')">Số lớn</button>
+            <button type="button" class="chip" id="ck-minimal" onclick="setClockStyle('minimal')">Tối giản</button>
+            <button type="button" class="chip" id="ck-analog" onclick="setClockStyle('analog')">Kim tròn</button>
+            <button type="button" class="chip" id="ck-desk" onclick="setClockStyle('desk')">Để bàn</button>
+          </div>
         </div>
       </div>
-      <div class="ctrl-row">
-        <span class="row-lbl">Kiểu mắt</span>
-        <div class="seg compact" style="flex:1">
-          <button type="button" id="eye-otto" onclick="setEyeStyle('otto')">Otto</button>
-          <button type="button" id="eye-pika" onclick="setEyeStyle('pika')">Pika</button>
+      <div class="ctrl-row" id="lcd-rgb-row" style="display:none;padding-top:2px">
+        <div class="ctrl-meta">
+          <div class="ctrl-name">Đèn LED RGB</div>
+          <div class="ctrl-desc">Bật hoặc tắt đèn trạng thái WS2812 trên thân robot</div>
         </div>
-      </div>
-      <div class="ctrl-row" style="align-items:flex-start">
-        <span class="row-lbl" style="padding-top:6px">Đồng hồ</span>
-        <div class="chips" style="flex:1;justify-content:flex-end">
-          <button type="button" class="chip" id="ck-digital" onclick="setClockStyle('digital')">Số lớn</button>
-          <button type="button" class="chip" id="ck-minimal" onclick="setClockStyle('minimal')">Tối giản</button>
-          <button type="button" class="chip" id="ck-analog" onclick="setClockStyle('analog')">Kim tròn</button>
-          <button type="button" class="chip" id="ck-desk" onclick="setClockStyle('desk')">Để bàn</button>
-        </div>
+        <button type="button" class="sw on" id="sw-rgb-led" role="switch" aria-checked="true" aria-label="Bật tắt đèn LED RGB" onclick="toggleRgbLed()"></button>
       </div>
       <div class="slider-row" style="margin-top:0;border-top:0;padding-top:10px;padding-bottom:0">
-        <span class="slider-ico" title="Độ sáng màn hình OLED" aria-hidden="true">
+        <span class="slider-ico" title="Độ sáng màn hình" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><line x1="12" y1="2" x2="12" y2="4"/><line x1="12" y1="20" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="6.34" y2="6.34"/><line x1="17.66" y1="17.66" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="4" y2="12"/><line x1="20" y1="12" x2="22" y2="12"/><line x1="6.34" y1="17.66" x2="4.93" y2="19.07"/><line x1="19.07" y1="4.93" x2="17.66" y2="6.34"/></svg>
         </span>
         <button type="button" class="step-btn" onclick="stepBrightness(-10)" aria-label="Giảm độ sáng">−</button>
-        <input type="range" class="warm" id="bright-slider" min="0" max="100" value="80" style="--p:80%" aria-label="Độ sáng màn hình OLED" oninput="syncSliderFill(this);$('bright-val').textContent=this.value+'%'" onchange="setOledBrightness(this.value)">
+        <input type="range" class="warm" id="bright-slider" min="0" max="100" value="80" style="--p:80%" aria-label="Độ sáng màn hình" oninput="syncSliderFill(this);$('bright-val').textContent=this.value+'%'" onchange="setOledBrightness(this.value)">
         <button type="button" class="step-btn" onclick="stepBrightness(10)" aria-label="Tăng độ sáng">+</button>
         <span class="slider-val" id="bright-val">80%</span>
       </div>
@@ -915,7 +925,7 @@
       </button>
       <button type="button" class="tab-btn" data-tab="oled" onclick="switchTab('oled',this)">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="14" rx="3"/><polygon points="10 8.5 15 11 10 13.5 10 8.5" fill="currentColor" stroke="none"/><line x1="8" y1="21" x2="16" y2="21"/></svg>
-        <span>OLED</span>
+        <span id="tab-oled-lbl">OLED</span>
       </button>
       <button type="button" class="tab-btn" data-tab="utils" onclick="switchTab('utils',this)">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
@@ -1137,6 +1147,8 @@ async function refreshStatus(){
     renderRobotList();
     const activeRb = knownRobots.find(r => r.active) || knownRobots.find(r => r.ip === d.last_robot_ip) || null;
     const rb = d.robot || null;
+    const detectedType = rb ? ((rb.display_mode || rb.eye_style || rb.clock_style) ? 'oled' : 'lcd') : (activeRb && activeRb.type ? activeRb.type : 'oled');
+    applyRobotCapabilities(detectedType, rb);
     const pill = $('robot-pill');
     if (rb && rb.ip) {
       pill.classList.remove('off');
@@ -1241,7 +1253,7 @@ async function refreshStatus(){
   } finally {
     isRefreshing = false;
   }
-  if (currentTab === 'oled' || isOledLive) refreshOledStatus();
+  if (currentRobotType !== 'lcd' && (currentTab === 'oled' || isOledLive)) refreshOledStatus();
   if (pcEnabled && currentTab === 'utils') refreshPcStatus();
   updateMiniBar();
 }
@@ -1611,6 +1623,41 @@ async function clearNotes(){
 
 /* System & PC & MCP */
 let knownRobots = [];
+let currentRobotType = 'oled';
+let currentLedEnabled = true;
+
+function applyRobotCapabilities(rtype, rb){
+  const isLcd = rtype === 'lcd';
+  currentRobotType = isLcd ? 'lcd' : 'oled';
+  const vidCard = $('oled-video-card');
+  const oledCtrls = $('oled-only-ctrls');
+  const rgbRow = $('lcd-rgb-row');
+  const tabLbl = $('tab-oled-lbl');
+  const hwBadge = $('disp-hw-badge');
+  if (vidCard) vidCard.style.display = isLcd ? 'none' : '';
+  if (oledCtrls) oledCtrls.style.display = isLcd ? 'none' : '';
+  if (rgbRow) rgbRow.style.display = isLcd ? 'flex' : 'none';
+  if (tabLbl) tabLbl.textContent = isLcd ? 'Màn hình' : 'OLED';
+  if (hwBadge) hwBadge.textContent = isLcd ? 'Màn tròn 240×240' : 'OLED 128×64';
+  if (rb && typeof rb.led_enabled === 'boolean') {
+    currentLedEnabled = rb.led_enabled;
+    const sw = $('sw-rgb-led');
+    if (sw) {
+      sw.classList.toggle('on', currentLedEnabled);
+      sw.setAttribute('aria-checked', currentLedEnabled ? 'true' : 'false');
+    }
+  }
+}
+function toggleRgbLed(){
+  const next = !currentLedEnabled;
+  currentLedEnabled = next;
+  const sw = $('sw-rgb-led');
+  if (sw) {
+    sw.classList.toggle('on', next);
+    sw.setAttribute('aria-checked', next ? 'true' : 'false');
+  }
+  robotCtrl({action: 'set_led', enabled: next});
+}
 
 function toggleRobotMenu(){
   const menu = $('robot-menu');
@@ -1653,9 +1700,15 @@ async function selectRobot(ip){
   closeRobotMenu();
   toast(`Đang chuyển sang ${ip}...`);
   const d = await api('/api/robots', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({action:'select', ip})});
-  if (Array.isArray(d.robots)) { knownRobots = d.robots; renderRobotList(); }
+  if (Array.isArray(d.robots)) {
+    knownRobots = d.robots;
+    renderRobotList();
+    const sel = knownRobots.find(r => r.ip === ip);
+    const rtype = d.robot ? ((d.robot.display_mode || d.robot.eye_style || d.robot.clock_style) ? 'oled' : 'lcd') : (sel ? sel.type : 'oled');
+    applyRobotCapabilities(rtype, d.robot || null);
+  }
   toast(d.message || d.error || 'Đã chuyển robot');
-  refreshStatus();
+  setTimeout(refreshStatus, 150);
 }
 async function renameRobot(ip, curName){
   const next = prompt('Nhập tên mới cho robot:', curName || ip);
