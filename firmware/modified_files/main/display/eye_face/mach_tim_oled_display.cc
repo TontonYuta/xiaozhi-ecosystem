@@ -756,35 +756,37 @@ void MachTimOledDisplay::ApplyClockStyleWidgets() {
             break;
 
         case MachTimClockStyle::kDesk:
-            // Flip-clock dual rounded cards: [HH] : [MM] + bottom date/seconds row (zero overlap!)
+            // Flip-clock dual rounded cards: [HH] : [MM] + bottom date/seconds row
+            // Use explicit LV_ALIGN_TOP_LEFT so previous TOP_MID/CENTER alignment never leaks!
+            // Symmetry: 8px + 50px [HH] + 12px [:] + 50px [MM] + 8px = 128px
             if (clock_extra_obj_) {
-                lv_obj_set_size(clock_extra_obj_, 48, 38);
+                lv_obj_set_size(clock_extra_obj_, 50, 38);
                 lv_obj_set_style_radius(clock_extra_obj_, 6, 0);
-                lv_obj_set_pos(clock_extra_obj_, 11, 3);
+                lv_obj_align(clock_extra_obj_, LV_ALIGN_TOP_LEFT, 8, 3);
                 lv_obj_remove_flag(clock_extra_obj_, LV_OBJ_FLAG_HIDDEN);
             }
             if (clock_extra_obj2_) {
-                lv_obj_set_size(clock_extra_obj2_, 48, 38);
+                lv_obj_set_size(clock_extra_obj2_, 50, 38);
                 lv_obj_set_style_radius(clock_extra_obj2_, 6, 0);
-                lv_obj_set_pos(clock_extra_obj2_, 69, 3);
+                lv_obj_align(clock_extra_obj2_, LV_ALIGN_TOP_LEFT, 70, 3);
                 lv_obj_remove_flag(clock_extra_obj2_, LV_OBJ_FLAG_HIDDEN);
             }
             lv_obj_set_style_text_font(clock_time_label_, &lv_font_montserrat_28, 0);
-            lv_obj_set_width(clock_time_label_, 48);
+            lv_obj_set_width(clock_time_label_, 50);
             lv_obj_set_style_text_align(clock_time_label_, LV_TEXT_ALIGN_CENTER, 0);
-            lv_obj_set_pos(clock_time_label_, 11, 8);
+            lv_obj_align(clock_time_label_, LV_ALIGN_TOP_LEFT, 8, 8);
 
             if (clock_time_label2_) {
                 lv_obj_set_style_text_font(clock_time_label2_, &lv_font_montserrat_28, 0);
-                lv_obj_set_width(clock_time_label2_, 48);
+                lv_obj_set_width(clock_time_label2_, 50);
                 lv_obj_set_style_text_align(clock_time_label2_, LV_TEXT_ALIGN_CENTER, 0);
-                lv_obj_set_pos(clock_time_label2_, 69, 8);
+                lv_obj_align(clock_time_label2_, LV_ALIGN_TOP_LEFT, 70, 8);
                 lv_obj_remove_flag(clock_time_label2_, LV_OBJ_FLAG_HIDDEN);
             }
             if (clock_colon_label_) {
-                lv_obj_set_width(clock_colon_label_, 10);
+                lv_obj_set_width(clock_colon_label_, 12);
                 lv_obj_set_style_text_align(clock_colon_label_, LV_TEXT_ALIGN_CENTER, 0);
-                lv_obj_set_pos(clock_colon_label_, 59, 6);
+                lv_obj_align(clock_colon_label_, LV_ALIGN_TOP_LEFT, 58, 6);
                 lv_obj_remove_flag(clock_colon_label_, LV_OBJ_FLAG_HIDDEN);
             }
             lv_obj_set_style_text_font(clock_date_label_, &lv_font_montserrat_14, 0);
