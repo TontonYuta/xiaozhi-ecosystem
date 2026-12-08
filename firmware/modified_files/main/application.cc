@@ -1404,7 +1404,7 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
                 ESP_LOGI(TAG, "MusicVisualizer started for LCD display with status bar height %d", status_h);
             } else {
                 Display* oled  = display;
-                // ── OLED path: lightweight monochrome spectrum (no music UI) ──
+                // ── OLED path: scrolling Vietnamese song title + monochrome spectrum ──
                 if (oled_spectrum_mgr_ && oled_spectrum_mgr_->IsRunning()) {
                     return;  // already running
                 }
@@ -1418,27 +1418,75 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
                     lvgl_port_unlock();
                 }
 
+                const int title_h = (oled->height() >= 64) ? 16 : 0;
+                const int spec_y  = status_h + title_h;
+                const int spec_h  = std::max(16, oled->height() - spec_y);
+
+                auto format_oled_title = [this]() -> std::string {
+                    auto info = BuildMusicInfo();
+                    std::string t = info.title;
+                    if (t.empty()) {
+                        switch (info.source) {
+                            case music::SourceType::RADIO:   t = "FM Radio"; break;
+                            case music::SourceType::SD_CARD: t = "Nhạc thẻ nhớ"; break;
+                            default:                         t = "Đang phát nhạc"; break;
+                        }
+                    }
+                    return t;
+                };
+
                 spectrum::SpectrumConfig scfg;
                 scfg.monochrome     = true;
                 scfg.fft_size       = 256;
                 scfg.bar_count      = 16;
                 scfg.canvas_x       = 0;
-                scfg.canvas_y       = status_h;
+                scfg.canvas_y       = spec_y;
                 scfg.canvas_width   = oled->width();                  // 128
-                scfg.canvas_height  = oled->height() - status_h;     // 48 or 16
+                scfg.canvas_height  = spec_h;                         // 32 on 128x64
                 scfg.lcd_width      = oled->width();
                 scfg.lcd_height     = oled->height();
                 scfg.status_bar_h   = status_h;
-                scfg.bar_max_height = scfg.canvas_height;
+                scfg.bar_max_height = std::max(12, spec_h - 2);
                 scfg.task_stack_size = 3 * 1024;
                 scfg.task_priority   = 1;
                 scfg.task_core       = 0;
 
                 oled_spectrum_mgr_ = std::make_unique<spectrum::SpectrumManager>(scfg);
                 oled_spectrum_mgr_->AllocateAudioBuffer(AUDIO_PCM_OUT_BUF_SIZE);
+                if (title_h > 0) {
+                    oled_spectrum_mgr_->SetPeriodicCallback([this, format_oled_title]() {
+                        if (!oled_title_label_ || !lv_obj_is_valid(oled_title_label_)) return;
+                        std::string cur = format_oled_title();
+                        if (cur != oled_last_title_) {
+                            oled_last_title_ = cur;
+                            lv_label_set_text(oled_title_label_, cur.c_str());
+                        }
+                    }, 1000);
+                }
                 oled_spectrum_mgr_->Start();
                 oled->SetMediaOverlayActive(true);
-                ESP_LOGI(TAG, "OLED SpectrumManager started with status bar height %d", status_h);
+
+                if (title_h > 0 && lvgl_port_lock(1000)) {
+                    if (oled_title_label_ && lv_obj_is_valid(oled_title_label_)) {
+                        lv_obj_delete(oled_title_label_);
+                    }
+                    oled_last_title_ = format_oled_title();
+                    oled_title_label_ = lv_label_create(lv_screen_active());
+                    lv_obj_set_pos(oled_title_label_, 2, status_h);
+                    lv_obj_set_size(oled_title_label_, oled->width() - 4, title_h);
+                    lv_label_set_long_mode(oled_title_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);
+                    lv_obj_set_style_text_align(oled_title_label_, LV_TEXT_ALIGN_CENTER, 0);
+                    // On SSD1306 OledDisplay: black = lit pixel (ON), white = dark pixel (OFF)
+                    lv_obj_set_style_text_color(oled_title_label_, lv_color_black(), 0);
+                    lv_obj_set_style_bg_color(oled_title_label_, lv_color_white(), 0);
+                    lv_obj_set_style_bg_opa(oled_title_label_, LV_OPA_COVER, 0);
+                    lv_obj_set_style_pad_all(oled_title_label_, 0, 0);
+                    lv_label_set_text(oled_title_label_, oled_last_title_.c_str());
+                    lv_obj_move_foreground(oled_title_label_);
+                    lvgl_port_unlock();
+                }
+
+                ESP_LOGI(TAG, "OLED SpectrumManager + title started (title='%s')", oled_last_title_.c_str());
             }
         } else if (old_state == AudioPlayerState::Playing &&
                    (new_state == AudioPlayerState::Idle ||
@@ -1448,6 +1496,14 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
             }
             if (oled_spectrum_mgr_) {
                 oled_spectrum_mgr_->Stop();
+                if (oled_title_label_ && lvgl_port_lock(1000)) {
+                    if (lv_obj_is_valid(oled_title_label_)) {
+                        lv_obj_delete(oled_title_label_);
+                    }
+                    oled_title_label_ = nullptr;
+                    oled_last_title_.clear();
+                    lvgl_port_unlock();
+                }
                 display->SetMediaOverlayActive(false);
             }
         }
