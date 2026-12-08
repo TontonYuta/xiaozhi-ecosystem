@@ -75,7 +75,7 @@ private:
                 .dc_low_on_data = 0,
                 .disable_control_phase = 0,
             },
-            .scl_speed_hz = 100 * 1000,
+            .scl_speed_hz = 400 * 1000,
         };
 
         if (esp_lcd_new_panel_io_i2c_v2(display_i2c_bus_, &io_config, &panel_io_) != ESP_OK) {
@@ -316,7 +316,7 @@ private:
                     return;
                 }
                 struct timeval tv;
-                tv.tv_sec = 3;
+                tv.tv_sec = 5;
                 tv.tv_usec = 0;
                 setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 

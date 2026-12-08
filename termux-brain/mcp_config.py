@@ -64,6 +64,7 @@ TOOL_TO_GROUP: dict[str, str] = {
 def default_config() -> dict[str, Any]:
     return {
         "enabled": True,
+        "pc_enabled": False,
         "groups": {g["id"]: True for g in MCP_GROUPS},
     }
 
@@ -77,6 +78,8 @@ def load_mcp_config(path: Path | None = None) -> dict[str, Any]:
             if isinstance(raw, dict):
                 if isinstance(raw.get("enabled"), bool):
                     cfg["enabled"] = raw["enabled"]
+                if isinstance(raw.get("pc_enabled"), bool):
+                    cfg["pc_enabled"] = raw["pc_enabled"]
                 raw_groups = raw.get("groups")
                 if isinstance(raw_groups, dict):
                     for g in MCP_GROUPS:
@@ -93,6 +96,8 @@ def save_mcp_config(cfg: dict[str, Any], path: Path | None = None) -> dict[str, 
     clean = default_config()
     if isinstance(cfg.get("enabled"), bool):
         clean["enabled"] = cfg["enabled"]
+    if isinstance(cfg.get("pc_enabled"), bool):
+        clean["pc_enabled"] = cfg["pc_enabled"]
     raw_groups = cfg.get("groups")
     if isinstance(raw_groups, dict):
         for g in MCP_GROUPS:
@@ -109,6 +114,8 @@ def update_mcp_config(patch: dict[str, Any], path: Path | None = None) -> dict[s
     cfg = load_mcp_config(path)
     if isinstance(patch.get("enabled"), bool):
         cfg["enabled"] = patch["enabled"]
+    if isinstance(patch.get("pc_enabled"), bool):
+        cfg["pc_enabled"] = patch["pc_enabled"]
     if isinstance(patch.get("group"), str) and isinstance(patch.get("value"), bool):
         gid = patch["group"]
         if gid in cfg["groups"]:
@@ -118,6 +125,10 @@ def update_mcp_config(patch: dict[str, Any], path: Path | None = None) -> dict[s
             if gid in cfg["groups"] and isinstance(val, bool):
                 cfg["groups"][gid] = val
     return save_mcp_config(cfg, path)
+
+
+def is_pc_enabled(path: Path | None = None) -> bool:
+    return bool(load_mcp_config(path).get("pc_enabled", False))
 
 
 def get_config_mtime(path: Path | None = None) -> float:
@@ -168,6 +179,7 @@ def build_api_payload(path: Path | None = None) -> dict[str, Any]:
     return {
         "ok": True,
         "enabled": cfg["enabled"],
+        "pc_enabled": cfg.get("pc_enabled", False),
         "enabled_tools": enabled_tools_count,
         "total_tools": total_tools_count,
         "groups": groups_out,

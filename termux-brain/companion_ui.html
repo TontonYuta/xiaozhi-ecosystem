@@ -613,9 +613,15 @@
         <button type="button" class="btn primary" id="btn-oled-go" onclick="submitOledInput()">Tìm</button>
       </div>
 
-      <div class="seg compact" style="margin-bottom:8px">
-        <button type="button" id="vm-sync" class="active" onclick="setVideoMode('sync')">Hình + Tiếng</button>
-        <button type="button" id="vm-video" onclick="setVideoMode('video')">Chỉ hình OLED</button>
+      <div class="grid2" style="margin-bottom:8px">
+        <div class="seg compact">
+          <button type="button" id="vm-sync" class="active" onclick="setVideoMode('sync')">Hình + Tiếng</button>
+          <button type="button" id="vm-video" onclick="setVideoMode('video')">Chỉ hình</button>
+        </div>
+        <div class="seg compact">
+          <button type="button" id="vp-detail" class="active" onclick="setVideoPreset('detail')">Chi tiết</button>
+          <button type="button" id="vp-anime" onclick="setVideoPreset('anime')">Nét vẽ</button>
+        </div>
       </div>
 
       <div class="list" id="oled-search-results"></div>
@@ -668,7 +674,7 @@
 
   <!-- TAB 3: TIỆN ÍCH (Điều khiển nhanh PC + Nhắc việc + Ghi chú) -->
   <section id="tab-utils" class="tab-panel">
-    <div class="card" id="pc-quick-card">
+    <div class="card" id="pc-quick-card" style="display:none">
       <div class="card-head">
         <h2 class="card-title"><span class="accent-dot violet"></span>Điều khiển nhanh PC</h2>
         <span class="badge" id="pc-status-badge">Offline</span>
@@ -737,6 +743,13 @@
     <div class="card">
       <div class="card-head">
         <h2 class="card-title"><span class="accent-dot cyan"></span>Hệ thống &amp; Bảo trì</h2>
+      </div>
+      <div class="ctrl-row" style="padding-top:0;margin-bottom:10px">
+        <div class="ctrl-meta">
+          <div class="ctrl-name">Kết nối PC Agent</div>
+          <div class="ctrl-desc">Tắt để chạy 100% độc lập trên Mi 10S</div>
+        </div>
+        <button type="button" class="sw" id="sw-pc-enabled" role="switch" aria-checked="false" aria-label="Bật tắt PC Agent" onclick="togglePcEnabled()"></button>
       </div>
       <div class="kpi-grid">
         <div class="kpi"><div class="kpi-k">Wi-Fi Robot</div><div class="kpi-v" id="k-wifi">—</div></div>
@@ -808,6 +821,8 @@ const $ = id => document.getElementById(id);
 let currentTab = 'music';
 let playTarget = 'robot';
 let videoMode = 'sync';
+let videoPreset = 'detail';
+let pcEnabled = false;
 let currentVolume = 40;
 let currentBrightness = 80;
 let favOnly = false;
@@ -945,6 +960,16 @@ function setVideoMode(m){
   videoMode = m;
   $('vm-sync').classList.toggle('active', m === 'sync');
   $('vm-video').classList.toggle('active', m === 'video');
+}
+function setVideoPreset(p){
+  videoPreset = p;
+  $('vp-detail').classList.toggle('active', p === 'detail');
+  $('vp-anime').classList.toggle('active', p === 'anime');
+}
+function fmtClock(sec){
+  sec = Math.max(0, Math.floor(sec || 0));
+  const m = Math.floor(sec / 60), s = sec % 60;
+  return `${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;
 }
 
 function renderLibrary(){
@@ -1242,8 +1267,10 @@ async function refreshOledStatus(){
     stopBtn.style.display = isOledLive ? 'inline-flex' : 'none';
     if (isOledLive) {
       $('oled-status-title').textContent = d.title || 'Đang chiếu video';
-      $('oled-status-sub').textContent = d.engine === 'local' ? 'Đang stream trực tiếp từ Mi 10S' : 'Đang stream từ PC Agent';
-      src.textContent = d.engine === 'local' ? 'Mi 10S' : 'PC';
+      const elapsed = fmtClock(d.elapsed_s || 0);
+      const presetTxt = d.preset === 'anime' ? 'Nét vẽ' : 'Chi tiết';
+      $('oled-status-sub').textContent = `${elapsed} • ${presetTxt} • ${d.fps || 18} FPS`;
+      src.textContent = d.engine === 'pc' ? 'PC' : 'Mi 10S';
       src.className = 'badge accent';
     } else {
       $('oled-status-title').textContent = 'OLED đang rảnh';
@@ -1295,7 +1322,7 @@ async function sendOledVideo(url, title, artist){
   try {
     const d = await api('/api/oled_video', {
       method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({url, query: url, title, mode: videoMode, with_audio: videoMode === 'sync'})
+      body: JSON.stringify({url, query: url, title, mode: videoMode, preset: videoPreset, with_audio: videoMode === 'sync'})
     });
     if (d.ok) {
       saveOledRecent({url, title: d.title || title || url, artist: artist || ''});
@@ -1467,8 +1494,18 @@ async function restartBrain(){
 }
 
 async function refreshPcStatus(){
+  const card = $('pc-quick-card');
+  if (!pcEnabled) {
+    if (card) card.style.display = 'none';
+    return;
+  }
+  if (card) card.style.display = 'block';
   try {
     const d = await api('/api/pc_status');
+    if (d && d.disabled) {
+      if (card) card.style.display = 'none';
+      return;
+    }
     const badge = $('pc-status-badge');
     const meta = $('pc-meta-line');
     const grid = $('pc-actions-grid');
@@ -1512,6 +1549,16 @@ async function updateAppFromGithub(){
 function renderMcpConfig(d){
   if (!d || !Array.isArray(d.groups)) return;
   mcpState = d;
+  if (typeof d.pc_enabled === 'boolean') {
+    pcEnabled = d.pc_enabled;
+    const swPc = $('sw-pc-enabled');
+    if (swPc) {
+      swPc.classList.toggle('on', pcEnabled);
+      swPc.setAttribute('aria-checked', pcEnabled ? 'true' : 'false');
+    }
+    const pcCard = $('pc-quick-card');
+    if (pcCard) pcCard.style.display = pcEnabled ? 'block' : 'none';
+  }
   const master = $('sw-mcp-master');
   const badge = $('mcp-count-badge');
   const list = $('mcp-groups-list');
@@ -1549,6 +1596,18 @@ async function toggleMcpMaster(){
     if (d && d.ok) { renderMcpConfig(d); toast(next ? 'Đã BẬT MCP Endpoint' : 'Đã TẮT MCP Endpoint'); }
   } catch (e) { toast('Lỗi cập nhật MCP'); }
 }
+async function togglePcEnabled(){
+  const next = !pcEnabled;
+  try {
+    const d = await api('/api/mcp_config', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({pc_enabled: next})});
+    if (d && d.ok) {
+      renderMcpConfig(d);
+      refreshPcStatus();
+      toast(next ? 'Đã BẬT kết nối PC Agent' : 'Đã TẮT PC Agent (chạy độc lập trên Mi 10S)');
+    }
+  } catch (e) { toast('Lỗi cập nhật cài đặt PC'); }
+}
+
 async function toggleMcpGroup(gid){
   const cur = (mcpState.groups || []).find(g => g.id === gid);
   const next = cur ? !cur.enabled : true;

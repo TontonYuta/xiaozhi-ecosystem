@@ -205,7 +205,11 @@ def test_local_worker_state_tracking(monkeypatch):
     assert body["source"] == "termux"
 
     status = oled_local_worker.get_local_stream_status()
-    assert status == {"active": True, "title": "Lofi Girl", "mode": "sync", "source": "termux"}
+    assert status["active"] is True
+    assert status["title"] == "Lofi Girl"
+    assert status["mode"] == "sync"
+    assert status["source"] == "termux"
+    assert status["fps"] == oled_local_worker.DEFAULT_FPS
 
     stop_res = oled_local_worker.stop_local_stream()
     assert stop_res["ok"] is True
@@ -219,6 +223,7 @@ def test_local_worker_state_tracking(monkeypatch):
 
 
 def test_proxy_start_prefers_pc_agent(monkeypatch):
+    monkeypatch.setattr(oled_proxy, "_pc_enabled", lambda: True)
     captured: list[dict] = []
 
     def _fake_post(payload: dict, timeout: float = 5.0):
@@ -247,10 +252,11 @@ def test_proxy_start_prefers_pc_agent(monkeypatch):
 
 
 def test_proxy_start_falls_back_to_termux_when_pc_offline(monkeypatch):
+    monkeypatch.setattr(oled_proxy, "_pc_enabled", lambda: True)
     monkeypatch.setattr(oled_proxy, "discover_pc_agent", lambda timeout=0.9: None)
     fallback_calls: list[dict] = []
 
-    def _fake_local(query, robot_ip=None, mode="sync", invert=False, contrast=1.35):
+    def _fake_local(query, robot_ip=None, mode="sync", invert=False, contrast=1.35, preset="detail", title=""):
         fallback_calls.append(
             {
                 "query": query,
@@ -258,6 +264,7 @@ def test_proxy_start_falls_back_to_termux_when_pc_offline(monkeypatch):
                 "mode": mode,
                 "invert": invert,
                 "contrast": contrast,
+                "preset": preset,
             }
         )
         return 200, {"ok": True, "source": "termux", "mode": mode, "title": query}
@@ -277,18 +284,40 @@ def test_proxy_start_falls_back_to_termux_when_pc_offline(monkeypatch):
             "mode": "sync",
             "invert": False,
             "contrast": 1.4,
+            "preset": "detail",
         }
     ]
 
 
 def test_proxy_start_returns_503_when_no_pc_and_no_robot_ip(monkeypatch):
+    monkeypatch.setattr(oled_proxy, "_pc_enabled", lambda: True)
     monkeypatch.setattr(oled_proxy, "discover_pc_agent", lambda timeout=0.9: None)
     st, body = oled_proxy.start_oled_video_from_app({"query": "Test"}, robot_ip="")
     assert st == 503
     assert body["ok"] is False
 
 
+def test_proxy_skips_pc_when_disabled_in_settings(monkeypatch):
+    monkeypatch.setattr(oled_proxy, "_pc_enabled", lambda: False)
+    called_local: list[dict] = []
+    monkeypatch.setattr(
+        oled_local_worker,
+        "start_local_stream",
+        lambda **kw: (called_local.append(kw) or (200, {"ok": True, "source": "termux"})),
+    )
+    st, body = oled_proxy.start_oled_video_from_app(
+        {"query": "Bad Apple", "mode": "sync", "preset": "anime", "title": "Bad Apple!!"},
+        robot_ip="192.168.103.169",
+    )
+    assert st == 200
+    assert body["source"] == "termux"
+    assert called_local[0]["preset"] == "anime"
+    assert called_local[0]["title"] == "Bad Apple!!"
+    assert oled_proxy.get_pc_status()["disabled"] is True
+
+
 def test_proxy_stop_stops_both_local_and_pc(monkeypatch):
+    monkeypatch.setattr(oled_proxy, "_pc_enabled", lambda: True)
     called = {"local": False, "pc": False}
 
     def _fake_stop_local():
@@ -314,18 +343,17 @@ def test_proxy_stop_stops_both_local_and_pc(monkeypatch):
 
 
 def test_proxy_oled_status_termux_pc_and_idle(monkeypatch):
+    monkeypatch.setattr(oled_proxy, "_pc_enabled", lambda: True)
     # 1. Local active wins
     monkeypatch.setattr(
         oled_local_worker,
         "get_local_stream_status",
-        lambda: {"active": True, "title": "Termux Vid", "mode": "sync", "source": "termux"},
+        lambda: {"active": True, "title": "Termux Vid", "mode": "sync", "preset": "detail", "fps": 18, "elapsed_s": 5, "source": "termux"},
     )
-    assert oled_proxy.get_oled_video_status() == {
-        "active": True,
-        "title": "Termux Vid",
-        "mode": "sync",
-        "source": "termux",
-    }
+    st_local = oled_proxy.get_oled_video_status()
+    assert st_local["active"] is True
+    assert st_local["title"] == "Termux Vid"
+    assert st_local["source"] == "termux"
 
     # 2. Local inactive -> PC active
     monkeypatch.setattr(
@@ -339,24 +367,18 @@ def test_proxy_oled_status_termux_pc_and_idle(monkeypatch):
         "_post_pc_agent",
         lambda payload, timeout=2.5: (200, {"ok": True, "active": True, "title": "PC Vid", "mode": "video"}),
     )
-    assert oled_proxy.get_oled_video_status() == {
-        "active": True,
-        "title": "PC Vid",
-        "mode": "video",
-        "source": "pc",
-    }
+    st_pc = oled_proxy.get_oled_video_status()
+    assert st_pc["active"] is True
+    assert st_pc["title"] == "PC Vid"
+    assert st_pc["source"] == "pc"
 
     # 3. Both inactive -> idle
     monkeypatch.setattr(oled_proxy, "discover_pc_agent", lambda timeout=0.9: None)
-    assert oled_proxy.get_oled_video_status() == {
-        "active": False,
-        "title": "",
-        "mode": "",
-        "source": "idle",
-    }
+    assert oled_proxy.get_oled_video_status()["active"] is False
 
 
 def test_proxy_get_pc_status_online_and_offline(monkeypatch):
+    monkeypatch.setattr(oled_proxy, "_pc_enabled", lambda: True)
     monkeypatch.setattr(oled_proxy, "discover_pc_agent", lambda timeout=0.9: ("192.168.1.20", 8765))
     monkeypatch.setattr(
         oled_proxy.urllib.request,

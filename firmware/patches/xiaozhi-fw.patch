@@ -242,7 +242,7 @@ index 13d8ff3..d2d2343 100644
  #endif  // __POWER_MANAGER_H__
 \ No newline at end of file
 diff --git a/main/boards/ricky-war-tank/ricky_war_tank.cc b/main/boards/ricky-war-tank/ricky_war_tank.cc
-index 1e08651..bd71ccf 100644
+index 1e08651..cc4d300 100644
 --- a/main/boards/ricky-war-tank/ricky_war_tank.cc
 +++ b/main/boards/ricky-war-tank/ricky_war_tank.cc
 @@ -14,11 +14,22 @@
@@ -276,6 +276,15 @@ index 1e08651..bd71ccf 100644
      esp_lcd_panel_io_handle_t panel_io_ = nullptr;
      esp_lcd_panel_handle_t panel_ = nullptr;
  
+@@ -63,7 +75,7 @@ private:
+                 .dc_low_on_data = 0,
+                 .disable_control_phase = 0,
+             },
+-            .scl_speed_hz = 100 * 1000,
++            .scl_speed_hz = 400 * 1000,
+         };
+ 
+         if (esp_lcd_new_panel_io_i2c_v2(display_i2c_bus_, &io_config, &panel_io_) != ESP_OK) {
 @@ -158,9 +170,8 @@ private:
  
          mcp_server.AddTool(
@@ -406,7 +415,7 @@ index 1e08651..bd71ccf 100644
 +                    return;
 +                }
 +                struct timeval tv;
-+                tv.tv_sec = 3;
++                tv.tv_sec = 5;
 +                tv.tv_usec = 0;
 +                setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 +

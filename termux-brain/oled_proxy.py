@@ -174,26 +174,50 @@ def _parse_contrast(val: object, default: float = 1.35) -> float:
     return max(0.5, min(3.0, c))
 
 
+def _pc_enabled() -> bool:
+    try:
+        import mcp_config
+        return mcp_config.is_pc_enabled()
+    except Exception:
+        return False
+
+
 def start_oled_video_from_app(
     body: dict,
     robot_ip: str | None = None,
 ) -> tuple[int, dict]:
     """Forward dynamic YouTube/video OLED stream request from Companion App.
 
-    Tries PC Agent first; if unreachable and `robot_ip` is available, automatically
-    falls back to Termux-local `oled_local_worker`.
+    When PC Agent integration is disabled in Settings (default), streams directly
+    from Mi 10S `oled_local_worker` with zero LAN discovery delay.
     """
     import oled_local_worker
 
     body = body or {}
-    query = str(body.get("query") or body.get("target") or "").strip()
+    query = str(body.get("query") or body.get("target") or body.get("url") or "").strip()
+    title = str(body.get("title") or "").strip()
     mode = str(body.get("mode") or "sync").strip().lower()
+    preset = str(body.get("preset") or "detail").strip().lower()
     if not query:
         return 400, {"ok": False, "error": "Chưa nhập tên video hoặc link YouTube."}
     if mode not in ("sync", "video", "audio"):
         mode = "sync"
+    if preset not in ("detail", "anime"):
+        preset = "detail"
     invert = _parse_bool(body.get("invert"), default=False)
     contrast = _parse_contrast(body.get("contrast"), default=1.35)
+    effective_robot_ip = (robot_ip or str(body.get("robot_ip") or "")).strip()
+
+    if not _pc_enabled():
+        return oled_local_worker.start_local_stream(
+            query=query,
+            robot_ip=effective_robot_ip,
+            mode=mode,
+            invert=invert,
+            contrast=contrast,
+            preset=preset,
+            title=title,
+        )
 
     payload = {
         "action": "oled_video",
@@ -212,7 +236,6 @@ def start_oled_video_from_app(
         out.setdefault("source", "pc")
         return st, out
 
-    effective_robot_ip = (robot_ip or str(body.get("robot_ip") or "")).strip()
     if st in (502, 503) and effective_robot_ip:
         return oled_local_worker.start_local_stream(
             query=query,
@@ -220,13 +243,15 @@ def start_oled_video_from_app(
             mode=mode,
             invert=invert,
             contrast=contrast,
+            preset=preset,
+            title=title,
         )
 
     return st, resp
 
 
 def stop_oled_video_from_app() -> tuple[int, dict]:
-    """Stop active OLED video stream on BOTH local Termux worker and PC Agent."""
+    """Stop active OLED video stream on local Termux worker (and PC Agent if enabled)."""
     import oled_local_worker
 
     local_res = oled_local_worker.stop_local_stream()
@@ -234,7 +259,7 @@ def stop_oled_video_from_app() -> tuple[int, dict]:
 
     pc_stopped = False
     pc_msg = ""
-    if discover_pc_agent():
+    if _pc_enabled() and discover_pc_agent():
         st, pc_resp = _post_pc_agent({"action": "oled_video_stop"}, timeout=3.0)
         if 200 <= st < 300:
             pc_stopped = True
@@ -257,7 +282,7 @@ def stop_oled_video_from_app() -> tuple[int, dict]:
 
 
 def get_oled_video_status() -> dict:
-    """Return active OLED video status from local Termux worker or PC Agent."""
+    """Return active OLED video status from local Termux worker (or PC Agent if enabled)."""
     import oled_local_worker
 
     local_st = oled_local_worker.get_local_stream_status()
@@ -266,10 +291,14 @@ def get_oled_video_status() -> dict:
             "active": True,
             "title": str(local_st.get("title") or ""),
             "mode": str(local_st.get("mode") or ""),
+            "preset": str(local_st.get("preset") or "detail"),
+            "fps": int(local_st.get("fps") or 18),
+            "elapsed_s": int(local_st.get("elapsed_s") or 0),
+            "engine": "local",
             "source": "termux",
         }
 
-    if discover_pc_agent():
+    if _pc_enabled() and discover_pc_agent():
         st, resp = _post_pc_agent({"action": "oled_video_status"}, timeout=2.5)
         if 200 <= st < 300 and isinstance(resp, dict):
             data = resp.get("data") if isinstance(resp.get("data"), dict) else resp
@@ -278,15 +307,18 @@ def get_oled_video_status() -> dict:
                     "active": True,
                     "title": str(data.get("title") or data.get("query") or ""),
                     "mode": str(data.get("mode") or ""),
+                    "engine": "pc",
                     "source": "pc",
                 }
 
-    return {"active": False, "title": "", "mode": "", "source": "idle"}
+    return {"active": False, "title": "", "mode": "", "elapsed_s": 0, "engine": "idle", "source": "idle"}
 
 
 def get_pc_status() -> dict:
-    """Check if PC Agent is online via UDP discovery + GET /health."""
+    """Check if PC Agent is online via UDP discovery + GET /health (skipped when disabled)."""
     global _CACHED_AGENT
+    if not _pc_enabled():
+        return {"online": False, "disabled": True, "name": "", "os": "", "ip": "", "port": 0}
     found = discover_pc_agent()
     if not found:
         return {"online": False, "name": "", "os": "", "ip": "", "port": 0}
