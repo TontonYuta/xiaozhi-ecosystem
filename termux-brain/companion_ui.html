@@ -764,14 +764,15 @@
             <button type="button" id="eye-pika" onclick="setEyeStyle('pika')">Pika</button>
           </div>
         </div>
-        <div class="ctrl-row" style="align-items:flex-start">
-          <span class="row-lbl" style="padding-top:6px">Đồng hồ</span>
-          <div class="chips" style="flex:1;justify-content:flex-end">
-            <button type="button" class="chip" id="ck-digital" onclick="setClockStyle('digital')">Số lớn</button>
-            <button type="button" class="chip" id="ck-minimal" onclick="setClockStyle('minimal')">Tối giản</button>
-            <button type="button" class="chip" id="ck-analog" onclick="setClockStyle('analog')">Kim tròn</button>
-            <button type="button" class="chip" id="ck-desk" onclick="setClockStyle('desk')">Để bàn</button>
-          </div>
+      </div>
+      <div class="ctrl-row" style="align-items:flex-start">
+        <span class="row-lbl" style="padding-top:6px">Đồng hồ</span>
+        <div class="chips" style="flex:1;justify-content:flex-end">
+          <button type="button" class="chip" id="ck-face" onclick="setDisplayMode('face')" style="display:none">Mặt Orb</button>
+          <button type="button" class="chip" id="ck-digital" onclick="setClockStyle('digital')">Số lớn</button>
+          <button type="button" class="chip" id="ck-minimal" onclick="setClockStyle('minimal')">Tối giản</button>
+          <button type="button" class="chip" id="ck-analog" onclick="setClockStyle('analog')">Kim tròn</button>
+          <button type="button" class="chip" id="ck-desk" onclick="setClockStyle('desk')">Để bàn</button>
         </div>
       </div>
       <div class="ctrl-row" id="lcd-rgb-row" style="display:none;padding-top:2px">
@@ -1147,7 +1148,7 @@ async function refreshStatus(){
     renderRobotList();
     const activeRb = knownRobots.find(r => r.active) || knownRobots.find(r => r.ip === d.last_robot_ip) || null;
     const rb = d.robot || null;
-    const detectedType = rb ? ((rb.display_mode || rb.eye_style || rb.clock_style) ? 'oled' : 'lcd') : (activeRb && activeRb.type ? activeRb.type : 'oled');
+    const detectedType = rb ? (rb.screen_type || ((rb.eye_style || rb.display_mode || rb.clock_style) ? 'oled' : 'lcd')) : (activeRb && activeRb.type ? activeRb.type : 'oled');
     applyRobotCapabilities(detectedType, rb);
     const pill = $('robot-pill');
     if (rb && rb.ip) {
@@ -1195,6 +1196,8 @@ async function refreshStatus(){
       if (rb.display_mode) {
         $('dm-face').classList.toggle('active', rb.display_mode === 'face');
         $('dm-wechat').classList.toggle('active', rb.display_mode === 'wechat');
+        const ckFace = $('ck-face');
+        if (ckFace) ckFace.classList.toggle('active', rb.display_mode === 'face');
         ['digital','minimal','analog','desk'].forEach(k => {
           const el = $('ck-' + k);
           if (el) el.classList.toggle('active', rb.display_mode === 'clock' && rb.clock_style === k);
@@ -1634,6 +1637,7 @@ function applyRobotCapabilities(rtype, rb){
   const vGrid = $('video-opts-grid');
   const oledCtrls = $('oled-only-ctrls');
   const rgbRow = $('lcd-rgb-row');
+  const ckFace = $('ck-face');
   const tabLbl = $('tab-oled-lbl');
   const hwBadge = $('disp-hw-badge');
   if (vidTitle) vidTitle.textContent = isLcd ? 'Chiếu YouTube màu 240×240' : 'Chiếu YouTube lên OLED 128×64';
@@ -1641,6 +1645,7 @@ function applyRobotCapabilities(rtype, rb){
   if (vGrid) vGrid.style.gridTemplateColumns = isLcd ? '1fr' : '';
   if (oledCtrls) oledCtrls.style.display = isLcd ? 'none' : '';
   if (rgbRow) rgbRow.style.display = isLcd ? 'flex' : 'none';
+  if (ckFace) ckFace.style.display = isLcd ? '' : 'none';
   if (tabLbl) tabLbl.textContent = isLcd ? 'Màn hình' : 'OLED';
   if (hwBadge) hwBadge.textContent = isLcd ? 'Màn tròn 240×240' : 'OLED 128×64';
   if (rb && typeof rb.led_enabled === 'boolean') {
@@ -1708,7 +1713,7 @@ async function selectRobot(ip){
     knownRobots = d.robots;
     renderRobotList();
     const sel = knownRobots.find(r => r.ip === ip);
-    const rtype = d.robot ? ((d.robot.display_mode || d.robot.eye_style || d.robot.clock_style) ? 'oled' : 'lcd') : (sel ? sel.type : 'oled');
+    const rtype = d.robot ? (d.robot.screen_type || ((d.robot.eye_style || d.robot.display_mode || d.robot.clock_style) ? 'oled' : 'lcd')) : (sel ? sel.type : 'oled');
     applyRobotCapabilities(rtype, d.robot || null);
   }
   toast(d.message || d.error || 'Đã chuyển robot');

@@ -174,7 +174,10 @@ def _robot_request(ip: str, method: str, path: str, body_bytes: bytes | None = N
 def _detect_robot_type(data: dict | None) -> str:
     if not isinstance(data, dict):
         return "unknown"
-    if data.get("display_mode") or data.get("eye_style") or data.get("clock_style"):
+    st = str(data.get("screen_type") or "").strip().lower()
+    if st in ("oled", "lcd"):
+        return st
+    if data.get("eye_style") or data.get("display_mode") or data.get("clock_style"):
         return "oled"
     return "lcd"
 
