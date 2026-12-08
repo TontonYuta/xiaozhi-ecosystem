@@ -17,53 +17,109 @@
 
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
+#include <cstring>
+#include <ctime>
+#include <cstdio>
 
 #define TAG "MovecallMojiESP32S3"
 
 class CustomLcdDisplay : public SpiLcdDisplay {
 private:
+    lv_obj_t* ring_arc_ = nullptr;
+    lv_obj_t* clock_label_ = nullptr;
+    lv_timer_t* clock_timer_ = nullptr;
+    bool has_chat_text_ = false;
+
+    void UpdateClockVisibility() {
+        if (!clock_label_) return;
+        time_t now = time(nullptr);
+        struct tm ti {};
+        localtime_r(&now, &ti);
+        bool time_valid = (ti.tm_year + 1900) >= 2024;
+        if (time_valid && !has_chat_text_ && !media_overlay_active_) {
+            char buf[8];
+            snprintf(buf, sizeof(buf), "%02d:%02d", ti.tm_hour, ti.tm_min);
+            lv_label_set_text(clock_label_, buf);
+            lv_obj_clear_flag(clock_label_, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(clock_label_, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+
+    static void ClockTimerCb(lv_timer_t* t) {
+        auto* self = static_cast<CustomLcdDisplay*>(lv_timer_get_user_data(t));
+        if (self) self->UpdateClockVisibility();
+    }
+
+    void SetHaloColor(uint32_t hex, lv_opa_t opa = LV_OPA_COVER) {
+        if (!ring_arc_) return;
+        lv_obj_set_style_arc_color(ring_arc_, lv_color_hex(hex), LV_PART_MAIN);
+        lv_obj_set_style_arc_opa(ring_arc_, opa, LV_PART_MAIN);
+    }
+
     void ApplyRoundUiStyle() {
         auto screen = lv_screen_active();
         lv_color_t bg = lv_color_black();
-        lv_color_t fg = lv_color_white();
+        lv_color_t fg = lv_color_hex(0xF8FAFC);
 
-        // Seamless pure-black background so the circular bezel blends cleanly (zero white top bar)
+        // Pure black seamless circular canvas
         lv_obj_set_style_bg_color(screen, bg, 0);
         lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
         lv_obj_set_style_text_color(screen, fg, 0);
 
-        if (container_) {
-            lv_obj_set_style_bg_color(container_, bg, 0);
-            lv_obj_set_style_bg_opa(container_, LV_OPA_COVER, 0);
-            lv_obj_set_style_border_width(container_, 0, 0);
+        // 1) Luminous 360-degree outer status halo ring hugging the 240x240 circular bezel
+        if (!ring_arc_) {
+            ring_arc_ = lv_arc_create(screen);
+            lv_obj_set_size(ring_arc_, 236, 236);
+            lv_obj_center(ring_arc_);
+            lv_arc_set_bg_angles(ring_arc_, 0, 360);
+            lv_arc_set_angles(ring_arc_, 0, 0);
+            lv_obj_remove_style(ring_arc_, nullptr, LV_PART_KNOB);
+            lv_obj_remove_style(ring_arc_, nullptr, LV_PART_INDICATOR);
+            lv_obj_clear_flag(ring_arc_, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_style_arc_width(ring_arc_, 4, LV_PART_MAIN);
+            lv_obj_set_style_bg_opa(ring_arc_, LV_OPA_TRANSP, 0);
+            SetHaloColor(0x0284C7, LV_OPA_60);
         }
 
-        // Top chord of 240x240 circle: transparent bar + 48px left/right & 12px top safe inset
+        if (container_) {
+            lv_obj_set_style_bg_color(container_, bg, 0);
+            lv_obj_set_style_bg_opa(container_, LV_OPA_TRANSP, 0);
+            lv_obj_set_style_border_width(container_, 0, 0);
+            lv_obj_set_flex_align(container_, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        }
+
+        // 2) Floating Dynamic-Island style top pill centered in the upper circular chord
         if (status_bar_) {
-            lv_obj_set_style_bg_opa(status_bar_, LV_OPA_TRANSP, 0);
-            lv_obj_set_style_border_width(status_bar_, 0, 0);
-            lv_obj_set_style_pad_top(status_bar_, 12, 0);
+            lv_obj_set_size(status_bar_, 144, 26);
+            lv_obj_set_style_radius(status_bar_, 13, 0);
+            lv_obj_set_style_bg_color(status_bar_, lv_color_hex(0x0F172A), 0);
+            lv_obj_set_style_bg_opa(status_bar_, LV_OPA_90, 0);
+            lv_obj_set_style_border_width(status_bar_, 1, 0);
+            lv_obj_set_style_border_color(status_bar_, lv_color_hex(0x1E293B), 0);
+            lv_obj_set_style_margin_top(status_bar_, 12, 0);
+            lv_obj_set_style_pad_top(status_bar_, 2, 0);
             lv_obj_set_style_pad_bottom(status_bar_, 2, 0);
-            lv_obj_set_style_pad_left(status_bar_, 48, 0);
-            lv_obj_set_style_pad_right(status_bar_, 48, 0);
+            lv_obj_set_style_pad_left(status_bar_, 10, 0);
+            lv_obj_set_style_pad_right(status_bar_, 10, 0);
             lv_obj_set_style_text_color(status_bar_, fg, 0);
         }
 
-        // Center/bottom circular safe zone so emoji and chat text never clip on the curved edge
+        // 3) Center & bottom circular-safe content area
         if (content_) {
             lv_obj_set_style_bg_color(content_, bg, 0);
             lv_obj_set_style_bg_opa(content_, LV_OPA_TRANSP, 0);
             lv_obj_set_style_border_width(content_, 0, 0);
-            lv_obj_set_style_pad_top(content_, 2, 0);
-            lv_obj_set_style_pad_bottom(content_, 26, 0);
-            lv_obj_set_style_pad_left(content_, 18, 0);
-            lv_obj_set_style_pad_right(content_, 18, 0);
+            lv_obj_set_style_pad_top(content_, 4, 0);
+            lv_obj_set_style_pad_bottom(content_, 34, 0);
+            lv_obj_set_style_pad_left(content_, 20, 0);
+            lv_obj_set_style_pad_right(content_, 20, 0);
         }
 
         if (chat_message_label_) {
-            lv_obj_set_width(chat_message_label_, 184);
+            lv_obj_set_width(chat_message_label_, 172);
             lv_obj_set_style_text_align(chat_message_label_, LV_TEXT_ALIGN_CENTER, 0);
-            lv_obj_set_style_text_color(chat_message_label_, fg, 0);
+            lv_obj_set_style_text_color(chat_message_label_, lv_color_hex(0xE2E8F0), 0);
         }
 
         for (lv_obj_t* lbl : {network_label_, status_label_, notification_label_, mute_label_, battery_label_, emoji_label_}) {
@@ -71,12 +127,33 @@ private:
                 lv_obj_set_style_text_color(lbl, fg, 0);
             }
         }
+        if (network_label_) {
+            lv_obj_set_style_text_color(network_label_, lv_color_hex(0x38BDF8), 0);
+        }
 
         if (low_battery_popup_) {
-            lv_obj_set_width(low_battery_popup_, 156);
+            lv_obj_set_width(low_battery_popup_, 152);
             lv_obj_align(low_battery_popup_, LV_ALIGN_BOTTOM_MID, 0, -24);
             lv_obj_set_style_radius(low_battery_popup_, 16, 0);
         }
+
+        // 4) Subtle ambient clock at the bottom chord when idle
+        if (!clock_label_) {
+            clock_label_ = lv_label_create(screen);
+            lv_obj_set_style_text_font(clock_label_, &lv_font_montserrat_20, 0);
+            lv_obj_set_style_text_color(clock_label_, lv_color_hex(0x7DD3FC), 0);
+            lv_obj_set_style_text_opa(clock_label_, LV_OPA_80, 0);
+            lv_obj_align(clock_label_, LV_ALIGN_BOTTOM_MID, 0, -16);
+            lv_label_set_text(clock_label_, "");
+            lv_obj_add_flag(clock_label_, LV_OBJ_FLAG_HIDDEN);
+        }
+        if (!clock_timer_) {
+            clock_timer_ = lv_timer_create(ClockTimerCb, 5000, this);
+        }
+        if (ring_arc_) {
+            lv_obj_move_foreground(ring_arc_);
+        }
+        UpdateClockVisibility();
     }
 
 public:
@@ -94,10 +171,51 @@ public:
         ApplyRoundUiStyle();
     }
 
+    ~CustomLcdDisplay() {
+        if (clock_timer_) {
+            lv_timer_delete(clock_timer_);
+            clock_timer_ = nullptr;
+        }
+    }
+
     void SetTheme(Theme* theme) override {
         SpiLcdDisplay::SetTheme(theme);
         DisplayLockGuard lock(this);
         ApplyRoundUiStyle();
+    }
+
+    void SetStatus(const char* status) override {
+        SpiLcdDisplay::SetStatus(status);
+        DisplayLockGuard lock(this);
+        if (!status) return;
+        if (strstr(status, "nghe") || strstr(status, "Nghe") || strstr(status, "Listening")) {
+            SetHaloColor(0x10B981, LV_OPA_COVER);  // Vibrant emerald when listening
+        } else if (strstr(status, "nói") || strstr(status, "Nói") || strstr(status, "Speaking")) {
+            SetHaloColor(0x38BDF8, LV_OPA_COVER);  // Luminous cyan when speaking
+        } else if (strstr(status, "kết nối") || strstr(status, "Kết nối") || strstr(status, "Khởi") || strstr(status, "Connect")) {
+            SetHaloColor(0xF59E0B, LV_OPA_90);     // Warm amber when connecting
+        } else if (strstr(status, "lỗi") || strstr(status, "Lỗi") || strstr(status, "Mất")) {
+            SetHaloColor(0xF43F5E, LV_OPA_COVER);  // Soft crimson on error
+        } else {
+            SetHaloColor(0x0284C7, LV_OPA_60);     // Calm ocean glow when idle/ready
+        }
+    }
+
+    void SetChatMessage(const char* role, const char* content) override {
+        SpiLcdDisplay::SetChatMessage(role, content);
+        DisplayLockGuard lock(this);
+        has_chat_text_ = (content != nullptr && content[0] != '\0');
+        UpdateClockVisibility();
+    }
+
+    void SetMediaOverlayActive(bool active) override {
+        SpiLcdDisplay::SetMediaOverlayActive(active);
+        DisplayLockGuard lock(this);
+        if (status_bar_) {
+            if (active) lv_obj_add_flag(status_bar_, LV_OBJ_FLAG_HIDDEN);
+            else lv_obj_clear_flag(status_bar_, LV_OBJ_FLAG_HIDDEN);
+        }
+        UpdateClockVisibility();
     }
 };
 
