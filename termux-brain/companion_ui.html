@@ -897,6 +897,14 @@ async function api(url, opts){
   const txt = await r.text();
   try { return JSON.parse(txt); } catch (e) { return {ok: r.ok, text: txt}; }
 }
+function postJson(url, payload){
+  return api(url, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(payload || {})
+  });
+}
+let isRefreshing = false;
 
 function switchTab(name, btn){
   currentTab = name;
@@ -1007,6 +1015,8 @@ function toggleFavOnly(){
 }
 
 async function refreshStatus(){
+  if (isRefreshing) return;
+  isRefreshing = true;
   try {
     const d = await api('/api/brain_status');
     const rb = d.robot || null;
@@ -1098,16 +1108,16 @@ async function refreshStatus(){
   } catch (e) {
     $('robot-pill').classList.add('off');
     $('robot-pill-txt').textContent = 'Mất kết nối';
+  } finally {
+    isRefreshing = false;
   }
-  refreshOledStatus();
-  refreshPcStatus();
+  if (currentTab === 'oled' || isOledLive) refreshOledStatus();
+  if (pcEnabled && currentTab === 'utils') refreshPcStatus();
   updateMiniBar();
 }
 
 async function robotCtrl(payload){
-  const d = await api('/api/robot_control', {
-    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)
-  });
+  const d = await postJson('/api/robot_control', payload);
   toast(d.message || (d.ok ? 'Đã gửi lệnh' : (d.error || 'Lỗi kết nối robot')));
   setTimeout(refreshStatus, 700);
 }
@@ -1526,10 +1536,7 @@ async function refreshPcStatus(){
 
 async function pcQuick(payload){
   try {
-    const d = await api('/api/pc_quick', {
-      method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify(payload)
-    });
+    const d = await postJson('/api/pc_quick', payload);
     toast(d.message || (d.ok ? 'Đã gửi lệnh tới PC' : (d.error || 'PC không phản hồi')));
   } catch (e) { toast('Lỗi gửi lệnh tới PC'); }
 }
@@ -1539,7 +1546,7 @@ async function updateAppFromGithub(){
   if (btn) btn.classList.add('disabled');
   toast('Đang kéo bản cập nhật từ GitHub...');
   try {
-    const d = await api('/api/update_app', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+    const d = await postJson('/api/update_app', {});
     toast(d.message || (d.ok ? 'Cập nhật thành công' : (d.error || 'Cập nhật thất bại')));
     setTimeout(refreshStatus, 2500);
   } catch (e) { toast('Lỗi cập nhật từ GitHub'); }
@@ -1592,14 +1599,14 @@ async function loadMcpConfig(){
 async function toggleMcpMaster(){
   const next = !mcpState.enabled;
   try {
-    const d = await api('/api/mcp_config', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({enabled: next})});
+    const d = await postJson('/api/mcp_config', {enabled: next});
     if (d && d.ok) { renderMcpConfig(d); toast(next ? 'Đã BẬT MCP Endpoint' : 'Đã TẮT MCP Endpoint'); }
   } catch (e) { toast('Lỗi cập nhật MCP'); }
 }
 async function togglePcEnabled(){
   const next = !pcEnabled;
   try {
-    const d = await api('/api/mcp_config', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({pc_enabled: next})});
+    const d = await postJson('/api/mcp_config', {pc_enabled: next});
     if (d && d.ok) {
       renderMcpConfig(d);
       refreshPcStatus();
@@ -1612,15 +1619,30 @@ async function toggleMcpGroup(gid){
   const cur = (mcpState.groups || []).find(g => g.id === gid);
   const next = cur ? !cur.enabled : true;
   try {
-    const d = await api('/api/mcp_config', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({group: gid, value: next})});
+    const d = await postJson('/api/mcp_config', {group: gid, value: next});
     if (d && d.ok) { renderMcpConfig(d); toast(`${cur ? cur.label : gid}: ${next ? 'BẬT' : 'TẮT'}`); }
   } catch (e) { toast('Lỗi cập nhật nhóm MCP'); }
 }
 
+let pollTimer = null;
+function startPolling(){
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = setInterval(() => { if (!document.hidden) refreshStatus(); }, 5000);
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    refreshStatus();
+    startPolling();
+  } else if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+});
+
 renderOledRecent();
 refreshStatus();
 loadMcpConfig();
-setInterval(refreshStatus, 5000);
+startPolling();
 </script>
 </body>
 </html>

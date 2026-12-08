@@ -356,6 +356,53 @@ def _build_ytdlp_cmd(query: str, mode: str) -> list[str]:
     return cmd
 
 
+def _tee_stream_to_cache(
+    src,
+    dst_pipe,
+    tmp_file: str,
+    final_file: str,
+    stop_event: threading.Event,
+) -> None:
+    """Forward yt-dlp stdout to ffmpeg stdin while teeing to a temp cache file."""
+    completed = False
+    try:
+        with open(tmp_file, "wb") as f:
+            while not stop_event.is_set():
+                chunk = src.read(32768)
+                if not chunk:
+                    completed = True
+                    break
+                f.write(chunk)
+                try:
+                    dst_pipe.write(chunk)
+                except BrokenPipeError:
+                    break
+    except Exception:
+        pass
+    finally:
+        for stream in (src, dst_pipe):
+            try:
+                stream.close()
+            except Exception:
+                pass
+        if (
+            completed
+            and not stop_event.is_set()
+            and os.path.exists(tmp_file)
+            and os.path.getsize(tmp_file) > 32 * 1024
+        ):
+            try:
+                os.replace(tmp_file, final_file)
+            except OSError:
+                pass
+        else:
+            try:
+                if os.path.exists(tmp_file):
+                    os.remove(tmp_file)
+            except OSError:
+                pass
+
+
 class _LocalStreamSession:
     """Manages one active Termux-local OLED/audio live-pipe session."""
 
@@ -399,6 +446,8 @@ class _LocalStreamSession:
     def stop(self) -> None:
         self.stop_event.set()
         self.done_event.set()
+        self.audio_ready_event.set()
+        self.first_frame_event.set()
         self._terminate_procs()
         if self._audio_server is not None:
             self._audio_server.stop()
@@ -570,44 +619,9 @@ class _LocalStreamSession:
                 stderr=subprocess.DEVNULL,
             )
             if tee_tmp_path and self._ytdlp_proc and self._ytdlp_proc.stdout and self._ff_proc.stdin:
-                # Tee yt-dlp stream to both ffmpeg stdin and local cache file simultaneously
-                def _tee_to_cache(src, dst_pipe, tmp_file, final_file) -> None:
-                    completed = False
-                    try:
-                        with open(tmp_file, "wb") as f:
-                            while not self.stop_event.is_set():
-                                chunk = src.read(32768)
-                                if not chunk:
-                                    completed = True
-                                    break
-                                f.write(chunk)
-                                try:
-                                    dst_pipe.write(chunk)
-                                except BrokenPipeError:
-                                    break
-                    except Exception:
-                        pass
-                    finally:
-                        for s in (src, dst_pipe):
-                            try:
-                                s.close()
-                            except Exception:
-                                pass
-                        if completed and not self.stop_event.is_set() and os.path.exists(tmp_file) and os.path.getsize(tmp_file) > 32 * 1024:
-                            try:
-                                os.replace(tmp_file, final_file)
-                            except OSError:
-                                pass
-                        else:
-                            try:
-                                if os.path.exists(tmp_file):
-                                    os.remove(tmp_file)
-                            except OSError:
-                                pass
-
                 threading.Thread(
-                    target=_tee_to_cache,
-                    args=(self._ytdlp_proc.stdout, self._ff_proc.stdin, tee_tmp_path, cached_mp4),
+                    target=_tee_stream_to_cache,
+                    args=(self._ytdlp_proc.stdout, self._ff_proc.stdin, tee_tmp_path, cached_mp4, self.stop_event),
                     daemon=True,
                 ).start()
             elif self._ytdlp_proc and self._ytdlp_proc.stdout:
