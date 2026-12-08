@@ -134,5 +134,36 @@ class TestRepeatModeAndLibraryFilter(unittest.TestCase):
         self.assertIn("reminder_tts.py", music_server.UPDATE_APP_FILES)
 
 
+class TestMultiRobotSwitcher(unittest.TestCase):
+    def test_register_select_rename_delete_robots(self):
+        with tempfile.TemporaryDirectory() as td:
+            rpath = os.path.join(td, "robots.json")
+            ippath = os.path.join(td, "last_robot_ip.txt")
+            with patch.object(music_server, "ROBOTS_PATH", rpath), \
+                 patch.object(music_server, "LAST_ROBOT_IP_PATH", ippath), \
+                 patch.object(music_server, "_ROBOTS", {}), \
+                 patch.object(music_server, "_LAST_ROBOT_IP", ""):
+                music_server._register_robot("192.168.103.169", {"display_mode": "clock", "ssid": "Mi 10S"})
+                music_server._register_robot("192.168.103.64", {"display_mode": "", "ssid": "Mi 10S"})
+                robots = music_server.list_robots()
+                types = {r["ip"]: r["type"] for r in robots}
+                self.assertEqual(types["192.168.103.169"], "oled")
+                self.assertEqual(types["192.168.103.64"], "lcd")
+
+                with patch.object(music_server, "_robot_request", return_value=(200, '{"ip":"192.168.103.64","ssid":"Mi 10S","display_mode":""}')):
+                    res = music_server.mutate_robots({"action": "select", "ip": "192.168.103.64"})
+                self.assertTrue(res["ok"])
+                self.assertEqual(music_server._LAST_ROBOT_IP, "192.168.103.64")
+
+                r_ren = music_server.mutate_robots({"action": "rename", "ip": "192.168.103.64", "name": "Moji Tròn"})
+                self.assertTrue(r_ren["ok"])
+                names = {r["ip"]: r["name"] for r in r_ren["robots"]}
+                self.assertEqual(names["192.168.103.64"], "Moji Tròn")
+
+                r_del = music_server.mutate_robots({"action": "delete", "ip": "192.168.103.169"})
+                self.assertTrue(r_del["ok"])
+                self.assertEqual(len(r_del["robots"]), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

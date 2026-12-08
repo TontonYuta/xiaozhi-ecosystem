@@ -99,6 +99,43 @@
   .status-pill .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); animation: pulseRing 2.2s infinite; }
   .status-pill.off { background: rgba(244,63,94,0.10); border-color: rgba(244,63,94,0.28); color: #fda4af; }
   .status-pill.off .dot { background: var(--danger); animation: none; }
+  .status-pill .chev { font-size: 10px; opacity: 0.75; margin-left: 1px; }
+
+  /* Multi-Robot Switcher Popover */
+  .rb-backdrop { position: fixed; inset: 0; z-index: 55; display: none; }
+  .rb-backdrop.open { display: block; }
+  .robot-menu {
+    position: fixed; top: calc(58px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
+    width: calc(100% - 28px); max-width: 492px; z-index: 60;
+    background: rgba(14,17,28,0.96); backdrop-filter: blur(22px);
+    border: 1px solid var(--border-strong); border-radius: var(--radius);
+    padding: 12px; box-shadow: 0 18px 48px rgba(0,0,0,0.62);
+    display: none;
+  }
+  .robot-menu.open { display: block; animation: fadeSlideUp .15s ease-out; }
+  .rb-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+  .rb-head span { font-size: 13px; font-weight: 700; color: var(--text); }
+  .rb-list { display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow-y: auto; }
+  .rb-item {
+    display: flex; align-items: center; gap: 10px; padding: 10px 11px;
+    border-radius: 11px; background: var(--surface-2); border: 1px solid var(--border);
+    cursor: pointer; transition: border-color .15s, background .15s;
+  }
+  .rb-item.active {
+    background: var(--accent-soft); border-color: rgba(56,189,248,0.5);
+    box-shadow: 0 0 14px rgba(14,165,233,0.16);
+  }
+  .rb-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--subtle); flex-shrink: 0; }
+  .rb-item.online .rb-dot { background: var(--ok); }
+  .rb-meta { min-width: 0; flex: 1; }
+  .rb-name { font-size: 13.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rb-ip { font-size: 11.5px; color: var(--muted); margin-top: 1px; }
+  .rb-tag {
+    font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px;
+    background: rgba(255,255,255,0.06); border: 1px solid var(--border); color: var(--muted);
+    text-transform: uppercase; flex-shrink: 0;
+  }
+  .rb-item.active .rb-tag { background: rgba(14,165,233,0.22); border-color: rgba(56,189,248,0.45); color: #7dd3fc; }
 
   /* Layout */
   .tab-panel { display: none; max-width: 520px; margin: 0 auto; padding: 12px 14px 0; }
@@ -550,10 +587,19 @@
         <small id="sub-header">Đang kết nối...</small>
       </div>
     </div>
-    <button type="button" class="status-pill" id="robot-pill" onclick="scanRobot()" title="Bấm để quét tìm Robot">
-      <span class="dot"></span><span id="robot-pill-txt">Đang quét</span>
+    <button type="button" class="status-pill" id="robot-pill" onclick="toggleRobotMenu()" title="Bấm để chuyển đổi hoặc quét Robot" aria-haspopup="menu" aria-expanded="false">
+      <span class="dot"></span><span id="robot-pill-txt">Đang quét</span><span class="chev" aria-hidden="true">▾</span>
     </button>
   </header>
+
+  <div class="rb-backdrop" id="rb-backdrop" onclick="closeRobotMenu()"></div>
+  <div class="robot-menu" id="robot-menu" role="menu" aria-label="Chuyển đổi Robot">
+    <div class="rb-head">
+      <span>Danh sách Robot</span>
+      <button type="button" class="btn sm primary" id="btn-scan-robots" onclick="scanRobot()">Quét mạng</button>
+    </div>
+    <div class="rb-list" id="robot-list"><div class="empty">Chưa có robot nào</div></div>
+  </div>
 
   <!-- TAB 1: ÂM NHẠC (Đang phát + Loa + Tìm kiếm thông minh + Kho nhạc + Radio cuộn ngang) -->
   <section id="tab-music" class="tab-panel active">
@@ -1087,12 +1133,16 @@ async function refreshStatus(){
   isRefreshing = true;
   try {
     const d = await api('/api/brain_status');
+    knownRobots = Array.isArray(d.robots) ? d.robots : [];
+    renderRobotList();
+    const activeRb = knownRobots.find(r => r.active) || knownRobots.find(r => r.ip === d.last_robot_ip) || null;
     const rb = d.robot || null;
     const pill = $('robot-pill');
     if (rb && rb.ip) {
       pill.classList.remove('off');
       $('robot-pill-txt').textContent = rb.state_label || 'Online';
-      $('sub-header').textContent = `${rb.ip}${rb.rssi ? ' • ' + rb.rssi + ' dBm' : ''}`;
+      const rbLabel = activeRb ? activeRb.name : rb.ip;
+      $('sub-header').textContent = activeRb ? `${rbLabel} • ${rb.ip}` : `${rb.ip}${rb.rssi ? ' • ' + rb.rssi + ' dBm' : ''}`;
       isRobotPlaying = !!rb.is_playing;
       currentPlayingTitle = rb.song_title || '';
       $('np-art').classList.toggle('playing', isRobotPlaying);
@@ -1560,11 +1610,73 @@ async function clearNotes(){
 }
 
 /* System & PC & MCP */
-async function scanRobot(){
-  toast('Đang quét tìm Robot...');
-  const d = await api('/api/scan_robot', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
-  toast(d.found ? `Đã thấy Robot (${d.ip})` : 'Chưa thấy Robot trong mạng');
+let knownRobots = [];
+
+function toggleRobotMenu(){
+  const menu = $('robot-menu');
+  const open = !menu.classList.contains('open');
+  menu.classList.toggle('open', open);
+  $('rb-backdrop').classList.toggle('open', open);
+  $('robot-pill').setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (open) renderRobotList();
+}
+function closeRobotMenu(){
+  $('robot-menu').classList.remove('open');
+  $('rb-backdrop').classList.remove('open');
+  $('robot-pill').setAttribute('aria-expanded', 'false');
+}
+function renderRobotList(){
+  const box = $('robot-list');
+  if (!box) return;
+  if (!knownRobots.length) {
+    box.innerHTML = '<div class="empty">Bấm "Quét mạng" để tìm các robot trên cùng Wi-Fi</div>';
+    return;
+  }
+  box.innerHTML = knownRobots.map(r => {
+    const tag = r.type === 'oled' ? 'OLED' : (r.type === 'lcd' ? 'Màn tròn' : 'ESP32');
+    const safeName = esc(r.name || r.ip);
+    const safeIp = esc(r.ip);
+    return `<div class="rb-item${r.active ? ' active' : ''}${r.online ? ' online' : ''}" onclick="selectRobot('${safeIp}')" role="menuitem">
+      <span class="rb-dot" aria-hidden="true"></span>
+      <div class="rb-meta">
+        <div class="rb-name">${safeName}${r.active ? ' ✓' : ''}</div>
+        <div class="rb-ip">${safeIp}</div>
+      </div>
+      <span class="rb-tag">${tag}</span>
+      <button type="button" class="icon-btn sq" onclick="event.stopPropagation();renameRobot('${safeIp}','${safeName.replace(/'/g, '&#39;')}')" aria-label="Đổi tên" title="Đổi tên">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+      </button>
+    </div>`;
+  }).join('');
+}
+async function selectRobot(ip){
+  closeRobotMenu();
+  toast(`Đang chuyển sang ${ip}...`);
+  const d = await api('/api/robots', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({action:'select', ip})});
+  if (Array.isArray(d.robots)) { knownRobots = d.robots; renderRobotList(); }
+  toast(d.message || d.error || 'Đã chuyển robot');
   refreshStatus();
+}
+async function renameRobot(ip, curName){
+  const next = prompt('Nhập tên mới cho robot:', curName || ip);
+  if (!next || !next.trim()) return;
+  const d = await api('/api/robots', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({action:'rename', ip, name: next.trim()})});
+  if (Array.isArray(d.robots)) { knownRobots = d.robots; renderRobotList(); }
+  toast(d.message || d.error || 'Đã đổi tên');
+  refreshStatus();
+}
+async function scanRobot(){
+  const btn = $('btn-scan-robots');
+  if (btn) { btn.disabled = true; btn.textContent = 'Đang quét...'; }
+  toast('Đang quét tìm các Robot trên mạng...');
+  try {
+    const d = await api('/api/robots', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({action:'scan'})});
+    if (Array.isArray(d.robots)) { knownRobots = d.robots; renderRobotList(); }
+    toast(d.message || d.error || (d.ok ? `Tìm thấy ${d.count || 1} robot` : 'Chưa thấy Robot trong mạng'));
+    refreshStatus();
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Quét mạng'; }
+  }
 }
 function rebootRobot(){
   if (!confirm('Khởi động lại Robot ESP32-S3?')) return;
