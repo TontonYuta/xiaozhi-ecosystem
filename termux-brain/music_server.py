@@ -53,7 +53,10 @@ UI_HTML_PATH = os.path.join(BASE_DIR, "companion_ui.html")
 NOTES_PATH = os.path.join(BASE_DIR, "notes.json")
 FAVORITES_PATH = os.path.join(CACHE_DIR, "favorites.json")
 LAST_ROBOT_IP_PATH = os.path.join(CACHE_DIR, "last_robot_ip.txt")
+ROBOTS_PATH = os.path.join(CACHE_DIR, "robots.json")
 ALARM_WAV = os.path.join(BASE_DIR, "alarm.wav")
+_ROBOTS_LOCK = threading.Lock()
+_ROBOTS: dict[str, dict] = {}
 _SCAN_LOCK = threading.Lock()
 _SCAN_IN_PROGRESS = False
 _LAST_SCAN_TS = 0.0
@@ -168,6 +171,99 @@ def _robot_request(ip: str, method: str, path: str, body_bytes: bytes | None = N
         raise last_exc or RuntimeError("robot connection failed")
 
 
+def _detect_robot_type(data: dict | None) -> str:
+    if not isinstance(data, dict):
+        return "unknown"
+    if data.get("display_mode") or data.get("eye_style") or data.get("clock_style"):
+        return "oled"
+    return "lcd"
+
+
+def _default_robot_name(ip: str, rtype: str) -> str:
+    suffix = ip.rsplit(".", 1)[-1] if "." in ip else ip
+    if rtype == "oled":
+        return f"Robot OLED (.{suffix})"
+    if rtype == "lcd":
+        return f"Robot Màn Tròn (.{suffix})"
+    return f"Robot (.{suffix})"
+
+
+def _save_robots() -> None:
+    tmp = ROBOTS_PATH + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(_ROBOTS, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, ROBOTS_PATH)
+    except OSError:
+        pass
+
+
+def _load_robots() -> None:
+    if not os.path.isfile(ROBOTS_PATH):
+        return
+    try:
+        with open(ROBOTS_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            with _ROBOTS_LOCK:
+                for ip, info in data.items():
+                    if re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", str(ip)) and isinstance(info, dict):
+                        _ROBOTS[ip] = {
+                            "ip": ip,
+                            "name": str(info.get("name") or _default_robot_name(ip, str(info.get("type") or "unknown"))),
+                            "type": str(info.get("type") or "unknown"),
+                            "custom_name": bool(info.get("custom_name", False)),
+                            "last_seen": float(info.get("last_seen") or 0),
+                        }
+    except Exception:
+        pass
+
+
+def _register_robot(ip: str, status_data: dict | None = None) -> dict | None:
+    if not ip or not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", ip):
+        return None
+    now = time.time()
+    detected = _detect_robot_type(status_data) if status_data is not None else "unknown"
+    with _ROBOTS_LOCK:
+        cur = _ROBOTS.get(ip)
+        if cur is None:
+            rtype = detected
+            cur = {
+                "ip": ip,
+                "name": _default_robot_name(ip, rtype),
+                "type": rtype,
+                "custom_name": False,
+                "last_seen": now if status_data is not None else 0.0,
+            }
+            _ROBOTS[ip] = cur
+        else:
+            if detected != "unknown" and cur.get("type") != detected:
+                cur["type"] = detected
+                if not cur.get("custom_name"):
+                    cur["name"] = _default_robot_name(ip, detected)
+            if status_data is not None:
+                cur["last_seen"] = now
+        _save_robots()
+        return dict(cur)
+
+
+def list_robots() -> list[dict]:
+    now = time.time()
+    with _ROBOTS_LOCK:
+        items = []
+        for ip, r in _ROBOTS.items():
+            items.append({
+                "ip": ip,
+                "name": r.get("name") or _default_robot_name(ip, r.get("type", "unknown")),
+                "type": r.get("type", "unknown"),
+                "active": ip == _LAST_ROBOT_IP,
+                "online": (now - float(r.get("last_seen") or 0)) < 120.0,
+                "last_seen": float(r.get("last_seen") or 0),
+            })
+    items.sort(key=lambda x: (0 if x["active"] else 1, -x["last_seen"], x["ip"]))
+    return items
+
+
 def _save_last_robot_ip(ip: str) -> None:
     global _LAST_ROBOT_IP
     if not ip:
@@ -183,11 +279,13 @@ def _save_last_robot_ip(ip: str) -> None:
 
 def _load_last_robot_ip() -> None:
     global _LAST_ROBOT_IP
+    _load_robots()
     if os.path.isfile(LAST_ROBOT_IP_PATH):
         try:
             ip = open(LAST_ROBOT_IP_PATH, encoding="utf-8").read().strip()
             if re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", ip):
                 _LAST_ROBOT_IP = ip
+                _register_robot(ip)
         except OSError:
             pass
 
@@ -241,19 +339,13 @@ def scan_for_robot(force: bool = False) -> dict | None:
             return None
         t0 = time.time()
         targets = [f"{p}.{i}" for p in prefixes for i in range(2, 255) if f"{p}.{i}" not in own_ips]
-        found_ip = None
-        found_data = None
-        stop_ev = threading.Event()
+        found_all: list[tuple[str, dict]] = []
 
         def _probe(ip: str):
-            if stop_ev.is_set():
-                return None
             try:
                 s = socket.create_connection((ip, 80), timeout=0.35)
                 s.close()
             except Exception:
-                return None
-            if stop_ev.is_set():
                 return None
             try:
                 conn = http.client.HTTPConnection(ip, 80, timeout=1.2)
@@ -262,7 +354,6 @@ def scan_for_robot(force: bool = False) -> dict | None:
                 txt = r.read().decode("utf-8", "ignore")
                 conn.close()
                 if r.status == 200 and '"free_sram_kb"' in txt and '"ssid"' in txt:
-                    stop_ev.set()
                     return ip, json.loads(txt)
             except Exception:
                 return None
@@ -271,15 +362,23 @@ def scan_for_robot(force: bool = False) -> dict | None:
         with concurrent.futures.ThreadPoolExecutor(max_workers=48) as ex:
             for res in ex.map(_probe, targets):
                 if res:
-                    found_ip, found_data = res
-                    break
+                    found_all.append(res)
 
-        if found_ip and found_data:
-            _save_last_robot_ip(found_ip)
-            _ROBOT_CACHE_DATA = found_data
+        if found_all:
+            for f_ip, f_data in found_all:
+                _register_robot(f_ip, f_data)
+            # Keep currently selected robot if it is online; otherwise pick the first found
+            chosen_ip, chosen_data = found_all[0]
+            for f_ip, f_data in found_all:
+                if f_ip == _LAST_ROBOT_IP:
+                    chosen_ip, chosen_data = f_ip, f_data
+                    break
+            _save_last_robot_ip(chosen_ip)
+            _ROBOT_CACHE_DATA = chosen_data
             _ROBOT_CACHE_TS = time.time()
-            print(f"[{_ts()}] [ROBOT AUTO-DISCOVERED] {found_ip} in {time.time()-t0:.2f}s", flush=True)
-            return found_data
+            ips_str = ", ".join(ip for ip, _ in found_all)
+            print(f"[{_ts()}] [ROBOT AUTO-DISCOVERED] {ips_str} in {time.time()-t0:.2f}s", flush=True)
+            return chosen_data
         print(f"[{_ts()}] [ROBOT SCAN] Not found on {prefixes} ({time.time()-t0:.2f}s)", flush=True)
         return None
     finally:
@@ -315,6 +414,7 @@ def _fetch_robot_status(force: bool = False) -> dict | None:
             if status == 200 and text:
                 data = json.loads(text)
                 _save_last_robot_ip(ip)
+                _register_robot(ip, data)
                 _ROBOT_CACHE_DATA = data
                 _ROBOT_CACHE_TS = time.time()
                 return data
@@ -967,6 +1067,82 @@ def handle_upload_mp3(filename: str, raw_bytes: bytes) -> dict:
                     pass
 
 
+def mutate_robots(payload: dict) -> dict:
+    global _LAST_ROBOT_IP, _ROBOT_CACHE_DATA, _ROBOT_CACHE_TS
+    action = str(payload.get("action", "")).strip().lower()
+    if action == "scan":
+        data = scan_for_robot(force=True)
+        robots = list_robots()
+        if data:
+            return {
+                "ok": True,
+                "ip": _LAST_ROBOT_IP,
+                "count": len(robots),
+                "robots": robots,
+                "message": f"Tìm thấy {len(robots)} robot trên mạng",
+            }
+        return {"ok": False, "count": len(robots), "robots": robots, "error": "Chưa tìm thấy Robot trên mạng hiện tại"}
+
+    if action == "select":
+        ip = str(payload.get("ip", "")).strip()
+        if not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", ip):
+            return {"ok": False, "error": "Địa chỉ IP robot không hợp lệ"}
+        _save_last_robot_ip(ip)
+        _ROBOT_CACHE_DATA = None
+        _ROBOT_CACHE_TS = 0.0
+        data = None
+        try:
+            st, txt = _robot_request(ip, "GET", "/api/status", None, timeout=2.0)
+            if st == 200 and txt:
+                data = json.loads(txt)
+                _ROBOT_CACHE_DATA = data
+                _ROBOT_CACHE_TS = time.time()
+        except Exception:
+            pass
+        entry = _register_robot(ip, data)
+        name = entry["name"] if entry else ip
+        return {
+            "ok": True,
+            "ip": ip,
+            "online": data is not None,
+            "robot": data,
+            "robots": list_robots(),
+            "message": f"Đã chuyển sang {name}" + ("" if data else " (đang offline)"),
+        }
+
+    if action == "rename":
+        ip = str(payload.get("ip", "")).strip()
+        name = str(payload.get("name", "")).strip()[:32]
+        if not ip or not name:
+            return {"ok": False, "error": "Thiếu IP hoặc tên robot"}
+        with _ROBOTS_LOCK:
+            if ip not in _ROBOTS:
+                return {"ok": False, "error": "Không tìm thấy robot trong danh sách"}
+            _ROBOTS[ip]["name"] = name
+            _ROBOTS[ip]["custom_name"] = True
+            _save_robots()
+        return {"ok": True, "robots": list_robots(), "message": f"Đã đổi tên thành {name}"}
+
+    if action == "delete":
+        ip = str(payload.get("ip", "")).strip()
+        with _ROBOTS_LOCK:
+            _ROBOTS.pop(ip, None)
+            _save_robots()
+        if _LAST_ROBOT_IP == ip:
+            rem = list_robots()
+            _LAST_ROBOT_IP = rem[0]["ip"] if rem else ""
+            _ROBOT_CACHE_DATA = None
+            _ROBOT_CACHE_TS = 0.0
+            try:
+                with open(LAST_ROBOT_IP_PATH, "w", encoding="utf-8") as f:
+                    f.write(_LAST_ROBOT_IP)
+            except OSError:
+                pass
+        return {"ok": True, "robots": list_robots(), "message": f"Đã xóa {ip} khỏi danh sách"}
+
+    return {"ok": False, "error": "action không hợp lệ"}
+
+
 def get_brain_status() -> dict:
     dedup_items, raw_count, total_bytes = _list_cached_items()
     robot = _fetch_robot_status()
@@ -988,6 +1164,7 @@ def get_brain_status() -> dict:
         "max_cache_mb": MAX_CACHE_BYTES // (1024 * 1024),
         "last_robot_ip": _LAST_ROBOT_IP,
         "robot": robot,
+        "robots": list_robots(),
         "playlist": pl_info,
         "uptime_sec": int(time.time() - _START_TIME),
         "cached_items": dedup_items[:40],
@@ -1000,7 +1177,7 @@ def clear_music_cache() -> dict:
     freed = 0
     with _STATE_LOCK:
         for name in os.listdir(CACHE_DIR):
-            if name in ("favorites.json", "query_index.json"):
+            if name in ("favorites.json", "query_index.json", "robots.json", "last_robot_ip.txt"):
                 continue
             full = os.path.join(CACHE_DIR, name)
             if not os.path.isfile(full):
@@ -1308,7 +1485,9 @@ def _udp_discovery_loop() -> None:
             if data.strip().startswith(b"XIAOZHI_MUSIC_DISCOVER"):
                 global _LAST_ROBOT_IP
                 if addr[0] not in ("127.0.0.1", "0.0.0.0"):
-                    _LAST_ROBOT_IP = addr[0]
+                    _register_robot(addr[0])
+                    if not _LAST_ROBOT_IP:
+                        _save_last_robot_ip(addr[0])
                 sock.sendto(reply, addr)
                 print(f"[{_ts()}] [UDP DISCOVERY] Replied to {addr[0]}:{addr[1]}", flush=True)
         except Exception:
@@ -1567,11 +1746,10 @@ class MusicHandler(BaseHTTPRequestHandler):
             self._send_json(stop_everything(), 200)
             return
         if path == "/api/scan_robot":
-            data = scan_for_robot(force=True)
-            if data and _LAST_ROBOT_IP:
-                self._send_json({"ok": True, "ip": _LAST_ROBOT_IP, "message": f"Đã tìm thấy Robot tại {_LAST_ROBOT_IP}"}, 200)
-            else:
-                self._send_json({"ok": False, "error": "Chưa tìm thấy Robot trên mạng hiện tại"}, 200)
+            self._send_json(mutate_robots({"action": "scan"}), 200)
+            return
+        if path == "/api/robots":
+            self._send_json(mutate_robots(self._read_json_body()), 200)
             return
         if path == "/api/playlist":
             self._send_json(control_playlist(self._read_json_body()), 200)
