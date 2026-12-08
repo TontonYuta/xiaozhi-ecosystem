@@ -17,6 +17,11 @@
 
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
+#include <esp_heap_caps.h>
+#include <esp_lvgl_port.h>
+#include <jpeg_decoder.h>
+#include <lwip/sockets.h>
+#include <atomic>
 #include <cstring>
 #include <ctime>
 #include <cstdio>
@@ -29,6 +34,9 @@ private:
     lv_obj_t* clock_label_ = nullptr;
     lv_timer_t* clock_timer_ = nullptr;
     bool has_chat_text_ = false;
+    std::atomic<bool> video_active_{false};
+    lv_obj_t* video_canvas_ = nullptr;
+    uint8_t* video_buf_ = nullptr;
 
     void UpdateClockVisibility() {
         if (!clock_label_) return;
@@ -221,6 +229,63 @@ public:
         }
         UpdateClockVisibility();
     }
+
+    bool IsLiveVideoActive() const override {
+        return video_active_.load();
+    }
+
+    void ShowVideoFrame(uint8_t* jpeg_data, size_t jpeg_len, void* work_buf, size_t work_len) {
+        if (!jpeg_data || jpeg_len < 128) return;
+        const size_t fb_size = DISPLAY_WIDTH * DISPLAY_HEIGHT * sizeof(uint16_t);
+        if (!video_buf_) {
+            video_buf_ = static_cast<uint8_t*>(heap_caps_malloc(fb_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+            if (!video_buf_) {
+                ESP_LOGE(TAG, "Failed to alloc PSRAM video framebuffer");
+                return;
+            }
+            memset(video_buf_, 0, fb_size);
+        }
+
+        esp_jpeg_image_cfg_t jcfg = {};
+        jcfg.indata = jpeg_data;
+        jcfg.indata_size = jpeg_len;
+        jcfg.outbuf = video_buf_;
+        jcfg.outbuf_size = fb_size;
+        jcfg.out_format = JPEG_IMAGE_FORMAT_RGB565;
+        jcfg.out_scale = JPEG_IMAGE_SCALE_0;
+        jcfg.flags.swap_color_bytes = 0;
+        jcfg.advanced.working_buffer = work_buf;
+        jcfg.advanced.working_buffer_size = work_len;
+
+        esp_jpeg_image_output_t out_img = {};
+        if (esp_jpeg_decode(&jcfg, &out_img) != ESP_OK) {
+            return;
+        }
+
+        if (lvgl_port_lock(100)) {
+            if (!video_canvas_ || !lv_obj_is_valid(video_canvas_)) {
+                video_canvas_ = lv_canvas_create(lv_layer_top());
+                lv_canvas_set_buffer(video_canvas_, video_buf_, DISPLAY_WIDTH, DISPLAY_HEIGHT, LV_COLOR_FORMAT_RGB565);
+                lv_obj_set_pos(video_canvas_, 0, 0);
+                lv_obj_set_size(video_canvas_, DISPLAY_WIDTH, DISPLAY_HEIGHT);
+                lv_obj_clear_flag(video_canvas_, LV_OBJ_FLAG_CLICKABLE);
+            }
+            video_active_.store(true);
+            lv_obj_invalidate(video_canvas_);
+            lvgl_port_unlock();
+        }
+    }
+
+    void StopVideo() {
+        video_active_.store(false);
+        if (lvgl_port_lock(200)) {
+            if (video_canvas_ && lv_obj_is_valid(video_canvas_)) {
+                lv_obj_del(video_canvas_);
+            }
+            video_canvas_ = nullptr;
+            lvgl_port_unlock();
+        }
+    }
 };
 
 class MovecallMojiESP32S3 : public WifiBoard {
@@ -299,6 +364,87 @@ public:
         InitializeGc9a01Display();
         InitializeButtons();
         GetBacklight()->RestoreBrightness();
+    }
+
+    void StartVideoReceiver() {
+        xTaskCreatePinnedToCore([](void* arg) {
+            auto* disp = static_cast<CustomLcdDisplay*>(arg);
+            constexpr size_t kMaxJpeg = 32 * 1024;
+            constexpr size_t kWorkBuf = 8 * 1024;
+            uint8_t* jpeg_buf = static_cast<uint8_t*>(heap_caps_malloc(kMaxJpeg, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+            uint8_t* work_buf = static_cast<uint8_t*>(heap_caps_malloc(kWorkBuf, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+            if (!jpeg_buf || !work_buf) {
+                ESP_LOGE(TAG, "PSRAM alloc failed for MJPEG video receiver");
+                vTaskDelete(nullptr);
+                return;
+            }
+
+            int srv = socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
+            if (srv < 0) {
+                vTaskDelete(nullptr);
+                return;
+            }
+            int opt = 1;
+            setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+            sockaddr_in addr = {};
+            addr.sin_family = AF_INET;
+            addr.sin_addr.s_addr = htonl(INADDR_ANY);
+            addr.sin_port = htons(8891);
+            if (bind(srv, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 || listen(srv, 1) != 0) {
+                ESP_LOGE(TAG, "TCP MJPEG bind/listen :8891 failed");
+                close(srv);
+                vTaskDelete(nullptr);
+                return;
+            }
+            ESP_LOGI(TAG, "Round LCD MJPEG TCP receiver listening on :8891");
+
+            auto recv_exact = [](int fd, uint8_t* dst, size_t n) -> bool {
+                size_t got = 0;
+                while (got < n) {
+                    int r = recv(fd, dst + got, n - got, 0);
+                    if (r <= 0) return false;
+                    got += static_cast<size_t>(r);
+                }
+                return true;
+            };
+
+            while (true) {
+                int cli = accept(srv, nullptr, nullptr);
+                if (cli < 0) {
+                    vTaskDelay(pdMS_TO_TICKS(100));
+                    continue;
+                }
+                struct timeval tv = { .tv_sec = 5, .tv_usec = 0 };
+                setsockopt(cli, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+                int nodelay = 1;
+                setsockopt(cli, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+
+                uint8_t hdr[8];
+                while (recv_exact(cli, hdr, 4)) {
+                    if (memcmp(hdr, "STOP", 4) == 0) {
+                        break;
+                    }
+                    if (memcmp(hdr, "MJPG", 4) != 0) {
+                        break;
+                    }
+                    if (!recv_exact(cli, hdr + 4, 4)) break;
+                    uint32_t flen = static_cast<uint32_t>(hdr[4]) |
+                                    (static_cast<uint32_t>(hdr[5]) << 8) |
+                                    (static_cast<uint32_t>(hdr[6]) << 16) |
+                                    (static_cast<uint32_t>(hdr[7]) << 24);
+                    if (flen == 0 || flen > kMaxJpeg) break;
+                    if (!recv_exact(cli, jpeg_buf, flen)) break;
+                    disp->ShowVideoFrame(jpeg_buf, flen, work_buf, kWorkBuf);
+                }
+                close(cli);
+                disp->StopVideo();
+            }
+        }, "lcd_mjpg_rx", 6144, display_, 1, nullptr, 0);
+    }
+
+    virtual void StartNetwork() override {
+        WifiBoard::StartNetwork();
+        StartVideoReceiver();
     }
 
     virtual Led* GetLed() override {

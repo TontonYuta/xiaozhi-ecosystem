@@ -1360,6 +1360,10 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
             if (cf != LV_COLOR_FORMAT_I1) {
                 Display* lcd  = display;
                 // ── LCD path: full MusicVisualizer (spectrum + music UI overlay) ──
+                if (lcd->IsLiveVideoActive()) {
+                    ESP_LOGI(TAG, "Skipping MusicVisualizer while live video is active");
+                    return;
+                }
                 if (!music_visualizer_) {
                     music_visualizer_ = std::make_unique<music::MusicVisualizer>();
                 }
