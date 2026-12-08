@@ -470,21 +470,24 @@ index 6e2c9aa..bd7b4a6 100644
          wifi_config_mode_ = true;
          EnterWifiConfigMode();
 diff --git a/main/boards/movecall-moji-esp32s3/movecall_moji_esp32s3.cc b/main/boards/movecall-moji-esp32s3/movecall_moji_esp32s3.cc
-index 6132977..71cc97e 100644
+index 6132977..7da9cea 100644
 --- a/main/boards/movecall-moji-esp32s3/movecall_moji_esp32s3.cc
 +++ b/main/boards/movecall-moji-esp32s3/movecall_moji_esp32s3.cc
-@@ -17,10 +17,153 @@
+@@ -17,10 +17,422 @@
  
  #include "driver/gpio.h"
  #include "driver/spi_master.h"
++#include "settings.h"
 +#include <esp_heap_caps.h>
 +#include <esp_lvgl_port.h>
 +#include <jpeg_decoder.h>
 +#include <lwip/sockets.h>
 +#include <atomic>
++#include <cmath>
 +#include <cstring>
 +#include <ctime>
 +#include <cstdio>
++#include <string>
  
  #define TAG "MovecallMojiESP32S3"
  
@@ -494,17 +497,283 @@ index 6132977..71cc97e 100644
 +    lv_obj_t* clock_label_ = nullptr;
 +    lv_timer_t* clock_timer_ = nullptr;
 +    bool has_chat_text_ = false;
++    bool is_busy_state_ = false;
++    std::string display_mode_ = "face";   // "face" | "clock"
++    std::string clock_style_  = "analog"; // "digital" | "minimal" | "analog" | "desk"
++    lv_obj_t* clock_root_ = nullptr;
++    lv_obj_t* ck_arc_ = nullptr;
++    lv_obj_t* ck_lbl1_ = nullptr;
++    lv_obj_t* ck_lbl2_ = nullptr;
++    lv_obj_t* ck_lbl3_ = nullptr;
++    lv_obj_t* ck_colon_ = nullptr;
++    lv_obj_t* ck_hand_h_ = nullptr;
++    lv_obj_t* ck_hand_m_ = nullptr;
++    lv_obj_t* ck_hand_s_ = nullptr;
++    lv_point_precise_t ck_pts_h_[2]{};
++    lv_point_precise_t ck_pts_m_[2]{};
++    lv_point_precise_t ck_pts_s_[2]{};
++    lv_point_precise_t ck_tick_pts_[12][2]{};
 +    std::atomic<bool> video_active_{false};
 +    lv_obj_t* video_canvas_ = nullptr;
 +    uint8_t* video_buf_ = nullptr;
 +
++    void DestroyClockFace() {
++        if (clock_root_ && lv_obj_is_valid(clock_root_)) {
++            lv_obj_del(clock_root_);
++        }
++        clock_root_ = nullptr;
++        ck_arc_ = nullptr;
++        ck_lbl1_ = nullptr;
++        ck_lbl2_ = nullptr;
++        ck_lbl3_ = nullptr;
++        ck_colon_ = nullptr;
++        ck_hand_h_ = nullptr;
++        ck_hand_m_ = nullptr;
++        ck_hand_s_ = nullptr;
++    }
++
++    void BuildClockFace() {
++        DestroyClockFace();
++        auto screen = lv_screen_active();
++        clock_root_ = lv_obj_create(screen);
++        lv_obj_remove_style_all(clock_root_);
++        lv_obj_set_size(clock_root_, DISPLAY_WIDTH, DISPLAY_HEIGHT);
++        lv_obj_set_pos(clock_root_, 0, 0);
++        lv_obj_set_style_bg_color(clock_root_, lv_color_black(), 0);
++        lv_obj_set_style_bg_opa(clock_root_, LV_OPA_COVER, 0);
++        lv_obj_clear_flag(clock_root_, LV_OBJ_FLAG_CLICKABLE);
++
++        if (clock_style_ == "digital") {
++            // Apple Watch Activity Ring Digital
++            ck_arc_ = lv_arc_create(clock_root_);
++            lv_obj_set_size(ck_arc_, 234, 234);
++            lv_obj_center(ck_arc_);
++            lv_arc_set_rotation(ck_arc_, 270);
++            lv_arc_set_bg_angles(ck_arc_, 0, 360);
++            lv_arc_set_range(ck_arc_, 0, 60);
++            lv_obj_remove_style(ck_arc_, nullptr, LV_PART_KNOB);
++            lv_obj_clear_flag(ck_arc_, LV_OBJ_FLAG_CLICKABLE);
++            lv_obj_set_style_bg_opa(ck_arc_, LV_OPA_TRANSP, 0);
++            lv_obj_set_style_arc_width(ck_arc_, 5, LV_PART_MAIN);
++            lv_obj_set_style_arc_color(ck_arc_, lv_color_hex(0x1E293B), LV_PART_MAIN);
++            lv_obj_set_style_arc_width(ck_arc_, 5, LV_PART_INDICATOR);
++            lv_obj_set_style_arc_color(ck_arc_, lv_color_hex(0x38BDF8), LV_PART_INDICATOR);
++            lv_obj_set_style_arc_rounded(ck_arc_, true, LV_PART_INDICATOR);
++
++            ck_lbl1_ = lv_label_create(clock_root_);
++            lv_obj_set_style_text_font(ck_lbl1_, &lv_font_montserrat_48, 0);
++            lv_obj_set_style_text_color(ck_lbl1_, lv_color_white(), 0);
++            lv_obj_align(ck_lbl1_, LV_ALIGN_CENTER, 0, -14);
++
++            ck_lbl2_ = lv_label_create(clock_root_);
++            lv_obj_set_style_text_font(ck_lbl2_, &lv_font_montserrat_22, 0);
++            lv_obj_set_style_text_color(ck_lbl2_, lv_color_hex(0x38BDF8), 0);
++            lv_obj_align(ck_lbl2_, LV_ALIGN_CENTER, 0, 28);
++
++            ck_lbl3_ = lv_label_create(clock_root_);
++            lv_obj_set_style_text_font(ck_lbl3_, &lv_font_montserrat_14, 0);
++            lv_obj_set_style_text_color(ck_lbl3_, lv_color_hex(0x94A3B8), 0);
++            lv_obj_align(ck_lbl3_, LV_ALIGN_CENTER, 0, 64);
++        } else if (clock_style_ == "minimal") {
++            // Pixel Watch Concentric Minimal
++            ck_arc_ = lv_arc_create(clock_root_);
++            lv_obj_set_size(ck_arc_, 234, 234);
++            lv_obj_center(ck_arc_);
++            lv_arc_set_bg_angles(ck_arc_, 0, 360);
++            lv_arc_set_angles(ck_arc_, 0, 0);
++            lv_obj_remove_style(ck_arc_, nullptr, LV_PART_KNOB);
++            lv_obj_remove_style(ck_arc_, nullptr, LV_PART_INDICATOR);
++            lv_obj_clear_flag(ck_arc_, LV_OBJ_FLAG_CLICKABLE);
++            lv_obj_set_style_bg_opa(ck_arc_, LV_OPA_TRANSP, 0);
++            lv_obj_set_style_arc_width(ck_arc_, 2, LV_PART_MAIN);
++            lv_obj_set_style_arc_color(ck_arc_, lv_color_hex(0x1E293B), LV_PART_MAIN);
++
++            ck_lbl3_ = lv_label_create(clock_root_);
++            lv_obj_set_style_text_font(ck_lbl3_, &lv_font_montserrat_14, 0);
++            lv_obj_set_style_text_color(ck_lbl3_, lv_color_hex(0x64748B), 0);
++            lv_obj_align(ck_lbl3_, LV_ALIGN_TOP_MID, 0, 22);
++
++            ck_lbl1_ = lv_label_create(clock_root_);
++            lv_obj_set_style_text_font(ck_lbl1_, &lv_font_montserrat_48, 0);
++            lv_obj_set_style_text_color(ck_lbl1_, lv_color_hex(0xF8FAFC), 0);
++            lv_obj_align(ck_lbl1_, LV_ALIGN_CENTER, 0, -24);
++
++            ck_lbl2_ = lv_label_create(clock_root_);
++            lv_obj_set_style_text_font(ck_lbl2_, &lv_font_montserrat_48, 0);
++            lv_obj_set_style_text_color(ck_lbl2_, lv_color_hex(0x38BDF8), 0);
++            lv_obj_align(ck_lbl2_, LV_ALIGN_CENTER, 0, 28);
++        } else if (clock_style_ == "desk") {
++            // Circular Neon Flip Clock
++            ck_arc_ = lv_arc_create(clock_root_);
++            lv_obj_set_size(ck_arc_, 234, 234);
++            lv_obj_center(ck_arc_);
++            lv_arc_set_bg_angles(ck_arc_, 0, 360);
++            lv_arc_set_angles(ck_arc_, 0, 0);
++            lv_obj_remove_style(ck_arc_, nullptr, LV_PART_KNOB);
++            lv_obj_remove_style(ck_arc_, nullptr, LV_PART_INDICATOR);
++            lv_obj_clear_flag(ck_arc_, LV_OBJ_FLAG_CLICKABLE);
++            lv_obj_set_style_bg_opa(ck_arc_, LV_OPA_TRANSP, 0);
++            lv_obj_set_style_arc_width(ck_arc_, 3, LV_PART_MAIN);
++            lv_obj_set_style_arc_color(ck_arc_, lv_color_hex(0x0284C7), LV_PART_MAIN);
++            lv_obj_set_style_arc_opa(ck_arc_, LV_OPA_50, LV_PART_MAIN);
++
++            ck_lbl3_ = lv_label_create(clock_root_);
++            lv_obj_set_style_text_font(ck_lbl3_, &lv_font_montserrat_14, 0);
++            lv_obj_set_style_text_color(ck_lbl3_, lv_color_hex(0x94A3B8), 0);
++            lv_obj_align(ck_lbl3_, LV_ALIGN_TOP_MID, 0, 28);
++
++            auto make_tile = [&](int x_off, lv_color_t txt_col) -> lv_obj_t* {
++                lv_obj_t* box = lv_obj_create(clock_root_);
++                lv_obj_remove_style_all(box);
++                lv_obj_set_size(box, 82, 74);
++                lv_obj_align(box, LV_ALIGN_CENTER, x_off, 0);
++                lv_obj_set_style_bg_color(box, lv_color_hex(0x0F172A), 0);
++                lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
++                lv_obj_set_style_radius(box, 12, 0);
++                lv_obj_set_style_border_width(box, 1, 0);
++                lv_obj_set_style_border_color(box, lv_color_hex(0x334155), 0);
++                lv_obj_t* lbl = lv_label_create(box);
++                lv_obj_set_style_text_font(lbl, &lv_font_montserrat_48, 0);
++                lv_obj_set_style_text_color(lbl, txt_col, 0);
++                lv_obj_center(lbl);
++                lv_obj_t* sep = lv_obj_create(box);
++                lv_obj_remove_style_all(sep);
++                lv_obj_set_size(sep, 80, 2);
++                lv_obj_center(sep);
++                lv_obj_set_style_bg_color(sep, lv_color_black(), 0);
++                lv_obj_set_style_bg_opa(sep, LV_OPA_70, 0);
++                return lbl;
++            };
++            ck_lbl1_ = make_tile(-49, lv_color_white());
++            ck_lbl2_ = make_tile(49, lv_color_hex(0x7DD3FC));
++
++            ck_colon_ = lv_label_create(clock_root_);
++            lv_obj_set_style_text_font(ck_colon_, &lv_font_montserrat_28, 0);
++            lv_obj_set_style_text_color(ck_colon_, lv_color_hex(0x38BDF8), 0);
++            lv_label_set_text(ck_colon_, ":");
++            lv_obj_align(ck_colon_, LV_ALIGN_CENTER, 0, -2);
++        } else {
++            // "analog" — Luxury Circular Analog Watch
++            const float cx = 120.0f, cy = 120.0f;
++            for (int i = 0; i < 12; ++i) {
++                float ang = (i * 30.0f - 90.0f) * 3.14159265f / 180.0f;
++                bool major = (i % 3 == 0);
++                float r_out = 113.0f;
++                float r_in  = major ? 99.0f : 104.0f;
++                ck_tick_pts_[i][0].x = cx + r_in * cosf(ang);
++                ck_tick_pts_[i][0].y = cy + r_in * sinf(ang);
++                ck_tick_pts_[i][1].x = cx + r_out * cosf(ang);
++                ck_tick_pts_[i][1].y = cy + r_out * sinf(ang);
++                lv_obj_t* tk = lv_line_create(clock_root_);
++                lv_line_set_points(tk, ck_tick_pts_[i], 2);
++                lv_obj_set_style_line_width(tk, major ? 3 : 2, 0);
++                lv_obj_set_style_line_color(tk, major ? lv_color_white() : lv_color_hex(0x475569), 0);
++                lv_obj_set_style_line_rounded(tk, true, 0);
++            }
++
++            ck_lbl3_ = lv_label_create(clock_root_);
++            lv_obj_set_style_text_font(ck_lbl3_, &lv_font_montserrat_14, 0);
++            lv_obj_set_style_text_color(ck_lbl3_, lv_color_hex(0x94A3B8), 0);
++            lv_obj_align(ck_lbl3_, LV_ALIGN_CENTER, 0, 50);
++
++            auto make_hand = [&](int w, lv_color_t col) -> lv_obj_t* {
++                lv_obj_t* ln = lv_line_create(clock_root_);
++                lv_obj_set_style_line_width(ln, w, 0);
++                lv_obj_set_style_line_color(ln, col, 0);
++                lv_obj_set_style_line_rounded(ln, true, 0);
++                return ln;
++            };
++            ck_hand_h_ = make_hand(5, lv_color_hex(0xF8FAFC));
++            ck_hand_m_ = make_hand(3, lv_color_hex(0x38BDF8));
++            ck_hand_s_ = make_hand(2, lv_color_hex(0xF43F5E));
++
++            lv_obj_t* cap = lv_obj_create(clock_root_);
++            lv_obj_remove_style_all(cap);
++            lv_obj_set_size(cap, 10, 10);
++            lv_obj_center(cap);
++            lv_obj_set_style_radius(cap, 5, 0);
++            lv_obj_set_style_bg_color(cap, lv_color_hex(0xF43F5E), 0);
++            lv_obj_set_style_bg_opa(cap, LV_OPA_COVER, 0);
++            lv_obj_set_style_border_width(cap, 2, 0);
++            lv_obj_set_style_border_color(cap, lv_color_white(), 0);
++        }
++        UpdateClockVisibility();
++    }
++
 +    void UpdateClockVisibility() {
-+        if (!clock_label_) return;
 +        time_t now = time(nullptr);
 +        struct tm ti {};
 +        localtime_r(&now, &ti);
 +        bool time_valid = (ti.tm_year + 1900) >= 2024;
-+        if (time_valid && !has_chat_text_ && !media_overlay_active_) {
++        bool want_full_clock = (display_mode_ == "clock") && !media_overlay_active_ && !video_active_.load() && !is_busy_state_;
++
++        if (want_full_clock) {
++            if (!clock_root_ || !lv_obj_is_valid(clock_root_)) {
++                BuildClockFace();
++            }
++            if (clock_root_) {
++                lv_obj_clear_flag(clock_root_, LV_OBJ_FLAG_HIDDEN);
++                lv_obj_move_foreground(clock_root_);
++            }
++            if (clock_label_) lv_obj_add_flag(clock_label_, LV_OBJ_FLAG_HIDDEN);
++
++            static const char* kDays[] = {"CN", "T2", "T3", "T4", "T5", "T6", "T7"};
++            char date_buf[24];
++            if (time_valid) {
++                snprintf(date_buf, sizeof(date_buf), "%s, %02d/%02d", kDays[ti.tm_wday % 7], ti.tm_mday, ti.tm_mon + 1);
++            } else {
++                snprintf(date_buf, sizeof(date_buf), "--/--");
++            }
++            if (ck_lbl3_) lv_label_set_text(ck_lbl3_, date_buf);
++
++            if (clock_style_ == "digital") {
++                char hm[8], ss[8];
++                snprintf(hm, sizeof(hm), "%02d:%02d", ti.tm_hour, ti.tm_min);
++                snprintf(ss, sizeof(ss), ":%02d", ti.tm_sec);
++                if (ck_lbl1_) lv_label_set_text(ck_lbl1_, hm);
++                if (ck_lbl2_) lv_label_set_text(ck_lbl2_, ss);
++                if (ck_arc_) lv_arc_set_value(ck_arc_, ti.tm_sec);
++            } else if (clock_style_ == "minimal") {
++                char hh[4], mm[4];
++                snprintf(hh, sizeof(hh), "%02d", ti.tm_hour);
++                snprintf(mm, sizeof(mm), "%02d", ti.tm_min);
++                if (ck_lbl1_) lv_label_set_text(ck_lbl1_, hh);
++                if (ck_lbl2_) lv_label_set_text(ck_lbl2_, mm);
++            } else if (clock_style_ == "desk") {
++                char hh[4], mm[4];
++                snprintf(hh, sizeof(hh), "%02d", ti.tm_hour);
++                snprintf(mm, sizeof(mm), "%02d", ti.tm_min);
++                if (ck_lbl1_) lv_label_set_text(ck_lbl1_, hh);
++                if (ck_lbl2_) lv_label_set_text(ck_lbl2_, mm);
++                if (ck_colon_) lv_obj_set_style_text_opa(ck_colon_, (ti.tm_sec % 2 == 0) ? LV_OPA_COVER : LV_OPA_30, 0);
++            } else {
++                // analog hands
++                const float cx = 120.0f, cy = 120.0f;
++                auto pt = [](float x, float y) -> lv_point_precise_t {
++                    return {static_cast<lv_value_precise_t>(lroundf(x)), static_cast<lv_value_precise_t>(lroundf(y))};
++                };
++                float a_h = (((ti.tm_hour % 12) + ti.tm_min / 60.0f) * 30.0f - 90.0f) * 3.14159265f / 180.0f;
++                float a_m = ((ti.tm_min + ti.tm_sec / 60.0f) * 6.0f - 90.0f) * 3.14159265f / 180.0f;
++                float a_s = (ti.tm_sec * 6.0f - 90.0f) * 3.14159265f / 180.0f;
++
++                ck_pts_h_[0] = pt(cx, cy);
++                ck_pts_h_[1] = pt(cx + 54.0f * cosf(a_h), cy + 54.0f * sinf(a_h));
++                ck_pts_m_[0] = pt(cx, cy);
++                ck_pts_m_[1] = pt(cx + 80.0f * cosf(a_m), cy + 80.0f * sinf(a_m));
++                ck_pts_s_[0] = pt(cx - 16.0f * cosf(a_s), cy - 16.0f * sinf(a_s));
++                ck_pts_s_[1] = pt(cx + 90.0f * cosf(a_s), cy + 90.0f * sinf(a_s));
++                if (ck_hand_h_) lv_line_set_points(ck_hand_h_, ck_pts_h_, 2);
++                if (ck_hand_m_) lv_line_set_points(ck_hand_m_, ck_pts_m_, 2);
++                if (ck_hand_s_) lv_line_set_points(ck_hand_s_, ck_pts_s_, 2);
++            }
++            return;
++        }
++
++        if (clock_root_ && lv_obj_is_valid(clock_root_)) {
++            lv_obj_add_flag(clock_root_, LV_OBJ_FLAG_HIDDEN);
++        }
++        if (!clock_label_) return;
++        if (time_valid && !has_chat_text_ && !media_overlay_active_ && !video_active_.load()) {
 +            char buf[8];
 +            snprintf(buf, sizeof(buf), "%02d:%02d", ti.tm_hour, ti.tm_min);
 +            lv_label_set_text(clock_label_, buf);
@@ -616,7 +885,7 @@ index 6132977..71cc97e 100644
 +            lv_obj_add_flag(clock_label_, LV_OBJ_FLAG_HIDDEN);
 +        }
 +        if (!clock_timer_) {
-+            clock_timer_ = lv_timer_create(ClockTimerCb, 5000, this);
++            clock_timer_ = lv_timer_create(ClockTimerCb, 1000, this);
 +        }
 +        if (ring_arc_) {
 +            lv_obj_move_foreground(ring_arc_);
@@ -627,14 +896,21 @@ index 6132977..71cc97e 100644
  public:
      CustomLcdDisplay(esp_lcd_panel_io_handle_t io_handle, 
                      esp_lcd_panel_handle_t panel_handle,
-@@ -32,11 +175,116 @@ public:
+@@ -32,11 +444,163 @@ public:
                      bool mirror_y,
                      bool swap_xy) 
          : SpiLcdDisplay(io_handle, panel_handle, width, height, offset_x, offset_y, mirror_x, mirror_y, swap_xy) {
++        {
++            Settings s("display", false);
++            std::string dm = s.GetString("disp_mode", "face");
++            std::string cs = s.GetString("clock_style", "analog");
++            if (dm == "clock" || dm == "face") display_mode_ = dm;
++            if (cs == "digital" || cs == "minimal" || cs == "analog" || cs == "desk") clock_style_ = cs;
++        }
 +        DisplayLockGuard lock(this);
 +        ApplyRoundUiStyle();
 +    }
- 
++
 +    ~CustomLcdDisplay() {
 +        if (clock_timer_) {
 +            lv_timer_delete(clock_timer_);
@@ -644,10 +920,7 @@ index 6132977..71cc97e 100644
 +
 +    void SetTheme(Theme* theme) override {
 +        SpiLcdDisplay::SetTheme(theme);
-         DisplayLockGuard lock(this);
--        // 由于屏幕是圆的，所以状态栏需要增加左右内边距
--        lv_obj_set_style_pad_left(status_bar_, LV_HOR_RES * 0.33, 0);
--        lv_obj_set_style_pad_right(status_bar_, LV_HOR_RES * 0.33, 0);
++        DisplayLockGuard lock(this);
 +        ApplyRoundUiStyle();
 +    }
 +
@@ -656,16 +929,59 @@ index 6132977..71cc97e 100644
 +        DisplayLockGuard lock(this);
 +        if (!status) return;
 +        if (strstr(status, "nghe") || strstr(status, "Nghe") || strstr(status, "Listening")) {
++            is_busy_state_ = true;
 +            SetHaloColor(0x10B981, LV_OPA_COVER);  // Vibrant emerald when listening
 +        } else if (strstr(status, "nói") || strstr(status, "Nói") || strstr(status, "Speaking")) {
++            is_busy_state_ = true;
 +            SetHaloColor(0x38BDF8, LV_OPA_COVER);  // Luminous cyan when speaking
 +        } else if (strstr(status, "kết nối") || strstr(status, "Kết nối") || strstr(status, "Khởi") || strstr(status, "Connect")) {
++            is_busy_state_ = false;
 +            SetHaloColor(0xF59E0B, LV_OPA_90);     // Warm amber when connecting
 +        } else if (strstr(status, "lỗi") || strstr(status, "Lỗi") || strstr(status, "Mất")) {
++            is_busy_state_ = false;
 +            SetHaloColor(0xF43F5E, LV_OPA_COVER);  // Soft crimson on error
 +        } else {
++            is_busy_state_ = false;
 +            SetHaloColor(0x0284C7, LV_OPA_60);     // Calm ocean glow when idle/ready
 +        }
++        UpdateClockVisibility();
++    }
++
++    const char* GetDisplayMode() const override { return display_mode_.c_str(); }
++    const char* GetClockStyle() const override { return clock_style_.c_str(); }
+ 
++    bool SetDisplayMode(const char* mode) override {
++        if (!mode) return false;
++        std::string m(mode);
++        if (m != "face" && m != "clock") return false;
++        display_mode_ = m;
++        {
++            Settings s("display", true);
++            s.SetString("disp_mode", display_mode_);
++        }
+         DisplayLockGuard lock(this);
+-        // 由于屏幕是圆的，所以状态栏需要增加左右内边距
+-        lv_obj_set_style_pad_left(status_bar_, LV_HOR_RES * 0.33, 0);
+-        lv_obj_set_style_pad_right(status_bar_, LV_HOR_RES * 0.33, 0);
++        if (display_mode_ == "clock") BuildClockFace();
++        else UpdateClockVisibility();
++        return true;
++    }
++
++    bool SetClockStyle(const char* style) override {
++        if (!style) return false;
++        std::string st(style);
++        if (st != "digital" && st != "minimal" && st != "analog" && st != "desk") return false;
++        clock_style_ = st;
++        display_mode_ = "clock";
++        {
++            Settings s("display", true);
++            s.SetString("clock_style", clock_style_);
++            s.SetString("disp_mode", display_mode_);
++        }
++        DisplayLockGuard lock(this);
++        BuildClockFace();
++        return true;
 +    }
 +
 +    void SetChatMessage(const char* role, const char* content) override {
@@ -747,7 +1063,7 @@ index 6132977..71cc97e 100644
      }
  };
  
-@@ -95,8 +343,8 @@ private:
+@@ -95,8 +659,8 @@ private:
          ESP_ERROR_CHECK(esp_lcd_panel_mirror(panel_handle, true, false));
          ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(panel_handle, true)); 
  
@@ -758,7 +1074,7 @@ index 6132977..71cc97e 100644
      }
  
      void InitializeButtons() {
-@@ -118,6 +366,87 @@ public:
+@@ -118,6 +682,87 @@ public:
          GetBacklight()->RestoreBrightness();
      }
  
@@ -3131,7 +3447,7 @@ index b949f74..d9b5c86 100644
      int blink_counter_ = 0;
      int blink_interval_ms_ = 0;
 diff --git a/main/ota_server.cc b/main/ota_server.cc
-index 2a6970d..fca1289 100644
+index 2a6970d..1d8b6f5 100644
 --- a/main/ota_server.cc
 +++ b/main/ota_server.cc
 @@ -6,12 +6,24 @@
@@ -3234,7 +3550,7 @@ index 2a6970d..fca1289 100644
    return ESP_OK;
  }
  
-@@ -912,4 +983,776 @@ esp_err_t OtaServer::HandleAssetsUpload(httpd_req_t* req) {
+@@ -912,4 +983,777 @@ esp_err_t OtaServer::HandleAssetsUpload(httpd_req_t* req) {
    return ESP_OK;
  }
  
@@ -3775,6 +4091,7 @@ index 2a6970d..fca1289 100644
 +  cJSON_AddStringToObject(root, "eye_style", display ? display->GetEyeStyle() : "");
 +  cJSON_AddStringToObject(root, "display_mode", display ? display->GetDisplayMode() : "");
 +  cJSON_AddStringToObject(root, "clock_style", display ? display->GetClockStyle() : "");
++  cJSON_AddStringToObject(root, "screen_type", (display && display->width() >= 200) ? "lcd" : "oled");
 +  auto* bl = board.GetBacklight();
 +  int brightness_val = bl ? static_cast<int>(bl->brightness()) : (display ? display->GetBrightness() : 80);
 +  cJSON_AddNumberToObject(root, "brightness", brightness_val);

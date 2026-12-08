@@ -1520,6 +1520,7 @@ esp_err_t OtaServer::HandleApiStatusGet(httpd_req_t* req) {
   cJSON_AddStringToObject(root, "eye_style", display ? display->GetEyeStyle() : "");
   cJSON_AddStringToObject(root, "display_mode", display ? display->GetDisplayMode() : "");
   cJSON_AddStringToObject(root, "clock_style", display ? display->GetClockStyle() : "");
+  cJSON_AddStringToObject(root, "screen_type", (display && display->width() >= 200) ? "lcd" : "oled");
   auto* bl = board.GetBacklight();
   int brightness_val = bl ? static_cast<int>(bl->brightness()) : (display ? display->GetBrightness() : 80);
   cJSON_AddNumberToObject(root, "brightness", brightness_val);
