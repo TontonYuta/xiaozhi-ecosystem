@@ -215,6 +215,10 @@ public:
             if (active) lv_obj_add_flag(status_bar_, LV_OBJ_FLAG_HIDDEN);
             else lv_obj_clear_flag(status_bar_, LV_OBJ_FLAG_HIDDEN);
         }
+        if (ring_arc_) {
+            if (active) lv_obj_add_flag(ring_arc_, LV_OBJ_FLAG_HIDDEN);
+            else lv_obj_clear_flag(ring_arc_, LV_OBJ_FLAG_HIDDEN);
+        }
         UpdateClockVisibility();
     }
 };
