@@ -379,9 +379,14 @@
   .icon-btn.del:hover { color: #fda4af; border-color: rgba(244,63,94,0.35); }
   .empty { text-align: center; color: var(--subtle); font-size: 12.5px; padding: 14px 6px; }
 
-  /* Color-Coded Radio Chips */
+  /* Color-Coded Radio Chips (Compact Single-Row Horizontal Scroll) */
+  .radio-strip {
+    display: flex; gap: 7px; overflow-x: auto; padding-bottom: 2px;
+    scrollbar-width: none; -ms-overflow-style: none;
+  }
+  .radio-strip::-webkit-scrollbar { display: none; }
   .chip.radio {
-    display: inline-flex; align-items: center; gap: 6px;
+    display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0;
     border-color: color-mix(in srgb, var(--rc, #0ea5e9) 34%, transparent);
     background: color-mix(in srgb, var(--rc, #0ea5e9) 10%, var(--surface-2));
   }
@@ -461,8 +466,15 @@
     box-shadow: 0 8px 24px rgba(0,0,0,0.45);
   }
   .mini-bar.show { display: flex; }
-  .mini-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex-shrink: 0; }
-  .mini-txt { min-width: 0; flex: 1; font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mini-eq { display: flex; align-items: flex-end; gap: 2px; height: 14px; flex-shrink: 0; }
+  .mini-eq i {
+    display: block; width: 2.5px; height: 100%; border-radius: 999px;
+    background: linear-gradient(180deg, #7dd3fc, #0ea5e9);
+    transform-origin: bottom; animation: eqBounce 0.85s ease-in-out infinite;
+  }
+  .mini-eq i:nth-child(2) { animation-delay: 0.2s; animation-duration: 0.68s; }
+  .mini-eq i:nth-child(3) { animation-delay: 0.38s; animation-duration: 1.0s; }
+  .mini-txt { min-width: 0; flex: 1; font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
 
   /* Bottom Tabbar */
   .tabbar {
@@ -508,8 +520,8 @@
     </button>
   </header>
 
-  <!-- TAB 1: ROBOT (Điều khiển hàng ngày: Loa, Màn hình, Đồng hồ, Đèn RGB, PC nhanh) -->
-  <section id="tab-home" class="tab-panel active">
+  <!-- TAB 1: ÂM NHẠC (Đang phát + Loa + Tìm kiếm thông minh + Kho nhạc + Radio cuộn ngang) -->
+  <section id="tab-music" class="tab-panel active">
     <div class="card" id="hero-card">
       <div class="pl-badge" id="pl-badge">Playlist</div>
       <div class="np-row">
@@ -535,6 +547,90 @@
         <input type="range" id="vol-slider" min="0" max="100" value="40" style="--p:40%" aria-label="Âm lượng loa robot" oninput="syncSliderFill(this);$('vol-val').textContent=this.value+'%'" onchange="setVolume(this.value)">
         <button type="button" class="step-btn" onclick="stepVolume(5)" aria-label="Tăng âm lượng">+</button>
         <span class="slider-val" id="vol-val">—</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2 class="card-title"><span class="accent-dot cyan"></span>Tìm &amp; Phát nhạc</h2>
+        <div class="seg compact" style="width:162px">
+          <button type="button" id="tgt-robot" class="active" onclick="setTarget('robot')">Robot</button>
+          <button type="button" id="tgt-phone" onclick="setTarget('phone')">Điện thoại</button>
+        </div>
+      </div>
+      <div class="input-row">
+        <input type="text" id="song-input" placeholder="Nhập tên bài hát hoặc dán link YouTube..." oninput="onSongInput()" onkeydown="if(event.key==='Enter')submitSongInput()">
+        <button type="button" class="btn primary" id="btn-song-go" onclick="submitSongInput()">Tìm</button>
+      </div>
+      <div class="list" id="search-results" style="margin-top:8px"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2 class="card-title"><span class="accent-dot violet"></span>Kho nhạc cá nhân</h2>
+        <span class="badge" id="cache-count">0 bài</span>
+      </div>
+      <div class="chips" style="margin-bottom:10px">
+        <button type="button" class="btn sm" onclick="playlistStart(false)">Phát hết</button>
+        <button type="button" class="btn sm" onclick="playlistStart(true)">Trộn bài</button>
+        <button type="button" class="btn sm" id="btn-fav-only" onclick="toggleFavOnly()">★ Yêu thích</button>
+        <label class="btn sm">Tải MP3<input type="file" id="mp3-file" accept="audio/*" style="display:none" onchange="uploadMp3(this)"></label>
+      </div>
+      <div class="input-row" style="margin-bottom:8px">
+        <input type="text" id="lib-filter" placeholder="Lọc theo tên bài hoặc ca sĩ..." oninput="renderLibrary()">
+      </div>
+      <div class="list" id="song-list"><div class="empty">Chưa có bài nào trong kho</div></div>
+    </div>
+
+    <div class="card" style="padding:12px 14px">
+      <div class="card-head" style="margin-bottom:8px">
+        <h2 class="card-title"><span class="accent-dot emerald"></span>Radio trực tiếp</h2>
+      </div>
+      <div class="radio-strip" id="radio-chips">
+        <button type="button" class="chip radio" data-station="VOV1" style="--rc:#f43f5e" onclick="playRadio('VOV1',this)">VOV1</button>
+        <button type="button" class="chip radio" data-station="VOV3" style="--rc:#0ea5e9" onclick="playRadio('VOV3',this)">VOV3</button>
+        <button type="button" class="chip radio" data-station="VOV_GT_HN" style="--rc:#f59e0b" onclick="playRadio('VOV_GT_HN',this)">VOV GT HN</button>
+        <button type="button" class="chip radio" data-station="HANOI90" style="--rc:#8b5cf6" onclick="playRadio('HANOI90',this)">FM90</button>
+        <button type="button" class="chip radio" data-station="LOFI" style="--rc:#10b981" onclick="playRadio('LOFI',this)">Lofi Chill</button>
+        <button type="button" class="chip radio" data-station="MRADIO" style="--rc:#ec4899" onclick="playRadio('MRADIO',this)">M Radio</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 2: OLED (Chiếu Video YouTube 128x64 + Màn hình, Đồng hồ, Độ sáng & Đèn RGB) -->
+  <section id="tab-oled" class="tab-panel">
+    <div class="card">
+      <div class="card-head">
+        <h2 class="card-title"><span class="accent-dot cyan"></span>Chiếu YouTube lên OLED 128×64</h2>
+        <span class="badge" id="oled-status-src">Rảnh</span>
+      </div>
+
+      <div class="oled-bar" id="oled-status-banner">
+        <div class="oled-bar-info">
+          <div class="oled-bar-title" id="oled-status-title">OLED đang rảnh</div>
+          <div class="oled-bar-sub" id="oled-status-sub">Tìm video YouTube bên dưới để chiếu</div>
+        </div>
+        <button type="button" class="btn sm danger" id="btn-oled-stop" onclick="stopOledVideo()" style="display:none">Dừng</button>
+      </div>
+
+      <div class="input-row" style="margin-bottom:8px">
+        <input type="text" id="oled-query" placeholder="Tìm video YouTube hoặc dán link..." oninput="onOledInput()" onkeydown="if(event.key==='Enter')submitOledInput()">
+        <button type="button" class="btn primary" id="btn-oled-go" onclick="submitOledInput()">Tìm</button>
+      </div>
+
+      <div class="seg compact" style="margin-bottom:8px">
+        <button type="button" id="vm-sync" class="active" onclick="setVideoMode('sync')">Hình + Tiếng</button>
+        <button type="button" id="vm-video" onclick="setVideoMode('video')">Chỉ hình OLED</button>
+      </div>
+
+      <div class="list" id="oled-search-results"></div>
+
+      <div id="oled-recent-wrap" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">
+        <div class="card-head" style="margin-bottom:8px">
+          <span style="font-size:12px;font-weight:700;color:var(--muted)">Vừa chiếu gần đây</span>
+          <button type="button" class="btn sm" id="btn-clear-recent" onclick="clearOledRecent()" style="display:none;height:26px;font-size:11px">Xóa</button>
+        </div>
+        <div class="list" id="oled-recent"><div class="empty">Chưa có video nào</div></div>
       </div>
     </div>
 
@@ -579,7 +675,10 @@
         <button type="button" class="sw rgb" id="sw-robot-led" role="switch" aria-checked="false" aria-label="Bật tắt đèn RGB" onclick="toggleRobotLed()"></button>
       </div>
     </div>
+  </section>
 
+  <!-- TAB 3: TIỆN ÍCH (Điều khiển nhanh PC + Nhắc việc + Ghi chú) -->
+  <section id="tab-utils" class="tab-panel">
     <div class="card" id="pc-quick-card">
       <div class="card-head">
         <h2 class="card-title"><span class="accent-dot violet"></span>Điều khiển nhanh PC</h2>
@@ -593,110 +692,10 @@
         <button type="button" class="btn sm danger" onclick="pcQuick({action:'power', target:'lock'})">Khóa</button>
       </div>
     </div>
-  </section>
 
-  <!-- TAB 2: GIẢI TRÍ (Nhạc & Radio | Video OLED 128x64) -->
-  <section id="tab-media" class="tab-panel">
-    <div class="seg" style="margin-bottom:12px">
-      <button type="button" id="sub-music" class="active" onclick="switchMediaSub('music')">Nhạc &amp; Radio</button>
-      <button type="button" id="sub-video" onclick="switchMediaSub('video')">Video OLED</button>
-    </div>
-
-    <!-- SUB-VIEW A: NHẠC & RADIO -->
-    <div id="media-music">
-      <div class="card">
-        <div class="card-head">
-          <h2 class="card-title">Tìm &amp; Phát nhạc</h2>
-          <div class="seg compact" style="width:168px">
-            <button type="button" id="tgt-robot" class="active" onclick="setTarget('robot')">Robot</button>
-            <button type="button" id="tgt-phone" onclick="setTarget('phone')">Điện thoại</button>
-          </div>
-        </div>
-        <div class="input-row">
-          <input type="text" id="song-input" placeholder="Tên bài hát hoặc link YouTube..." onkeydown="if(event.key==='Enter')searchSongs()">
-          <button type="button" class="btn" onclick="searchSongs()">Tìm</button>
-          <button type="button" class="btn primary" onclick="playSearch()">Phát</button>
-        </div>
-        <div class="list" id="search-results" style="margin-top:8px"></div>
-      </div>
-
-      <div class="card">
-        <div class="card-head">
-          <h2 class="card-title"><span class="accent-dot cyan"></span>Radio trực tiếp</h2>
-        </div>
-        <div class="chips" id="radio-chips">
-          <button type="button" class="chip radio" data-station="VOV1" style="--rc:#f43f5e" onclick="playRadio('VOV1',this)">VOV1</button>
-          <button type="button" class="chip radio" data-station="VOV3" style="--rc:#0ea5e9" onclick="playRadio('VOV3',this)">VOV3</button>
-          <button type="button" class="chip radio" data-station="VOV_GT_HN" style="--rc:#f59e0b" onclick="playRadio('VOV_GT_HN',this)">VOV GT HN</button>
-          <button type="button" class="chip radio" data-station="HANOI90" style="--rc:#8b5cf6" onclick="playRadio('HANOI90',this)">FM90</button>
-          <button type="button" class="chip radio" data-station="LOFI" style="--rc:#10b981" onclick="playRadio('LOFI',this)">Lofi Chill</button>
-          <button type="button" class="chip radio" data-station="MRADIO" style="--rc:#ec4899" onclick="playRadio('MRADIO',this)">M Radio</button>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-head">
-          <h2 class="card-title">Kho nhạc cá nhân</h2>
-          <span class="badge" id="cache-count">0 bài</span>
-        </div>
-        <div class="chips" style="margin-bottom:10px">
-          <button type="button" class="btn sm" onclick="playlistStart(false)">Phát hết</button>
-          <button type="button" class="btn sm" onclick="playlistStart(true)">Trộn bài</button>
-          <button type="button" class="btn sm" id="btn-fav-only" onclick="toggleFavOnly()">★ Yêu thích</button>
-          <label class="btn sm">Tải MP3<input type="file" id="mp3-file" accept="audio/*" style="display:none" onchange="uploadMp3(this)"></label>
-        </div>
-        <div class="input-row" style="margin-bottom:8px">
-          <input type="text" id="lib-filter" placeholder="Lọc theo tên bài hoặc ca sĩ..." oninput="renderLibrary()">
-        </div>
-        <div class="list" id="song-list"><div class="empty">Chưa có bài nào trong kho</div></div>
-      </div>
-    </div>
-
-    <!-- SUB-VIEW B: VIDEO OLED -->
-    <div id="media-video" style="display:none">
-      <div class="card">
-        <div class="card-head">
-          <h2 class="card-title">Chiếu YouTube lên OLED 128×64</h2>
-          <span class="badge" id="oled-status-src">Rảnh</span>
-        </div>
-
-        <div class="oled-bar" id="oled-status-banner">
-          <div class="oled-bar-info">
-            <div class="oled-bar-title" id="oled-status-title">OLED đang rảnh</div>
-            <div class="oled-bar-sub" id="oled-status-sub">Tìm video YouTube bên dưới để chiếu</div>
-          </div>
-          <button type="button" class="btn sm danger" id="btn-oled-stop" onclick="stopOledVideo()" style="display:none">Dừng</button>
-        </div>
-
-        <div class="input-row" style="margin-bottom:8px">
-          <input type="text" id="oled-query" placeholder="Tìm video YouTube hoặc dán link..." onkeydown="if(event.key==='Enter'){if(/^https?:\/\//i.test(this.value.trim()))startOledVideo();else searchOledVideos();}">
-          <button type="button" class="btn" onclick="searchOledVideos()">Tìm</button>
-          <button type="button" class="btn primary" onclick="startOledVideo()">Chiếu</button>
-        </div>
-
-        <div class="seg compact" style="margin-bottom:8px">
-          <button type="button" id="vm-sync" class="active" onclick="setVideoMode('sync')">Hình + Tiếng</button>
-          <button type="button" id="vm-video" onclick="setVideoMode('video')">Chỉ hình OLED</button>
-        </div>
-
-        <div class="list" id="oled-search-results"></div>
-      </div>
-
-      <div class="card">
-        <div class="card-head">
-          <h2 class="card-title">Vừa chiếu gần đây</h2>
-          <button type="button" class="btn sm" id="btn-clear-recent" onclick="clearOledRecent()" style="display:none">Xóa</button>
-        </div>
-        <div class="list" id="oled-recent"><div class="empty">Chưa có video nào</div></div>
-      </div>
-    </div>
-  </section>
-
-  <!-- TAB 3: NHẮC VIỆC & GHI CHÚ -->
-  <section id="tab-tasks" class="tab-panel">
     <div class="card">
       <div class="card-head">
-        <h2 class="card-title">Hẹn nhắc việc</h2>
+        <h2 class="card-title"><span class="accent-dot amber"></span>Hẹn nhắc việc</h2>
       </div>
       <div class="input-row" style="margin-bottom:8px">
         <input type="text" id="rem-msg" placeholder="Nội dung cần nhắc..." onkeydown="if(event.key==='Enter')addReminder()">
@@ -716,7 +715,7 @@
 
     <div class="card">
       <div class="card-head">
-        <h2 class="card-title">Ghi chú nhanh</h2>
+        <h2 class="card-title"><span class="accent-dot cyan"></span>Ghi chú nhanh</h2>
         <button type="button" class="btn sm" id="btn-clear-notes" onclick="clearNotes()" style="display:none">Xóa hết</button>
       </div>
       <div class="input-row" style="margin-bottom:8px">
@@ -785,28 +784,28 @@
     </div>
   </section>
 
-  <!-- FLOATING MINI-BAR (Only shown when music or OLED video is playing) -->
+  <!-- FLOATING MINI-BAR (Only shown when music or OLED video is playing on another tab) -->
   <div class="mini-bar" id="mini-bar">
-    <span class="mini-dot"></span>
-    <div class="mini-txt" id="mini-txt">Đang phát...</div>
+    <span class="mini-eq" aria-hidden="true"><i></i><i></i><i></i></span>
+    <div class="mini-txt" id="mini-txt" onclick="jumpToPlayingTab()">Đang phát...</div>
     <button type="button" class="btn sm danger" id="mini-stop" onclick="stopActivePlayback()">Dừng</button>
   </div>
 
   <nav class="tabbar" aria-label="Điều hướng chính">
     <div class="tabbar-inner">
-      <button type="button" class="tab-btn active" onclick="switchTab('home',this)">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="11" rx="4"/><path d="M12 8V4"/><circle cx="9" cy="13.5" r="1"/><circle cx="15" cy="13.5" r="1"/></svg>
-        <span>Robot</span>
-      </button>
-      <button type="button" class="tab-btn" onclick="switchTab('media',this)">
+      <button type="button" class="tab-btn active" data-tab="music" onclick="switchTab('music',this)">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
-        <span>Giải trí</span>
+        <span>Âm nhạc</span>
       </button>
-      <button type="button" class="tab-btn" onclick="switchTab('tasks',this)">
+      <button type="button" class="tab-btn" data-tab="oled" onclick="switchTab('oled',this)">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="14" rx="3"/><polygon points="10 8.5 15 11 10 13.5 10 8.5" fill="currentColor" stroke="none"/><line x1="8" y1="21" x2="16" y2="21"/></svg>
+        <span>OLED</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="utils" onclick="switchTab('utils',this)">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
-        <span>Nhắc việc</span>
+        <span>Tiện ích</span>
       </button>
-      <button type="button" class="tab-btn" onclick="switchTab('sys',this)">
+      <button type="button" class="tab-btn" data-tab="sys" onclick="switchTab('sys',this)">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         <span>Cài đặt</span>
       </button>
@@ -817,7 +816,7 @@
 
 <script>
 const $ = id => document.getElementById(id);
-let currentTab = 'home';
+let currentTab = 'music';
 let playTarget = 'robot';
 let videoMode = 'sync';
 let currentVolume = 40;
@@ -901,31 +900,46 @@ function switchTab(name, btn){
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
   const target = $('tab-' + name);
   if (target) target.classList.add('active');
-  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-  if (btn) btn.classList.add('active');
-  if (name === 'tasks') { loadReminders(); loadNotes(); }
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', btn ? b === btn : b.dataset.tab === name));
+  if (name === 'oled') { refreshOledStatus(); }
+  if (name === 'utils') { loadReminders(); loadNotes(); refreshPcStatus(); }
   if (name === 'sys') { loadMcpConfig(); }
   updateMiniBar();
 }
 
-function switchMediaSub(sub){
-  $('sub-music').classList.toggle('active', sub === 'music');
-  $('sub-video').classList.toggle('active', sub === 'video');
-  $('media-music').style.display = sub === 'music' ? 'block' : 'none';
-  $('media-video').style.display = sub === 'video' ? 'block' : 'none';
-  if (sub === 'video') refreshOledStatus();
+function isUrlText(v){ return /^https?:\/\//i.test(String(v || '').trim()); }
+function onSongInput(){
+  const btn = $('btn-song-go');
+  if (btn) btn.textContent = isUrlText($('song-input').value) ? 'Phát' : 'Tìm';
+}
+function submitSongInput(){
+  if (isUrlText($('song-input').value)) playSearch();
+  else searchSongs();
+}
+function onOledInput(){
+  const btn = $('btn-oled-go');
+  if (btn) btn.textContent = isUrlText($('oled-query').value) ? 'Chiếu' : 'Tìm';
+}
+function submitOledInput(){
+  if (isUrlText($('oled-query').value)) startOledVideo();
+  else searchOledVideos();
 }
 
 function updateMiniBar(){
-  const show = (isOledLive || isRobotPlaying) && currentTab !== 'home';
+  const onSourceTab = (isOledLive && currentTab === 'oled') || (!isOledLive && isRobotPlaying && currentTab === 'music');
+  const show = (isOledLive || isRobotPlaying) && !onSourceTab;
   const bar = $('mini-bar');
   bar.classList.toggle('show', show);
   document.body.classList.toggle('has-mini', show);
   if (show) {
     $('mini-txt').textContent = isOledLive
       ? `OLED: ${currentOledTitle || 'Đang chiếu video'}`
-      : `Đang phát: ${currentPlayingTitle || 'Âm thanh'}`;
+      : `${currentPlayingTitle || 'Đang phát âm thanh'}`;
   }
+}
+
+function jumpToPlayingTab(){
+  switchTab(isOledLive ? 'oled' : 'music');
 }
 
 async function stopActivePlayback(){
