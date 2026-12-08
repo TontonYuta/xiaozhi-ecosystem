@@ -1520,7 +1520,9 @@ esp_err_t OtaServer::HandleApiStatusGet(httpd_req_t* req) {
   cJSON_AddStringToObject(root, "eye_style", display ? display->GetEyeStyle() : "");
   cJSON_AddStringToObject(root, "display_mode", display ? display->GetDisplayMode() : "");
   cJSON_AddStringToObject(root, "clock_style", display ? display->GetClockStyle() : "");
-  cJSON_AddNumberToObject(root, "brightness", display ? display->GetBrightness() : 80);
+  auto* bl = board.GetBacklight();
+  int brightness_val = bl ? static_cast<int>(bl->brightness()) : (display ? display->GetBrightness() : 80);
+  cJSON_AddNumberToObject(root, "brightness", brightness_val);
   auto* led = board.GetLed();
   cJSON_AddBoolToObject(root, "led_enabled", led ? led->IsEnabled() : false);
 
@@ -1703,9 +1705,18 @@ esp_err_t OtaServer::HandleApiControlPost(httpd_req_t* req) {
     cJSON* j_br = cJSON_GetObjectItem(root, "brightness");
     int pct = cJSON_IsNumber(j_br) ? std::clamp(j_br->valueint, 0, 100) : 80;
     cJSON_Delete(root);
-    auto* display = Board::GetInstance().GetDisplay();
-    if (!display || !display->SetBrightness(pct)) {
-      httpd_resp_sendstr(req, "{\"success\":false,\"message\":\"Không thể chỉnh độ sáng OLED\"}");
+    auto& board = Board::GetInstance();
+    auto* display = board.GetDisplay();
+    auto* bl = board.GetBacklight();
+    bool ok = false;
+    if (display && display->SetBrightness(pct)) {
+      ok = true;
+    } else if (bl) {
+      bl->SetBrightness(static_cast<uint8_t>(pct), true);
+      ok = true;
+    }
+    if (!ok) {
+      httpd_resp_sendstr(req, "{\"success\":false,\"message\":\"Không thể chỉnh độ sáng màn hình\"}");
       return ESP_OK;
     }
     char resp[128];
