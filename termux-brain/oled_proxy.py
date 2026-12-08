@@ -185,6 +185,7 @@ def _pc_enabled() -> bool:
 def start_oled_video_from_app(
     body: dict,
     robot_ip: str | None = None,
+    target_type: str = "oled",
 ) -> tuple[int, dict]:
     """Forward dynamic YouTube/video OLED stream request from Companion App.
 
@@ -208,7 +209,11 @@ def start_oled_video_from_app(
     contrast = _parse_contrast(body.get("contrast"), default=1.35)
     effective_robot_ip = (robot_ip or str(body.get("robot_ip") or "")).strip()
 
-    if not _pc_enabled():
+    effective_target_type = str(body.get("target_type") or target_type or "oled").strip().lower()
+    if effective_target_type not in ("oled", "lcd"):
+        effective_target_type = "oled"
+
+    if not _pc_enabled() or effective_target_type == "lcd":
         return oled_local_worker.start_local_stream(
             query=query,
             robot_ip=effective_robot_ip,
@@ -217,6 +222,7 @@ def start_oled_video_from_app(
             contrast=contrast,
             preset=preset,
             title=title,
+            target_type=effective_target_type,
         )
 
     payload = {
