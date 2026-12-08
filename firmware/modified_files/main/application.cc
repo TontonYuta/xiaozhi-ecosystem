@@ -1410,9 +1410,9 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
                 }
 
                 const bool full64 = (oled->height() >= 64);
-                const int title_h = full64 ? 16 : 0;
-                const int spec_y  = full64 ? 17 : 0;
-                const int spec_h  = full64 ? 28 : oled->height();
+                const int title_h = full64 ? 17 : 0;
+                const int spec_y  = full64 ? 18 : 0;
+                const int spec_h  = full64 ? 27 : oled->height();
 
                 auto fold_vietnamese_ascii = [](const std::string& in) -> std::string {
                     static const struct { const char* utf8; char ascii; } kMap[] = {
@@ -1447,7 +1447,11 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
                     for (size_t i = 0; i < in.size();) {
                         unsigned char c = static_cast<unsigned char>(in[i]);
                         if (c < 0x80) {
-                            if (c >= 0x20 && c <= 0x7E) out.push_back(static_cast<char>(c));
+                            if (c == '_' || c == '|') {
+                                if (!out.empty() && out.back() != ' ') out.push_back(' ');
+                            } else if (c >= 0x20 && c <= 0x7E) {
+                                out.push_back(static_cast<char>(c));
+                            }
                             ++i;
                             continue;
                         }
@@ -1475,7 +1479,19 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
                         if (ch == ' ' && (clean.empty() || clean.back() == ' ')) continue;
                         clean.push_back(ch);
                     }
-                    while (!clean.empty() && clean.back() == ' ') clean.pop_back();
+                    // Strip common noisy YouTube suffixes for cleaner OLED display
+                    static const char* kNoise[] = {
+                        "(Official Music Video)", "(MV Official)", "(Official MV)",
+                        "(Official Video)", "(Official Audio)", "Official Music Video",
+                        "OFFICIAL MV", "Official MV", "MV Official"
+                    };
+                    for (const char* tag : kNoise) {
+                        size_t pos = clean.find(tag);
+                        if (pos != std::string::npos) {
+                            clean.erase(pos, strlen(tag));
+                        }
+                    }
+                    while (!clean.empty() && (clean.back() == ' ' || clean.back() == '-')) clean.pop_back();
                     return clean;
                 };
 

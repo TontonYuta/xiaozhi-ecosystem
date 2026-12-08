@@ -1,5 +1,5 @@
 diff --git a/main/application.cc b/main/application.cc
-index f43d822..ba3b47e 100644
+index f43d822..5b88952 100644
 --- a/main/application.cc
 +++ b/main/application.cc
 @@ -525,7 +525,9 @@ void Application::Start() {
@@ -63,7 +63,7 @@ index f43d822..ba3b47e 100644
          auto cf = lv_display_get_color_format(disp);
  
          if (new_state == AudioPlayerState::Playing) {
-@@ -1387,41 +1404,241 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
+@@ -1387,41 +1404,257 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
                  ESP_LOGI(TAG, "MusicVisualizer started for LCD display with status bar height %d", status_h);
              } else {
                  Display* oled  = display;
@@ -82,9 +82,9 @@ index f43d822..ba3b47e 100644
 -                    lvgl_port_unlock();
 -                }
 +                const bool full64 = (oled->height() >= 64);
-+                const int title_h = full64 ? 16 : 0;
-+                const int spec_y  = full64 ? 17 : 0;
-+                const int spec_h  = full64 ? 28 : oled->height();
++                const int title_h = full64 ? 17 : 0;
++                const int spec_y  = full64 ? 18 : 0;
++                const int spec_h  = full64 ? 27 : oled->height();
 +
 +                auto fold_vietnamese_ascii = [](const std::string& in) -> std::string {
 +                    static const struct { const char* utf8; char ascii; } kMap[] = {
@@ -119,7 +119,11 @@ index f43d822..ba3b47e 100644
 +                    for (size_t i = 0; i < in.size();) {
 +                        unsigned char c = static_cast<unsigned char>(in[i]);
 +                        if (c < 0x80) {
-+                            if (c >= 0x20 && c <= 0x7E) out.push_back(static_cast<char>(c));
++                            if (c == '_' || c == '|') {
++                                if (!out.empty() && out.back() != ' ') out.push_back(' ');
++                            } else if (c >= 0x20 && c <= 0x7E) {
++                                out.push_back(static_cast<char>(c));
++                            }
 +                            ++i;
 +                            continue;
 +                        }
@@ -147,7 +151,19 @@ index f43d822..ba3b47e 100644
 +                        if (ch == ' ' && (clean.empty() || clean.back() == ' ')) continue;
 +                        clean.push_back(ch);
 +                    }
-+                    while (!clean.empty() && clean.back() == ' ') clean.pop_back();
++                    // Strip common noisy YouTube suffixes for cleaner OLED display
++                    static const char* kNoise[] = {
++                        "(Official Music Video)", "(MV Official)", "(Official MV)",
++                        "(Official Video)", "(Official Audio)", "Official Music Video",
++                        "OFFICIAL MV", "Official MV", "MV Official"
++                    };
++                    for (const char* tag : kNoise) {
++                        size_t pos = clean.find(tag);
++                        if (pos != std::string::npos) {
++                            clean.erase(pos, strlen(tag));
++                        }
++                    }
++                    while (!clean.empty() && (clean.back() == ' ' || clean.back() == '-')) clean.pop_back();
 +                    return clean;
 +                };
 +
@@ -319,7 +335,7 @@ index f43d822..ba3b47e 100644
              }
          } else if (old_state == AudioPlayerState::Playing &&
                     (new_state == AudioPlayerState::Idle ||
-@@ -1431,6 +1648,19 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
+@@ -1431,6 +1664,19 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
              }
              if (oled_spectrum_mgr_) {
                  oled_spectrum_mgr_->Stop();
@@ -2191,6 +2207,55 @@ index 617e753..fa55379 100644
  }
  
  /* ================================================================== */
+diff --git a/main/features/spectrum/spectrum_renderer.cc b/main/features/spectrum/spectrum_renderer.cc
+index 3a3f350..43d754d 100644
+--- a/main/features/spectrum/spectrum_renderer.cc
++++ b/main/features/spectrum/spectrum_renderer.cc
+@@ -199,9 +199,11 @@ void SpectrumRenderer::Render(const float* power_spectrum, int spectrum_size) {
+         std::fill_n(static_cast<uint16_t*>(canvas_buffer_), w * h, COLOR_BLACK);
+     }
+ 
+-    // ---- 4. Draw bars (skip DC bar at index 0) ----
++    // ---- 4. Draw bars (skip DC bar at index 0; center horizontally on monochrome OLED) ----
++    const int drawn_bars = std::max(1, bar_total - 1);
++    const int x_offset   = config_.monochrome ? std::max(0, (w - drawn_bars * bar_width) / 2) : 0;
+     for (int k = 1; k < bar_total; k++) {
+-        int x_pos = bar_width * (k - 1);
++        int x_pos = x_offset + bar_width * (k - 1);
+         float mag = (magnitude[k] - MIN_DB) / (MAX_DB - MIN_DB);
+         mag = std::max(0.0f, std::min(1.0f, mag));
+ 
+@@ -248,8 +250,8 @@ void SpectrumRenderer::DrawBar(int x, int y, int bar_width, int bar_height,
+     const int start_x = (block_x_size + block_space) / 2 + x;
+     const int h = config_.canvas_height;
+ 
+-    // ---- Falling-block animation ----
+-    if (bar_index < static_cast<int>(current_heights_.size())) {
++    // ---- Falling-block animation (color LCD only; omitted on compact 1-bit OLED to avoid floating dashes) ----
++    if (!config_.monochrome && bar_index < static_cast<int>(current_heights_.size())) {
+         if (current_heights_[bar_index] < bar_height) {
+             current_heights_[bar_index] = bar_height;
+             falling_colors_[bar_index]  = COLOR_BLUE;
+@@ -260,16 +262,11 @@ void SpectrumRenderer::DrawBar(int x, int y, int bar_width, int bar_height,
+             if (current_heights_[bar_index] > (block_y_size + block_space)) {
+                 uint32_t now = esp_timer_get_time() / 1000;
+                 if (now - last_flash_time_[bar_index] > 80) {
+-                    falling_colors_[bar_index]  = config_.monochrome ? 0xFFFF : GetRandomColor();
++                    falling_colors_[bar_index]  = GetRandomColor();
+                     last_flash_time_[bar_index] = now;
+                 }
+-                if (config_.monochrome) {
+-                    DrawBlockMono(start_x, h - current_heights_[bar_index],
+-                                  block_x_size, block_y_size);
+-                } else {
+-                    DrawBlock(start_x, h - current_heights_[bar_index],
+-                              block_x_size, block_y_size, falling_colors_[bar_index]);
+-                }
++                DrawBlock(start_x, h - current_heights_[bar_index],
++                          block_x_size, block_y_size, falling_colors_[bar_index]);
+             }
+         }
+     }
 diff --git a/main/led/led.h b/main/led/led.h
 index 251fd6a..ec61b0f 100644
 --- a/main/led/led.h
