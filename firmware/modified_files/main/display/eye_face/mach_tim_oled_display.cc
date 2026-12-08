@@ -530,6 +530,13 @@ void MachTimOledDisplay::SetMediaOverlayActive(bool active) {
     }
 
     if (!active) {
+        if (video_active_) {
+            DisplayLockGuard lock(this);
+            if (video_canvas_ != nullptr) {
+                lv_obj_move_foreground(video_canvas_);
+            }
+            return;
+        }
         ApplyLayout();
         DisplayLockGuard lock(this);
         if (anim_timer_ != nullptr) {
@@ -555,7 +562,8 @@ void MachTimOledDisplay::ShowVideoFrame(const uint8_t* data, size_t len) {
         }
         memset(video_buffer_, 0, buf_size);
 
-        video_canvas_ = lv_canvas_create(lv_screen_active());
+        // Put video_canvas_ on lv_layer_top() so FFT music spectrum & status bar NEVER draw over video
+        video_canvas_ = lv_canvas_create(lv_layer_top());
         lv_canvas_set_buffer(video_canvas_, video_buffer_, kVideoW, kVideoH, LV_COLOR_FORMAT_I1);
         lv_obj_set_size(video_canvas_, kVideoW, kVideoH);
         lv_obj_set_pos(video_canvas_, 0, 0);
@@ -576,9 +584,9 @@ void MachTimOledDisplay::ShowVideoFrame(const uint8_t* data, size_t len) {
             lv_timer_pause(clock_timer_);
         }
         lv_obj_remove_flag(video_canvas_, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_move_foreground(video_canvas_);
     }
 
+    lv_obj_move_foreground(video_canvas_);
     uint8_t* dst = static_cast<uint8_t*>(video_buffer_) + 8;  // skip I1 palette
     memcpy(dst, data, kVideoFrameBytes);
     lv_obj_invalidate(video_canvas_);

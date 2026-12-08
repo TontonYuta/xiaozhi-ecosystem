@@ -33,11 +33,11 @@ MAGIC_FRAME = b"XZV1"
 MAGIC_STOP = b"XZV0"
 
 ANTI_CRACKLE_AF = "highpass=f=180,volume=-4dB,alimiter=limit=0.85"
-PREBUFFER_BYTES = 48 * 1024  # 48 KB (~6s of 64kbps mono MP3 for fast startup)
+PREBUFFER_BYTES = 16 * 1024  # 16 KB (~2s of 64kbps mono MP3 for instant startup)
 DEFAULT_FPS = 18
 DEFAULT_CONTRAST = 1.35
 DEFAULT_PRESET = "detail"  # "detail" (Floyd-Steinberg dither) or "anime" (crisp edges)
-SYNC_AUDIO_HOLD_S = 1.4  # Calibrated A/V sync hold after robot starts buffering MP3
+SYNC_AUDIO_HOLD_S = 0.35  # Short A/V sync hold so video starts promptly with audio
 
 CACHE_DIR = os.path.join(tempfile.gettempdir(), "xiaozhi_oled_cache")
 MAX_CACHE_BYTES = 200 * 1024 * 1024  # 200 MB
@@ -303,7 +303,7 @@ def _build_ytdlp_cmd(query: str, mode: str) -> list[str]:
         fmt = "worstvideo[height>=144][ext=mp4]/18/best[height<=360]/best"
     else:
         fmt = "18/best[height<=360][ext=mp4]/best[height<=360]/worst[height>=144]/best"
-    cmd = ["yt-dlp", "--no-playlist", "--quiet", "--no-warnings"]
+    cmd = ["yt-dlp", "--force-ipv4", "--socket-timeout", "8", "--no-playlist", "--quiet", "--no-warnings"]
     if shutil.which("node"):
         cmd += ["--js-runtimes", "node", "--remote-components", "ejs:github"]
     cmd += ["-f", fmt, "-o", "-", target]
@@ -411,15 +411,14 @@ class _LocalStreamSession:
         # In sync mode, drain frames into a small RAM queue while waiting for audio
         # to trigger on the robot (prevents ffmpeg pipe deadlock AND aligns frame 0 with audio!)
         if self.mode == "sync":
-            sync_deadline = time.monotonic() + 8.0
+            sync_deadline = time.monotonic() + 3.0
             while not self.stop_event.is_set() and not self.audio_ready_event.is_set() and time.monotonic() < sync_deadline:
                 buf = stdout.read(FRAME_BYTES)
                 if not buf or len(buf) < FRAME_BYTES:
                     break
-                if len(buffered) < self.fps * 12:
+                if len(buffered) < self.fps * 6:
                     buffered.append(buf)
             if not self.stop_event.is_set() and self.audio_ready_event.is_set():
-                # Calibrated hold while ESP32 fills its initial MP3 buffer
                 end_hold = time.monotonic() + SYNC_AUDIO_HOLD_S
                 while not self.stop_event.is_set() and time.monotonic() < end_hold:
                     time.sleep(0.05)

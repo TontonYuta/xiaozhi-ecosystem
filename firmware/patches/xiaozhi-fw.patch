@@ -514,7 +514,7 @@ index de7c57b..a486eaf 100644
  #ifdef CONFIG_WEATHER_IDLE_DISPLAY_ENABLE
      // For weather idle card
 diff --git a/main/display/eye_face/mach_tim_oled_display.cc b/main/display/eye_face/mach_tim_oled_display.cc
-index 11f5639..7283ec6 100644
+index 11f5639..a847d6f 100644
 --- a/main/display/eye_face/mach_tim_oled_display.cc
 +++ b/main/display/eye_face/mach_tim_oled_display.cc
 @@ -1,9 +1,16 @@
@@ -737,7 +737,21 @@ index 11f5639..7283ec6 100644
  
      if (content_left_ != nullptr) {
          if (text_mode) {
-@@ -415,3 +540,273 @@ void MachTimOledDisplay::SetMediaOverlayActive(bool active) {
+@@ -405,6 +530,13 @@ void MachTimOledDisplay::SetMediaOverlayActive(bool active) {
+     }
+ 
+     if (!active) {
++        if (video_active_) {
++            DisplayLockGuard lock(this);
++            if (video_canvas_ != nullptr) {
++                lv_obj_move_foreground(video_canvas_);
++            }
++            return;
++        }
+         ApplyLayout();
+         DisplayLockGuard lock(this);
+         if (anim_timer_ != nullptr) {
+@@ -415,3 +547,274 @@ void MachTimOledDisplay::SetMediaOverlayActive(bool active) {
          }
      }
  }
@@ -756,7 +770,8 @@ index 11f5639..7283ec6 100644
 +        }
 +        memset(video_buffer_, 0, buf_size);
 +
-+        video_canvas_ = lv_canvas_create(lv_screen_active());
++        // Put video_canvas_ on lv_layer_top() so FFT music spectrum & status bar NEVER draw over video
++        video_canvas_ = lv_canvas_create(lv_layer_top());
 +        lv_canvas_set_buffer(video_canvas_, video_buffer_, kVideoW, kVideoH, LV_COLOR_FORMAT_I1);
 +        lv_obj_set_size(video_canvas_, kVideoW, kVideoH);
 +        lv_obj_set_pos(video_canvas_, 0, 0);
@@ -777,9 +792,9 @@ index 11f5639..7283ec6 100644
 +            lv_timer_pause(clock_timer_);
 +        }
 +        lv_obj_remove_flag(video_canvas_, LV_OBJ_FLAG_HIDDEN);
-+        lv_obj_move_foreground(video_canvas_);
 +    }
 +
++    lv_obj_move_foreground(video_canvas_);
 +    uint8_t* dst = static_cast<uint8_t*>(video_buffer_) + 8;  // skip I1 palette
 +    memcpy(dst, data, kVideoFrameBytes);
 +    lv_obj_invalidate(video_canvas_);
