@@ -723,6 +723,7 @@ def tool_note_manage(arguments: dict[str, Any]) -> str:
 
 
 def tool_reminder_set(arguments: dict[str, Any]) -> str:
+    import hashlib
     message = str(arguments.get("message", "")).strip()
     try:
         delay_min = float(arguments.get("delay_minutes", 0))
@@ -732,9 +733,38 @@ def tool_reminder_set(arguments: dict[str, Any]) -> str:
         return "Vui lòng nêu rõ nội dung cần nhắc và thời gian từ 1 đến 1440 phút."
 
     due_ts = time.strftime("%H:%M", time.localtime(time.time() + delay_min * 60))
+    rid = hashlib.sha1(f"{time.time()}:{message}".encode()).hexdigest()[:10]
+    cache_dir = os.environ.get(
+        "MUSIC_CACHE_DIR",
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "music_cache"),
+    )
+    music_port = int(os.environ.get("MUSIC_PORT", "8888"))
+
+    def _prebuild() -> None:
+        try:
+            import reminder_tts
+            reminder_tts.build_reminder_mp3(rid, message, cache_dir)
+        except Exception as exc:
+            _emit_line(f"[{_ts()}] !!! reminder tts prebuild failed: {exc}")
+
+    threading.Thread(target=_prebuild, daemon=True).start()
 
     def _fire() -> None:
         _emit_line(f"[{_ts()}] [REMINDER FIRED] {message}")
+
+        def _speak_robot() -> None:
+            try:
+                import reminder_tts
+                ok = reminder_tts.announce_reminder_on_robot(
+                    rid, message, cache_dir, server_port=music_port
+                )
+                _emit_line(f"[{_ts()}] [REMINDER ROBOT SPEAK] ok={ok}")
+                reminder_tts.cleanup_reminder_audio(rid, cache_dir, delay_sec=60.0)
+            except Exception as exc:
+                _emit_line(f"[{_ts()}] !!! reminder robot speak failed: {exc}")
+
+        threading.Thread(target=_speak_robot, daemon=True).start()
+
         cmds = [
             ["termux-vibrate", "-f", "-d", "1500"],
             [
@@ -763,7 +793,7 @@ def tool_reminder_set(arguments: dict[str, Any]) -> str:
     t.start()
     _REMINDERS.append({"due": due_ts, "message": message})
     mins_str = f"{int(delay_min)}" if delay_min.is_integer() else f"{delay_min:.1f}"
-    return f"Đã đặt nhắc việc lúc {due_ts} (sau {mins_str} phút): {message}."
+    return f"Đã đặt nhắc việc lúc {due_ts} (sau {mins_str} phút): {message}. Đến giờ loa robot sẽ tự phát thông báo."
 
 
 def _call_google_webapp(payload: dict[str, Any]) -> dict[str, Any]:

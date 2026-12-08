@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+"""Vietnamese TTS reminder audio builder & ESP32-S3 speaker announcer.
+
+Uses Microsoft Edge TTS (`vi-VN-HoaiMyNeural`) combined with a crisp ffmpeg
+2-tone chime, encoded to 24kHz mono 64k MP3 matching the ESP32-S3 audio
+pipeline. Falls back cleanly to a chime-only MP3 when offline.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import threading
+import urllib.request
+
+VOICE_NAME = os.environ.get("REMINDER_TTS_VOICE", "vi-VN-HoaiMyNeural")
+AUDIO_DSP_FILTER = os.environ.get(
+    "REMINDER_DSP_FILTER",
+    "highpass=f=120,dynaudnorm=f=150:g=15:p=0.9",
+)
+SAMPLE_RATE = 24000
+BITRATE = "64k"
+
+
+def sanitize_rid(rid: str) -> str:
+    """Keep only safe filename characters for reminder IDs."""
+    return re.sub(r"[^a-zA-Z0-9_-]", "", str(rid or ""))[:32]
+
+
+def reminder_mp3_path(cache_dir: str, rid: str) -> str:
+    safe = sanitize_rid(rid)
+    return os.path.join(cache_dir, f"rem_{safe}.mp3")
+
+
+def _generate_chime_wav(wav_path: str, timeout: float = 8.0) -> bool:
+    """Synthesize a gentle 2-tone 'ting-tong' chime (880Hz -> 1318.5Hz)."""
+    filter_complex = (
+        "sine=frequency=880:duration=0.18:sample_rate=24000,"
+        "afade=t=in:st=0:d=0.015,afade=t=out:st=0.08:d=0.10,volume=0.45[t1];"
+        "sine=frequency=1318.5:duration=0.34:sample_rate=24000,"
+        "afade=t=in:st=0:d=0.015,afade=t=out:st=0.14:d=0.20,volume=0.50[t2];"
+        "[t1][t2]concat=n=2:v=0:a=1[out]"
+    )
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-filter_complex",
+        filter_complex,
+        "-map",
+        "[out]",
+        "-ar",
+        str(SAMPLE_RATE),
+        "-ac",
+        "1",
+        wav_path,
+    ]
+    try:
+        res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout)
+        return res.returncode == 0 and os.path.isfile(wav_path) and os.path.getsize(wav_path) > 512
+    except Exception:
+        return False
+
+
+def _synthesize_voice_mp3(
+    text: str,
+    out_mp3: str,
+    voice: str = VOICE_NAME,
+    timeout: float = 18.0,
+) -> bool:
+    """Generate Vietnamese speech using edge-tts in an isolated subprocess."""
+    spoken = f"Đến giờ nhắc việc rồi: {text.strip()}"
+    cmd = [
+        sys.executable,
+        "-m",
+        "edge_tts",
+        "--voice",
+        voice,
+        "--text",
+        spoken,
+        "--write-media",
+        out_mp3,
+    ]
+    try:
+        res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout)
+        return res.returncode == 0 and os.path.isfile(out_mp3) and os.path.getsize(out_mp3) > 512
+    except Exception:
+        return False
+
+
+def build_reminder_mp3(
+    rid: str,
+    message: str,
+    cache_dir: str,
+    voice: str = VOICE_NAME,
+) -> str | None:
+    """Pre-build rem_<rid>.mp3 (chime + Hoai My voice, or chime-only offline fallback)."""
+    safe = sanitize_rid(rid)
+    if not safe or not message or not message.strip():
+        return None
+    os.makedirs(cache_dir, exist_ok=True)
+    final_path = reminder_mp3_path(cache_dir, safe)
+    tmp_final = final_path + ".tmp.mp3"
+    chime_wav = os.path.join(cache_dir, f".rem_{safe}_chime.wav")
+    raw_tts = os.path.join(cache_dir, f".rem_{safe}_tts.mp3")
+
+    try:
+        has_chime = _generate_chime_wav(chime_wav)
+        has_tts = _synthesize_voice_mp3(message, raw_tts, voice=voice)
+
+        if has_chime and has_tts:
+            cmd = [
+                "ffmpeg",
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                chime_wav,
+                "-i",
+                raw_tts,
+                "-filter_complex",
+                f"[0:a]aresample={SAMPLE_RATE},aformat=channel_layouts=mono[a0];"
+                f"[1:a]aresample={SAMPLE_RATE},aformat=channel_layouts=mono[a1];"
+                f"[a0][a1]concat=n=2:v=0:a=1,{AUDIO_DSP_FILTER}[out]",
+                "-map",
+                "[out]",
+                "-c:a",
+                "libmp3lame",
+                "-b:a",
+                BITRATE,
+                "-ar",
+                str(SAMPLE_RATE),
+                "-ac",
+                "1",
+                tmp_final,
+            ]
+        elif has_tts:
+            cmd = [
+                "ffmpeg",
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                raw_tts,
+                "-af",
+                AUDIO_DSP_FILTER,
+                "-c:a",
+                "libmp3lame",
+                "-b:a",
+                BITRATE,
+                "-ar",
+                str(SAMPLE_RATE),
+                "-ac",
+                "1",
+                tmp_final,
+            ]
+        elif has_chime:
+            # Offline fallback: play the 2-tone chime twice cleanly
+            cmd = [
+                "ffmpeg",
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                chime_wav,
+                "-filter_complex",
+                "[0:a]apad=pad_dur=0.25[c1];[c1][0:a]concat=n=2:v=0:a=1[out]",
+                "-map",
+                "[out]",
+                "-c:a",
+                "libmp3lame",
+                "-b:a",
+                BITRATE,
+                "-ar",
+                str(SAMPLE_RATE),
+                "-ac",
+                "1",
+                tmp_final,
+            ]
+        else:
+            return None
+
+        res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+        if res.returncode == 0 and os.path.isfile(tmp_final) and os.path.getsize(tmp_final) > 512:
+            os.replace(tmp_final, final_path)
+            return final_path
+        return None
+    except Exception:
+        return None
+    finally:
+        for p in (chime_wav, raw_tts, tmp_final):
+            try:
+                if os.path.isfile(p):
+                    os.remove(p)
+            except OSError:
+                pass
+
+
+def _resolve_local_ip(target_ip: str) -> str:
+    """Resolve local IPv4 interface able to reach target_ip (Termux Android 12+ safe)."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect((target_ip, 80))
+        return sock.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        sock.close()
+
+
+def resolve_robot_ip(cache_dir: str, hint_ip: str = "") -> str:
+    ip = (hint_ip or "").strip()
+    if ip:
+        return ip
+    ip_file = os.path.join(cache_dir, "last_robot_ip.txt")
+    if os.path.isfile(ip_file):
+        try:
+            with open(ip_file, encoding="utf-8") as f:
+                return f.read().strip()
+        except OSError:
+            return ""
+    return ""
+
+
+def announce_reminder_on_robot(
+    rid: str,
+    message: str,
+    cache_dir: str,
+    robot_ip: str = "",
+    server_port: int = 8888,
+    timeout: float = 4.0,
+) -> bool:
+    """Play pre-built reminder MP3 directly on the ESP32-S3 speaker via play_radio_url."""
+    safe = sanitize_rid(rid)
+    if not safe:
+        return False
+    target_ip = resolve_robot_ip(cache_dir, robot_ip)
+    if not target_ip:
+        return False
+
+    mp3_path = reminder_mp3_path(cache_dir, safe)
+    if not os.path.isfile(mp3_path):
+        built = build_reminder_mp3(safe, message, cache_dir)
+        if not built:
+            return False
+
+    local_ip = _resolve_local_ip(target_ip)
+    audio_url = f"http://{local_ip}:{server_port}/reminder_audio/{safe}.mp3"
+    payload = json.dumps({"action": "play_radio_url", "url": audio_url}).encode("utf-8")
+    req = urllib.request.Request(
+        f"http://{target_ip}/api/control",
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if resp.status == 200:
+                body = json.loads(resp.read().decode("utf-8", errors="replace"))
+                return bool(body.get("ok", True))
+    except Exception:
+        return False
+    return False
+
+
+def cleanup_reminder_audio(rid: str, cache_dir: str, delay_sec: float = 0.0) -> None:
+    """Remove temporary rem_<rid>.mp3 immediately or after a grace period."""
+    mp3_path = reminder_mp3_path(cache_dir, rid)
+
+    def _rm() -> None:
+        try:
+            if os.path.isfile(mp3_path):
+                os.remove(mp3_path)
+        except OSError:
+            pass
+
+    if delay_sec > 0:
+        t = threading.Timer(delay_sec, _rm)
+        t.daemon = True
+        t.start()
+    else:
+        _rm()

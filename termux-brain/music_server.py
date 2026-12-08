@@ -67,6 +67,7 @@ _PL_STATE: dict = {
     "active": False,
     "shuffle": False,
     "repeat_one": False,
+    "repeat_mode": "off",  # "off" | "all" | "one"
     "queue": [],
     "index": 0,
     "skip": False,
@@ -456,6 +457,11 @@ def mutate_reminders(payload: dict) -> dict:
             rem = _REMINDERS.pop(rid, None)
         if rem and rem.get("timer"):
             rem["timer"].cancel()
+        try:
+            import reminder_tts
+            reminder_tts.cleanup_reminder_audio(rid, CACHE_DIR)
+        except Exception:
+            pass
         return {"ok": True, "items": list_reminders()}
 
     if action == "add":
@@ -470,10 +476,33 @@ def mutate_reminders(payload: dict) -> dict:
         due_ts = time.time() + minutes * 60
         due_str = time.strftime("%H:%M", time.localtime(due_ts))
 
+        def _prebuild() -> None:
+            try:
+                import reminder_tts
+                reminder_tts.build_reminder_mp3(rid, message, CACHE_DIR)
+            except Exception as exc:
+                print(f"[{_ts()}] [REMINDER TTS PREBUILD ERROR] {exc}", flush=True)
+
+        threading.Thread(target=_prebuild, daemon=True).start()
+
         def _fire() -> None:
             with _REMINDERS_LOCK:
                 _REMINDERS.pop(rid, None)
             print(f"[{_ts()}] [APP REMINDER FIRED] {message}", flush=True)
+
+            def _speak_robot() -> None:
+                try:
+                    import reminder_tts
+                    ok = reminder_tts.announce_reminder_on_robot(
+                        rid, message, CACHE_DIR, robot_ip=_LAST_ROBOT_IP, server_port=PORT
+                    )
+                    print(f"[{_ts()}] [REMINDER ROBOT SPEAK] ok={ok}", flush=True)
+                    reminder_tts.cleanup_reminder_audio(rid, CACHE_DIR, delay_sec=60.0)
+                except Exception as exc:
+                    print(f"[{_ts()}] [REMINDER ROBOT ERROR] {exc}", flush=True)
+
+            threading.Thread(target=_speak_robot, daemon=True).start()
+
             cmds = [
                 ["termux-vibrate", "-f", "-d", "1500"],
                 ["termux-notification", "--title", "Nhắc việc Xiaozhi", "--content", message, "--priority", "max", "--vibrate", "500,300,500", "--sound"],
@@ -491,7 +520,7 @@ def mutate_reminders(payload: dict) -> dict:
         t.start()
         with _REMINDERS_LOCK:
             _REMINDERS[rid] = {"message": message, "due_str": due_str, "due_ts": due_ts, "timer": t}
-        return {"ok": True, "message": f"Đã hẹn nhắc lúc {due_str}: {message}", "items": list_reminders()}
+        return {"ok": True, "message": f"Đã hẹn nhắc lúc {due_str}: {message} (báo trên loa Robot)", "items": list_reminders()}
 
     return {"ok": False, "error": "action không hợp lệ"}
 
@@ -537,7 +566,7 @@ def _list_cached_items() -> tuple[list[dict], int, int]:
     total_bytes = 0
     raw_count = 0
     for name in os.listdir(CACHE_DIR):
-        if name.endswith(".mp3") and ".tmp" not in name:
+        if name.endswith(".mp3") and ".tmp" not in name and not name.startswith("rem_") and not name.startswith("."):
             fpath = os.path.join(CACHE_DIR, name)
             vid = name[:-4]
             try:
@@ -760,7 +789,15 @@ def _robot_playlist_worker() -> None:
                 return
             if not _PL_STATE["repeat_one"] or _PL_STATE["skip"]:
                 if _PL_STATE["queue"]:
-                    _PL_STATE["index"] = (_PL_STATE["index"] + 1) % max(1, len(_PL_STATE["queue"]))
+                    next_idx = _PL_STATE["index"] + 1
+                    if next_idx >= len(_PL_STATE["queue"]):
+                        if _PL_STATE["repeat_mode"] == "all" or _PL_STATE["skip"]:
+                            _PL_STATE["index"] = 0
+                        else:
+                            _PL_STATE["active"] = False
+                            return
+                    else:
+                        _PL_STATE["index"] = next_idx
 
 
 def stop_everything() -> dict:
@@ -768,6 +805,7 @@ def stop_everything() -> dict:
         _PL_STATE["stop"] = True
         _PL_STATE["active"] = False
         _PL_STATE["repeat_one"] = False
+        _PL_STATE["repeat_mode"] = "off"
     phone_stop_song()
     status, body = proxy_robot_control({"action": "stop_media"})
     _abort_active_streams()
@@ -781,18 +819,30 @@ def control_playlist(payload: dict) -> dict:
     if action == "stop":
         return stop_everything()
 
-    if action == "repeat_one":
+    if action in ("cycle_repeat", "toggle_repeat", "repeat_one"):
+        explicit = str(payload.get("mode", "")).strip().lower()
+        cycle = {"off": "all", "all": "one", "one": "off"}
         with _PL_LOCK:
-            new_val = not _PL_STATE["repeat_one"]
-            _PL_STATE["repeat_one"] = new_val
+            if explicit in ("off", "all", "one"):
+                new_mode = explicit
+            else:
+                new_mode = cycle.get(_PL_STATE.get("repeat_mode", "off"), "off")
+            _PL_STATE["repeat_mode"] = new_mode
+            _PL_STATE["repeat_one"] = new_mode == "one"
             _PL_STATE["stop"] = False
-            need_worker = new_val and not _PL_STATE["active"]
+            need_worker = (new_mode == "one") and not _PL_STATE["active"]
         if need_worker:
             threading.Thread(target=_robot_playlist_worker, daemon=True).start()
+        msgs = {
+            "off": "Đã tắt lặp lại",
+            "all": "Lặp toàn bộ danh sách",
+            "one": "Lặp lại 1 bài",
+        }
         return {
             "ok": True,
-            "repeat_one": new_val,
-            "message": "Đã bật lặp lại 1 bài 🔁" if new_val else "Đã tắt lặp lại 1 bài",
+            "repeat_mode": new_mode,
+            "repeat_one": new_mode == "one",
+            "message": msgs[new_mode],
         }
 
     if action == "next":
@@ -817,6 +867,8 @@ def control_playlist(payload: dict) -> dict:
             _PL_STATE["queue"] = items
             _PL_STATE["index"] = 0
             _PL_STATE["shuffle"] = shuffle
+            if _PL_STATE.get("repeat_mode") == "one":
+                _PL_STATE["repeat_mode"] = "off"
             _PL_STATE["repeat_one"] = False
             _PL_STATE["stop"] = False
             _PL_STATE["skip"] = True
@@ -923,6 +975,7 @@ def get_brain_status() -> dict:
             "active": _PL_STATE["active"],
             "shuffle": _PL_STATE["shuffle"],
             "repeat_one": _PL_STATE["repeat_one"],
+            "repeat_mode": _PL_STATE.get("repeat_mode", "off"),
             "index": _PL_STATE["index"] + 1 if _PL_STATE["active"] else 0,
             "total": len(_PL_STATE["queue"]) if _PL_STATE["active"] else 0,
         }
@@ -990,6 +1043,7 @@ UPDATE_APP_FILES = (
     "mcp_config.py",
     "oled_proxy.py",
     "oled_local_worker.py",
+    "reminder_tts.py",
     "music_server.py",
     "termux_bridge.py",
 )
@@ -1647,6 +1701,30 @@ class MusicHandler(BaseHTTPRequestHandler):
 
         if path == "/api/reminders":
             self._send_json({"ok": True, "items": list_reminders()}, 200)
+            return
+
+        if path.startswith("/reminder_audio/") and path.endswith(".mp3"):
+            import reminder_tts
+            rid = path[len("/reminder_audio/"):-4]
+            fpath = reminder_tts.reminder_mp3_path(CACHE_DIR, rid)
+            if not os.path.isfile(fpath):
+                self._send_json({"error": "reminder audio not found"}, 404)
+                return
+            try:
+                size = os.path.getsize(fpath)
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/mpeg")
+                self.send_header("Content-Length", str(size))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                with open(fpath, "rb") as f:
+                    while True:
+                        chunk = f.read(16384)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
             return
 
         if path == "/health":

@@ -445,6 +445,7 @@ def test_update_app_from_github_atomic_success(monkeypatch, tmp_path):
         "mcp_config.py": b"# updated mcp_config\nENABLED = True\nprint(ENABLED)\n",
         "oled_proxy.py": b"# updated oled_proxy\nVALUE = 42\nprint(VALUE)\n",
         "oled_local_worker.py": b"# updated oled_local_worker\nOK = True\nprint(OK)\n",
+        "reminder_tts.py": b"# updated reminder_tts\nVOICE = 'vi-VN-HoaiMyNeural'\n",
         "music_server.py": b"# updated music_server\nPORT = 8888\nprint(PORT)\n",
         "termux_bridge.py": b"# updated termux_bridge\nBRIDGE = 1\nprint(BRIDGE)\n",
     }

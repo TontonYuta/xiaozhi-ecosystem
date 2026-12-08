@@ -181,6 +181,46 @@
   .btn.on { background: var(--accent-soft); border-color: rgba(56,189,248,0.48); color: #7dd3fc; box-shadow: 0 0 12px rgba(14,165,233,0.2); }
   .btn:disabled, .btn.disabled { opacity: 0.4; pointer-events: none; }
 
+  /* Standardized Transport & Icon Controls */
+  .transport-bar {
+    display: flex; align-items: center; gap: 8px; margin-top: 12px;
+  }
+  .icon-btn {
+    flex: 1; height: 40px; padding: 0; border-radius: 10px;
+    background: var(--surface-2); border: 1px solid var(--border);
+    color: var(--muted); display: inline-flex; align-items: center; justify-content: center;
+    position: relative; cursor: pointer;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.05);
+    transition: transform .12s, background .15s, border-color .15s, color .15s, box-shadow .15s, opacity .15s;
+  }
+  .icon-btn svg { width: 19px; height: 19px; flex-shrink: 0; }
+  .icon-btn:active { transform: scale(0.94); }
+  .icon-btn.on {
+    background: var(--accent-soft); border-color: rgba(56,189,248,0.48);
+    color: #7dd3fc; box-shadow: 0 0 12px rgba(14,165,233,0.22);
+  }
+  .icon-btn.danger {
+    background: var(--danger-soft); border-color: rgba(244,63,94,0.40); color: #fda4af;
+  }
+  .icon-btn.sq { flex: none; width: 34px; height: 34px; border-radius: 9px; }
+  .icon-btn.sq svg { width: 16px; height: 16px; }
+  .icon-btn:disabled { opacity: 0.35; pointer-events: none; }
+  .rep-badge {
+    position: absolute; top: 4px; right: calc(50% - 15px);
+    min-width: 14px; height: 14px; padding: 0 3px; border-radius: 999px;
+    background: #0ea5e9; color: #fff; font-size: 9px; font-weight: 800;
+    display: none; align-items: center; justify-content: center; line-height: 1;
+    box-shadow: 0 1px 4px rgba(0,0,0,0.45);
+  }
+  .icon-btn.rep-one .rep-badge { display: flex; }
+  .slider-ico {
+    width: 22px; height: 22px; flex-shrink: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+    color: var(--muted);
+  }
+  .slider-ico svg { width: 18px; height: 18px; }
+  .lib-bar { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
+
   .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
   .grid4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
@@ -530,14 +570,26 @@
         </div>
       </div>
 
-      <div class="grid3" style="margin-top:12px">
-        <button type="button" class="btn sm" id="btn-rep1" onclick="toggleRepeatOne()">Lặp 1</button>
-        <button type="button" class="btn sm danger" id="btn-stop" onclick="stopAll()">Dừng phát</button>
-        <button type="button" class="btn sm" id="btn-next" onclick="playlistNext()" disabled>Qua bài</button>
+      <div class="transport-bar" role="group" aria-label="Điều khiển phát nhạc">
+        <button type="button" class="icon-btn" id="btn-shuf" onclick="playlistStart(true)" aria-label="Phát trộn bài" title="Trộn bài">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>
+        </button>
+        <button type="button" class="icon-btn danger" id="btn-stop" onclick="stopAll()" aria-label="Dừng phát" title="Dừng phát">
+          <svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="6" y="6" width="12" height="12" rx="2.5"/></svg>
+        </button>
+        <button type="button" class="icon-btn" id="btn-next" onclick="playlistNext()" disabled aria-label="Bài tiếp theo" title="Bài tiếp theo">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4" fill="currentColor"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+        </button>
+        <button type="button" class="icon-btn" id="btn-rep" onclick="cycleRepeat()" aria-label="Chế độ lặp: Tắt" title="Lặp: Tắt">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+          <span class="rep-badge" aria-hidden="true">1</span>
+        </button>
       </div>
 
       <div class="slider-row">
-        <span class="row-lbl">Âm lượng</span>
+        <span class="slider-ico" title="Âm lượng loa robot" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+        </span>
         <button type="button" class="step-btn" onclick="stepVolume(-5)" aria-label="Giảm âm lượng">−</button>
         <input type="range" id="vol-slider" min="0" max="100" value="40" style="--p:40%" aria-label="Âm lượng loa robot" oninput="syncSliderFill(this);$('vol-val').textContent=this.value+'%'" onchange="setVolume(this.value)">
         <button type="button" class="step-btn" onclick="stepVolume(5)" aria-label="Tăng âm lượng">+</button>
@@ -565,11 +617,20 @@
         <h2 class="card-title"><span class="accent-dot violet"></span>Kho nhạc cá nhân</h2>
         <span class="badge" id="cache-count">0 bài</span>
       </div>
-      <div class="chips" style="margin-bottom:10px">
-        <button type="button" class="btn sm" onclick="playlistStart(false)">Phát hết</button>
-        <button type="button" class="btn sm" onclick="playlistStart(true)">Trộn bài</button>
-        <button type="button" class="btn sm" id="btn-fav-only" onclick="toggleFavOnly()">★ Yêu thích</button>
-        <label class="btn sm">Tải MP3<input type="file" id="mp3-file" accept="audio/*" style="display:none" onchange="uploadMp3(this)"></label>
+      <div class="lib-bar">
+        <button type="button" class="icon-btn sq" onclick="playlistStart(false)" aria-label="Phát tất cả" title="Phát tất cả">
+          <svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+        </button>
+        <button type="button" class="icon-btn sq" onclick="playlistStart(true)" aria-label="Trộn bài" title="Trộn bài">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>
+        </button>
+        <button type="button" class="icon-btn sq" id="btn-fav-only" onclick="toggleFavOnly()" aria-label="Chỉ hiện bài yêu thích" title="Yêu thích">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+        </button>
+        <label class="btn sm" style="margin-left:auto" title="Tải file MP3 lên kho">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          MP3<input type="file" id="mp3-file" accept="audio/*" style="display:none" onchange="uploadMp3(this)">
+        </label>
       </div>
       <div class="input-row" style="margin-bottom:8px">
         <input type="text" id="lib-filter" placeholder="Lọc theo tên bài hoặc ca sĩ..." oninput="renderLibrary()">
@@ -605,7 +666,9 @@
           <div class="oled-bar-title" id="oled-status-title">OLED đang rảnh</div>
           <div class="oled-bar-sub" id="oled-status-sub">Tìm video YouTube bên dưới để chiếu</div>
         </div>
-        <button type="button" class="btn sm danger" id="btn-oled-stop" onclick="stopOledVideo()" style="display:none">Dừng</button>
+        <button type="button" class="icon-btn sq danger" id="btn-oled-stop" onclick="stopOledVideo()" style="display:none" aria-label="Dừng chiếu OLED" title="Dừng chiếu OLED">
+          <svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="6" y="6" width="12" height="12" rx="2.5"/></svg>
+        </button>
       </div>
 
       <div class="input-row" style="margin-bottom:8px">
@@ -663,7 +726,9 @@
         </div>
       </div>
       <div class="slider-row" style="margin-top:0;border-top:0;padding-top:10px;padding-bottom:0">
-        <span class="row-lbl">Độ sáng</span>
+        <span class="slider-ico" title="Độ sáng màn hình OLED" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><line x1="12" y1="2" x2="12" y2="4"/><line x1="12" y1="20" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="6.34" y2="6.34"/><line x1="17.66" y1="17.66" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="4" y2="12"/><line x1="20" y1="12" x2="22" y2="12"/><line x1="6.34" y1="17.66" x2="4.93" y2="19.07"/><line x1="19.07" y1="4.93" x2="17.66" y2="6.34"/></svg>
+        </span>
         <button type="button" class="step-btn" onclick="stepBrightness(-10)" aria-label="Giảm độ sáng">−</button>
         <input type="range" class="warm" id="bright-slider" min="0" max="100" value="80" style="--p:80%" aria-label="Độ sáng màn hình OLED" oninput="syncSliderFill(this);$('bright-val').textContent=this.value+'%'" onchange="setOledBrightness(this.value)">
         <button type="button" class="step-btn" onclick="stepBrightness(10)" aria-label="Tăng độ sáng">+</button>
@@ -691,6 +756,7 @@
     <div class="card">
       <div class="card-head">
         <h2 class="card-title"><span class="accent-dot amber"></span>Hẹn nhắc việc</h2>
+        <span class="badge accent">Loa Robot</span>
       </div>
       <div class="input-row" style="margin-bottom:8px">
         <input type="text" id="rem-msg" placeholder="Nội dung cần nhắc..." onkeydown="if(event.key==='Enter')addReminder()">
@@ -790,7 +856,9 @@
   <div class="mini-bar" id="mini-bar">
     <span class="mini-eq" aria-hidden="true"><i></i><i></i><i></i></span>
     <div class="mini-txt" id="mini-txt" onclick="jumpToPlayingTab()">Đang phát...</div>
-    <button type="button" class="btn sm danger" id="mini-stop" onclick="stopActivePlayback()">Dừng</button>
+    <button type="button" class="icon-btn sq danger" id="mini-stop" onclick="stopActivePlayback()" aria-label="Dừng phát" title="Dừng phát">
+      <svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="6" y="6" width="12" height="12" rx="2.5"/></svg>
+    </button>
   </div>
 
   <nav class="tabbar" aria-label="Điều hướng chính">
@@ -1096,12 +1164,24 @@ async function refreshStatus(){
     $('cache-count').textContent = `${d.cache_songs || 0} bài`;
 
     const pl = d.playlist || {};
-    $('btn-rep1').classList.toggle('on', !!pl.repeat_one);
+    const repMode = pl.repeat_mode || (pl.repeat_one ? 'one' : 'off');
+    const repBtn = $('btn-rep');
+    if (repBtn) {
+      repBtn.classList.toggle('on', repMode !== 'off');
+      repBtn.classList.toggle('rep-one', repMode === 'one');
+      const repLabels = { off: 'Lặp: Tắt', all: 'Lặp toàn bộ danh sách', one: 'Lặp lại 1 bài' };
+      repBtn.title = repLabels[repMode] || 'Lặp: Tắt';
+      repBtn.setAttribute('aria-label', repBtn.title);
+    }
+    const shufBtn = $('btn-shuf');
+    if (shufBtn) shufBtn.classList.toggle('on', !!(pl.active && pl.shuffle));
     $('btn-next').disabled = !pl.active;
-    const showBadge = !!pl.active || !!pl.repeat_one;
+    const showBadge = !!pl.active || repMode !== 'off';
     $('pl-badge').classList.toggle('show', showBadge);
-    if (pl.repeat_one) $('pl-badge').textContent = 'Lặp lại 1 bài';
+    if (repMode === 'one') $('pl-badge').textContent = 'Lặp lại 1 bài';
+    else if (pl.active && repMode === 'all') $('pl-badge').textContent = (pl.shuffle ? 'Trộn · Lặp ' : 'Lặp ') + `${pl.index}/${pl.total}`;
     else if (pl.active) $('pl-badge').textContent = (pl.shuffle ? 'Trộn ' : 'Playlist ') + `${pl.index}/${pl.total}`;
+    else if (repMode === 'all') $('pl-badge').textContent = 'Lặp danh sách';
 
     cachedItems = d.cached_items || [];
     renderLibrary();
@@ -1366,9 +1446,9 @@ async function playlistNext(){
   toast(d.message || d.error || 'Đang chuyển bài...');
   setTimeout(refreshStatus, 800);
 }
-async function toggleRepeatOne(){
-  const d = await api('/api/playlist', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({action:'toggle_repeat'})});
-  toast(d.message || (d.repeat_one ? 'Đã bật lặp 1 bài' : 'Đã tắt lặp 1 bài'));
+async function cycleRepeat(){
+  const d = await api('/api/playlist', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({action:'cycle_repeat'})});
+  toast(d.message || 'Đã đổi chế độ lặp');
   refreshStatus();
 }
 async function toggleFav(id){
