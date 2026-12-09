@@ -365,11 +365,25 @@ def get_pc_status() -> dict:
     return {"online": False, "name": "", "os": "", "ip": "", "port": 0}
 
 
-_SAFE_PC_QUICK_ACTIONS = {"media", "volume", "power", "status"}
+_SAFE_PC_QUICK_ACTIONS = {
+    "media",
+    "volume",
+    "brightness",
+    "power",
+    "status",
+    "open",
+    "close_app",
+    "focus_mode",
+    "read_clipboard",
+    "clipboard",
+    "notify",
+    "play_youtube",
+    "web_search",
+}
 
 
 def proxy_pc_quick(body: dict) -> tuple[int, dict]:
-    """Forward safe PC quick actions (`media`, `volume`, `power` lock-only, `status`)."""
+    """Forward safe PC quick actions to PC Agent (blocks destructive shutdown)."""
     body = body or {}
     action = str(body.get("action") or "").strip().lower()
     target = str(body.get("target") or "").strip()
@@ -383,12 +397,13 @@ def proxy_pc_quick(body: dict) -> tuple[int, dict]:
 
     if action == "power":
         power_cmd = (target or value).lower()
-        if power_cmd != "lock":
+        if power_cmd not in ("lock", "sleep", "suspend"):
             return 403, {
                 "ok": False,
-                "error": "Chỉ cho phép khóa màn hình ('lock') qua phím nhanh PC.",
+                "error": "Chỉ cho phép khóa màn hình ('lock') hoặc ngủ ('sleep') qua phím nhanh PC.",
             }
-        return _post_pc_agent({"action": "power", "target": "lock", "value": "lock"})
+        norm_cmd = "sleep" if power_cmd in ("sleep", "suspend") else "lock"
+        return _post_pc_agent({"action": "power", "target": norm_cmd, "value": norm_cmd})
 
     payload: dict[str, object] = {"action": action}
     if target:

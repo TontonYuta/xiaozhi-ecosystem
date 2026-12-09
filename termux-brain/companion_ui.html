@@ -1069,16 +1069,45 @@
 
     <div class="card" id="pc-quick-card" style="display:none">
       <div class="card-head">
-        <h2 class="card-title"><span class="accent-dot violet"></span>Điều khiển nhanh PC</h2>
+        <h2 class="card-title"><span class="accent-dot violet"></span>Điều khiển máy tính (PC)</h2>
         <span class="badge" id="pc-status-badge">Offline</span>
       </div>
       <div id="pc-meta-line" style="font-size:12px;color:var(--muted);margin:-6px 0 10px;display:none"></div>
-      <div class="grid4" id="pc-actions-grid">
-        <button type="button" class="btn sm" onclick="pcQuick({action:'media', value:'play_pause'})">Play</button>
-        <button type="button" class="btn sm" onclick="pcQuick({action:'volume', value:'down'})">Vol −</button>
-        <button type="button" class="btn sm" onclick="pcQuick({action:'volume', value:'up'})">Vol +</button>
-        <button type="button" class="btn sm danger" onclick="pcQuick({action:'power', target:'lock'})">Khóa</button>
+      <div id="pc-actions-grid">
+        <div class="grid4" style="margin-bottom:8px">
+          <button type="button" class="btn sm" onclick="pcQuick({action:'media', value:'play_pause'})">Play/Pause</button>
+          <button type="button" class="btn sm" onclick="pcQuick({action:'media', value:'next'})">Bài sau</button>
+          <button type="button" class="btn sm" onclick="pcQuick({action:'volume', value:'down'})">Vol −</button>
+          <button type="button" class="btn sm" onclick="pcQuick({action:'volume', value:'up'})">Vol +</button>
+        </div>
+        <div class="grid4" style="margin-bottom:8px">
+          <button type="button" class="btn sm" onclick="pcQuick({action:'volume', value:'mute'})">Tắt tiếng</button>
+          <button type="button" class="btn sm" onclick="pcQuick({action:'brightness', value:'down'})">Sáng −</button>
+          <button type="button" class="btn sm" onclick="pcQuick({action:'brightness', value:'up'})">Sáng +</button>
+          <button type="button" class="btn sm" onclick="pcQuick({action:'status'})">Trạng thái</button>
+        </div>
+        <div class="chips" style="margin-bottom:8px">
+          <button type="button" class="chip" onclick="pcQuick({action:'open', target:'chrome'})">Chrome</button>
+          <button type="button" class="chip" onclick="pcQuick({action:'open', target:'vscode'})">VS Code</button>
+          <button type="button" class="chip" onclick="pcQuick({action:'open', target:'youtube'})">YouTube</button>
+          <button type="button" class="chip" onclick="pcQuick({action:'open', target:'terminal'})">Terminal</button>
+          <button type="button" class="chip" onclick="pcQuick({action:'open', target:'files'})">Thư mục</button>
+          <button type="button" class="chip" onclick="pcQuick({action:'focus_mode', value:'on'})">Tập trung</button>
+          <button type="button" class="chip" onclick="pcQuick({action:'read_clipboard'})">Clipboard</button>
+        </div>
+        <div class="input-row" style="margin-bottom:8px">
+          <input type="text" id="pc-cmd-input" placeholder="Tên video YouTube / từ khóa Google..." onkeydown="if(event.key==='Enter')pcSendInput('play_youtube')">
+          <button type="button" class="btn sm primary" onclick="pcSendInput('play_youtube')">YouTube</button>
+          <button type="button" class="btn sm" onclick="pcSendInput('web_search')">Tìm</button>
+        </div>
+        <div class="grid4" style="margin-bottom:6px">
+          <button type="button" class="btn sm" onclick="pcQuick({action:'focus_mode', value:'off'})">Tắt tập trung</button>
+          <button type="button" class="btn sm" onclick="pcQuick({action:'volume', value:'unmute'})">Bật tiếng</button>
+          <button type="button" class="btn sm" onclick="pcQuick({action:'power', target:'sleep'})">Ngủ</button>
+          <button type="button" class="btn sm danger" onclick="pcQuick({action:'power', target:'lock'})">Khóa</button>
+        </div>
       </div>
+      <div id="pc-ctrl-out" style="display:none;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,0.04);font-size:12px;line-height:1.45;color:var(--text)"></div>
     </div>
 
     <div class="card">
@@ -2537,10 +2566,20 @@ async function phoneCtrl(payload){
 }
 
 async function pcQuick(payload){
+  const out = $('pc-ctrl-out');
   try {
     const d = await postJson('/api/pc_quick', payload);
-    toast(d.message || (d.ok ? 'Đã gửi lệnh tới PC' : (d.error || 'PC không phản hồi')));
+    const msg = (d && (d.message || (d.ok ? 'Đã gửi lệnh tới PC' : d.error))) || 'PC không phản hồi';
+    toast(msg);
+    if (out) { out.style.display = 'block'; out.textContent = msg; }
   } catch (e) { toast('Lỗi gửi lệnh tới PC'); }
+}
+
+async function pcSendInput(action){
+  const inp = $('pc-cmd-input');
+  const q = inp ? inp.value.trim() : '';
+  if (!q) { toast('Nhập nội dung cần mở hoặc tìm trên PC'); return; }
+  await pcQuick({action, target: q, value: q});
 }
 
 async function updateAppFromGithub(){

@@ -425,7 +425,19 @@ def test_proxy_pc_quick_whitelist_and_safety(monkeypatch):
     assert st == 200
     st, _ = oled_proxy.proxy_pc_quick({"action": "status"})
     assert st == 200
-    assert len(forwarded) == 4
+    st, _ = oled_proxy.proxy_pc_quick({"action": "brightness", "value": "up"})
+    assert st == 200
+    st, _ = oled_proxy.proxy_pc_quick({"action": "open", "target": "chrome"})
+    assert st == 200
+    st, _ = oled_proxy.proxy_pc_quick({"action": "focus_mode", "value": "on"})
+    assert st == 200
+    st, _ = oled_proxy.proxy_pc_quick({"action": "read_clipboard"})
+    assert st == 200
+    st, _ = oled_proxy.proxy_pc_quick({"action": "play_youtube", "target": "lofi"})
+    assert st == 200
+    st, _ = oled_proxy.proxy_pc_quick({"action": "power", "target": "sleep"})
+    assert st == 200
+    assert len(forwarded) == 10
 
     # Disallowed power subcommands
     st, body = oled_proxy.proxy_pc_quick({"action": "power", "target": "shutdown"})
