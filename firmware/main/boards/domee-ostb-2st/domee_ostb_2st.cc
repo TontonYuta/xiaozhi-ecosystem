@@ -1,6 +1,7 @@
 #include "wifi_board.h"
 #include "codecs/box_audio_codec.h"
 #include "display/lcd_display.h"
+#include "lvgl_theme.h"
 #include "application.h"
 #include "button.h"
 #include "config.h"
@@ -73,29 +74,115 @@ static const nv3023_lcd_init_cmd_t kNv3023InitCmds[] = {
 };
 
 // =============================================================================
-// CyberDeskDisplay — Signature Widescreen 284x240 Neon Cyber-Deck HUD
-//   • Glass Top Telemetry Bar (Status Pill + Wi-Fi Signal + Real Battery %)
-//   • Corner-Bracket Reticle Center Stage + Translucent Subtitle Card
-//   • 6 Bespoke Widescreen Color Watch Faces (analog, digital, desk, minimal, radar, astro)
+// CyberDeskDisplay — Braun / Teenage Engineering Tactile Instrument HUD (284x240)
+//   • Left Stage Card (188x224) + Right Instrument Strip (72x224)
+//   • 100% Vietnamese-Safe Theme Font + Hardware Vector Wi-Fi & Battery Gauges
+//   • 6 Showcase Widescreen Watch Faces (analog, digital, desk, minimal, radar, astro)
 //   • Full-Screen PSRAM MJPEG Color YouTube Video Receiver (TCP :8891)
 // =============================================================================
 class CyberDeskDisplay : public SpiLcdDisplay {
 private:
-    // HUD Chrome Elements
-    lv_obj_t* hud_top_bar_      = nullptr;
+    struct WifiBarsWidget {
+        lv_obj_t* bars[4] = {nullptr, nullptr, nullptr, nullptr};
+        void Create(lv_obj_t* parent, int x, int y) {
+            static const int kH[4] = {4, 7, 10, 13};
+            for (int i = 0; i < 4; ++i) {
+                lv_obj_t* b = lv_obj_create(parent);
+                lv_obj_remove_style_all(b);
+                lv_obj_set_size(b, 4, kH[i]);
+                lv_obj_set_pos(b, x + i * 6, y + (13 - kH[i]));
+                lv_obj_set_style_radius(b, 1, 0);
+                lv_obj_set_style_bg_color(b, lv_color_hex(0x2A2F3A), 0);
+                lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+                bars[i] = b;
+            }
+        }
+        void Update(int level, lv_color_t active_col = lv_color_hex(0xF3F2EE),
+                    lv_color_t dim_col = lv_color_hex(0x2A2F3A)) {
+            lv_color_t col = (level == 0) ? lv_color_hex(0xEF4444) : active_col;
+            for (int i = 0; i < 4; ++i) {
+                if (!bars[i] || !lv_obj_is_valid(bars[i])) continue;
+                lv_obj_set_style_bg_color(bars[i], (i < level) ? col : dim_col, 0);
+            }
+        }
+        void Clear() {
+            for (int i = 0; i < 4; ++i) bars[i] = nullptr;
+        }
+    };
+
+    struct BatteryGaugeWidget {
+        lv_obj_t* shell = nullptr;
+        lv_obj_t* fill  = nullptr;
+        lv_obj_t* nub   = nullptr;
+        int max_fill_w  = 30;
+        void Create(lv_obj_t* parent, int x, int y, int w = 36, int h = 14) {
+            max_fill_w = w - 6;
+            shell = lv_obj_create(parent);
+            lv_obj_remove_style_all(shell);
+            lv_obj_set_size(shell, w, h);
+            lv_obj_set_pos(shell, x, y);
+            lv_obj_set_style_radius(shell, 3, 0);
+            lv_obj_set_style_border_width(shell, 1, 0);
+            lv_obj_set_style_border_color(shell, lv_color_hex(0x525866), 0);
+            lv_obj_set_style_bg_color(shell, lv_color_hex(0x121316), 0);
+            lv_obj_set_style_bg_opa(shell, LV_OPA_COVER, 0);
+
+            fill = lv_obj_create(shell);
+            lv_obj_remove_style_all(fill);
+            lv_obj_set_size(fill, max_fill_w, h - 6);
+            lv_obj_set_pos(fill, 2, 2);
+            lv_obj_set_style_radius(fill, 1, 0);
+            lv_obj_set_style_bg_color(fill, lv_color_hex(0x22C55E), 0);
+            lv_obj_set_style_bg_opa(fill, LV_OPA_COVER, 0);
+
+            nub = lv_obj_create(parent);
+            lv_obj_remove_style_all(nub);
+            lv_obj_set_size(nub, 3, 6);
+            lv_obj_set_pos(nub, x + w, y + (h - 6) / 2);
+            lv_obj_set_style_radius(nub, 1, 0);
+            lv_obj_set_style_bg_color(nub, lv_color_hex(0x525866), 0);
+            lv_obj_set_style_bg_opa(nub, LV_OPA_COVER, 0);
+        }
+        void Update(int pct, bool chg) {
+            if (!shell || !lv_obj_is_valid(shell)) return;
+            lv_color_t border_col = chg ? lv_color_hex(0x22D3EE)
+                                  : (pct <= 20 ? lv_color_hex(0xEF4444) : lv_color_hex(0x525866));
+            lv_obj_set_style_border_color(shell, border_col, 0);
+            if (nub && lv_obj_is_valid(nub)) {
+                lv_obj_set_style_bg_color(nub, border_col, 0);
+            }
+            if (fill && lv_obj_is_valid(fill)) {
+                int fw = (pct * max_fill_w) / 100;
+                if (fw < 2) fw = 2;
+                if (fw > max_fill_w) fw = max_fill_w;
+                lv_obj_set_width(fill, fw);
+                lv_color_t fc = chg ? lv_color_hex(0x22C55E)
+                              : (pct <= 20 ? lv_color_hex(0xEF4444)
+                              : (pct <= 50 ? lv_color_hex(0xF59E0B) : lv_color_hex(0x22C55E)));
+                lv_obj_set_style_bg_color(fill, fc, 0);
+            }
+        }
+        void Clear() { shell = fill = nub = nullptr; }
+    };
+
+    const lv_font_t* GetTextFont() const {
+        auto* t = static_cast<LvglTheme*>(current_theme_);
+        return (t && t->text_font()) ? t->text_font()->font() : &lv_font_montserrat_14;
+    }
+
+    // Braun / TE HUD Chrome Elements
+    lv_obj_t* hud_left_hdr_     = nullptr;
     lv_obj_t* hud_status_dot_   = nullptr;
     lv_obj_t* hud_status_lbl_   = nullptr;
-    lv_obj_t* hud_wifi_lbl_     = nullptr;
-    lv_obj_t* hud_bat_shell_    = nullptr;
-    lv_obj_t* hud_bat_fill_     = nullptr;
+    lv_obj_t* hud_right_strip_  = nullptr;
+    lv_obj_t* hud_hh_lbl_       = nullptr;
+    lv_obj_t* hud_mm_lbl_       = nullptr;
+    lv_obj_t* hud_date_lbl_     = nullptr;
+    lv_obj_t* hud_led_bar_      = nullptr;
+    lv_obj_t* hud_state_code_   = nullptr;
+    WifiBarsWidget hud_wifi_bars_;
+    BatteryGaugeWidget hud_bat_gauge_;
     lv_obj_t* hud_bat_pct_      = nullptr;
-    lv_obj_t* hud_footer_bar_   = nullptr;
-    lv_obj_t* hud_clock_lbl_    = nullptr;
-    lv_obj_t* hud_hint_lbl_     = nullptr;
-    lv_obj_t* reticle_tl_       = nullptr;
-    lv_obj_t* reticle_tr_       = nullptr;
-    lv_obj_t* reticle_bl_       = nullptr;
-    lv_obj_t* reticle_br_       = nullptr;
     lv_timer_t* hud_timer_      = nullptr;
 
     // Floating Notification Toast Pill (top layer)
@@ -140,7 +227,12 @@ private:
     lv_timer_t* wf_timer_       = nullptr;
     std::atomic<int> wf_style_{kWfOff};
 
-    // Analog (Chrono Cockpit)
+    // Shared Watch Face Hardware Widgets
+    WifiBarsWidget wf_wifi_bars_;
+    BatteryGaugeWidget wf_bat_gauge_;
+
+    // Analog (Pilot Chronograph)
+    lv_point_precise_t an_tick_pts_[12][2] = {};
     lv_obj_t* an_hr_line_       = nullptr;
     lv_obj_t* an_min_line_      = nullptr;
     lv_obj_t* an_sec_line_      = nullptr;
@@ -150,34 +242,45 @@ private:
     lv_obj_t* an_day_lbl_       = nullptr;
     lv_obj_t* an_date_lbl_      = nullptr;
     lv_obj_t* an_bat_lbl_       = nullptr;
-    lv_obj_t* an_wifi_lbl_      = nullptr;
     lv_obj_t* an_sec_lbl_       = nullptr;
 
-    // Digital / Desk / Minimal shared handles
+    // Digital (Braun Split-Flap) / Desk (VFD) / Minimal (Swiss Railway)
     lv_obj_t* dg_hh_lbl_        = nullptr;
     lv_obj_t* dg_mm_lbl_        = nullptr;
     lv_obj_t* dg_sec_lbl_       = nullptr;
     lv_obj_t* dg_date_lbl_      = nullptr;
     lv_obj_t* dg_meta_lbl_      = nullptr;
     lv_obj_t* dg_sec_bar_       = nullptr;
+    lv_obj_t* dg_colon_top_     = nullptr;
+    lv_obj_t* dg_colon_bot_     = nullptr;
+    lv_obj_t* vfd_d_[4]         = {nullptr, nullptr, nullptr, nullptr};
+    lv_obj_t* vfd_vu_[12]       = {};
+    lv_obj_t* min_sec_dot_      = nullptr;
 
-    // Radar (Tactical Sonar HUD)
-    lv_obj_t* rd_sweep_         = nullptr;
-    lv_point_precise_t rd_pts_[2] = {};
+    // Radar (Tactical Phosphor Sonar)
+    lv_obj_t* rd_sweeps_[5]     = {};
+    lv_point_precise_t rd_sweep_pts_[5][2] = {};
     lv_obj_t* rd_blip1_         = nullptr;
     lv_obj_t* rd_blip2_         = nullptr;
+    int rd_blip_opa_[2]         = {80, 80};
+    lv_obj_t* rd_hdg_lbl_       = nullptr;
     lv_obj_t* rd_time_lbl_      = nullptr;
+    lv_obj_t* rd_sec_lbl_       = nullptr;
     lv_obj_t* rd_bat_lbl_       = nullptr;
     lv_obj_t* rd_date_lbl_      = nullptr;
     int rd_angle_               = 0;
 
     // Astro (Orbital Mission Control)
     lv_obj_t* as_sat_           = nullptr;
+    lv_obj_t* as_trail_[3]      = {nullptr, nullptr, nullptr};
+    lv_obj_t* as_moon_          = nullptr;
+    lv_point_precise_t as_ring_pts_[2] = {};
     lv_obj_t* as_time_lbl_      = nullptr;
     lv_obj_t* as_sec_lbl_       = nullptr;
     lv_obj_t* as_date_lbl_      = nullptr;
     lv_obj_t* as_bat_lbl_       = nullptr;
     int as_angle_               = 0;
+    int as_moon_angle_          = 120;
 
     // Battery telemetry cache (updated by board)
     std::atomic<int> bat_pct_{85};
@@ -212,10 +315,7 @@ private:
     }
 
     void SetHudChromeHiddenLocked(bool hidden) {
-        lv_obj_t* elems[] = {
-            hud_top_bar_, hud_footer_bar_,
-            reticle_tl_, reticle_tr_, reticle_bl_, reticle_br_
-        };
+        lv_obj_t* elems[] = { hud_left_hdr_, hud_right_strip_ };
         for (auto* el : elems) {
             if (el && lv_obj_is_valid(el)) {
                 lv_obj_set_hidden(el, hidden);
@@ -223,170 +323,185 @@ private:
         }
     }
 
-    void ApplyReticleColor(lv_color_t col) {
-        lv_obj_t* corners[4] = {reticle_tl_, reticle_tr_, reticle_bl_, reticle_br_};
-        for (auto* c : corners) {
-            if (c && lv_obj_is_valid(c)) {
-                lv_obj_set_style_border_color(c, col, 0);
-            }
-        }
+    void ApplyStateAccent(lv_color_t col, const char* code) {
         if (hud_status_dot_ && lv_obj_is_valid(hud_status_dot_)) {
             lv_obj_set_style_bg_color(hud_status_dot_, col, 0);
         }
-        if (hud_top_bar_ && lv_obj_is_valid(hud_top_bar_)) {
-            lv_obj_set_style_border_color(hud_top_bar_, col, 0);
+        if (hud_led_bar_ && lv_obj_is_valid(hud_led_bar_)) {
+            lv_obj_set_style_bg_color(hud_led_bar_, col, 0);
+        }
+        if (hud_state_code_ && lv_obj_is_valid(hud_state_code_) && code) {
+            lv_label_set_text(hud_state_code_, code);
+            lv_obj_set_style_text_color(hud_state_code_, col, 0);
         }
     }
 
     void SetupCyberHud() {
         DisplayLockGuard lock(this);
         lv_obj_t* scr = lv_screen_active();
-        lv_obj_set_style_bg_color(scr, lv_color_hex(0x060A13), 0);
+        lv_obj_set_style_bg_color(scr, lv_color_hex(0x121316), 0);
         lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
 
-        // Hide default narrow status bar so our custom glass bar owns top 30px
+        // Hide default status bar so Braun HUD + MusicVisualizer own full 284x240
         if (status_bar_) {
             lv_obj_set_hidden(status_bar_, true);
         }
         if (container_) {
-            lv_obj_set_style_bg_color(container_, lv_color_hex(0x060A13), 0);
+            lv_obj_set_style_bg_color(container_, lv_color_hex(0x121316), 0);
             lv_obj_set_style_bg_opa(container_, LV_OPA_COVER, 0);
             lv_obj_set_style_pad_all(container_, 0, 0);
+            lv_obj_set_style_border_width(container_, 0, 0);
         }
+
+        // Left Stage Card (x=8..196, w=188, y=8..232, h=224, radius=14, bg=#1C1E24)
         if (content_) {
-            lv_obj_set_style_bg_opa(content_, LV_OPA_TRANSP, 0);
-            lv_obj_set_style_pad_top(content_, 34, 0);
-            lv_obj_set_style_pad_bottom(content_, 32, 0);
-            lv_obj_set_style_pad_left(content_, 10, 0);
-            lv_obj_set_style_pad_right(content_, 10, 0);
+            lv_obj_set_floating(content_, true);
+            lv_obj_set_pos(content_, 8, 8);
+            lv_obj_set_size(content_, 188, 224);
+            lv_obj_set_style_radius(content_, 14, 0);
+            lv_obj_set_style_bg_color(content_, lv_color_hex(0x1C1E24), 0);
+            lv_obj_set_style_bg_opa(content_, LV_OPA_COVER, 0);
+            lv_obj_set_style_border_width(content_, 1, 0);
+            lv_obj_set_style_border_color(content_, lv_color_hex(0x262A34), 0);
+            lv_obj_set_style_pad_top(content_, 36, 0);
+            lv_obj_set_style_pad_bottom(content_, 10, 0);
+            lv_obj_set_style_pad_left(content_, 8, 0);
+            lv_obj_set_style_pad_right(content_, 8, 0);
+            lv_obj_set_flex_flow(content_, LV_FLEX_FLOW_COLUMN);
+            lv_obj_set_flex_align(content_, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_SPACE_EVENLY);
         }
         if (chat_message_label_) {
-            lv_obj_set_width(chat_message_label_, DISPLAY_WIDTH - 32);
+            lv_obj_set_width(chat_message_label_, 172);
+            lv_obj_set_style_max_height(chat_message_label_, 68, 0);
+            lv_label_set_long_mode(chat_message_label_, LV_LABEL_LONG_DOT);
+            lv_obj_set_style_text_font(chat_message_label_, GetTextFont(), 0);
             lv_obj_set_style_text_align(chat_message_label_, LV_TEXT_ALIGN_CENTER, 0);
-            lv_obj_set_style_text_color(chat_message_label_, lv_color_hex(0xE2E8F0), 0);
-            lv_obj_set_style_bg_color(chat_message_label_, lv_color_hex(0x0F172A), 0);
-            lv_obj_set_style_bg_opa(chat_message_label_, LV_OPA_80, 0);
-            lv_obj_set_style_radius(chat_message_label_, 10, 0);
-            lv_obj_set_style_pad_hor(chat_message_label_, 10, 0);
-            lv_obj_set_style_pad_ver(chat_message_label_, 6, 0);
+            lv_obj_set_style_text_color(chat_message_label_, lv_color_hex(0xF3F2EE), 0);
+            lv_obj_set_style_bg_color(chat_message_label_, lv_color_hex(0x14161B), 0);
+            lv_obj_set_style_bg_opa(chat_message_label_, LV_OPA_COVER, 0);
+            lv_obj_set_style_radius(chat_message_label_, 8, 0);
+            lv_obj_set_style_pad_hor(chat_message_label_, 8, 0);
+            lv_obj_set_style_pad_ver(chat_message_label_, 5, 0);
             lv_obj_set_style_border_width(chat_message_label_, 1, 0);
-            lv_obj_set_style_border_color(chat_message_label_, lv_color_hex(0x1E293B), 0);
+            lv_obj_set_style_border_color(chat_message_label_, lv_color_hex(0x2A2F3A), 0);
+            lv_obj_set_hidden(chat_message_label_, true);  // ZERO empty dark box at idle
         }
 
-        // 4 Cyber Corner Brackets framing the center stage
-        auto make_corner = [&](int x, int y, lv_border_side_t side) {
-            lv_obj_t* c = lv_obj_create(scr);
-            lv_obj_remove_style_all(c);
-            lv_obj_set_size(c, 16, 16);
-            lv_obj_set_pos(c, x, y);
-            lv_obj_set_style_border_width(c, 2, 0);
-            lv_obj_set_style_border_color(c, lv_color_hex(0x00E5FF), 0);
-            lv_obj_set_style_border_side(c, side, 0);
-            lv_obj_set_style_border_opa(c, LV_OPA_70, 0);
-            lv_obj_set_clickable(c, false);
-            return c;
-        };
-        reticle_tl_ = make_corner(8, 36, static_cast<lv_border_side_t>(LV_BORDER_SIDE_TOP | LV_BORDER_SIDE_LEFT));
-        reticle_tr_ = make_corner(DISPLAY_WIDTH - 24, 36, static_cast<lv_border_side_t>(LV_BORDER_SIDE_TOP | LV_BORDER_SIDE_RIGHT));
-        reticle_bl_ = make_corner(8, DISPLAY_HEIGHT - 50, static_cast<lv_border_side_t>(LV_BORDER_SIDE_BOTTOM | LV_BORDER_SIDE_LEFT));
-        reticle_br_ = make_corner(DISPLAY_WIDTH - 24, DISPLAY_HEIGHT - 50, static_cast<lv_border_side_t>(LV_BORDER_SIDE_BOTTOM | LV_BORDER_SIDE_RIGHT));
+        // Top Header inside Left Stage (overlay at x=8, y=8, w=188, h=34)
+        hud_left_hdr_ = lv_obj_create(scr);
+        lv_obj_remove_style_all(hud_left_hdr_);
+        lv_obj_set_pos(hud_left_hdr_, 8, 8);
+        lv_obj_set_size(hud_left_hdr_, 188, 34);
+        lv_obj_set_style_bg_opa(hud_left_hdr_, LV_OPA_TRANSP, 0);
+        lv_obj_set_clickable(hud_left_hdr_, false);
+        lv_obj_set_scrollable(hud_left_hdr_, false);
 
-        // Top Glass Telemetry Bar (284x30)
-        hud_top_bar_ = lv_obj_create(scr);
-        lv_obj_remove_style_all(hud_top_bar_);
-        lv_obj_set_size(hud_top_bar_, DISPLAY_WIDTH, 30);
-        lv_obj_set_pos(hud_top_bar_, 0, 0);
-        lv_obj_set_style_bg_color(hud_top_bar_, lv_color_hex(0x0A1020), 0);
-        lv_obj_set_style_bg_opa(hud_top_bar_, LV_OPA_90, 0);
-        lv_obj_set_style_border_width(hud_top_bar_, 1, 0);
-        lv_obj_set_style_border_side(hud_top_bar_, LV_BORDER_SIDE_BOTTOM, 0);
-        lv_obj_set_style_border_color(hud_top_bar_, lv_color_hex(0x00E5FF), 0);
-        lv_obj_set_style_border_opa(hud_top_bar_, LV_OPA_50, 0);
-
-        // Status Dot + Label
-        hud_status_dot_ = lv_obj_create(hud_top_bar_);
+        hud_status_dot_ = lv_obj_create(hud_left_hdr_);
         lv_obj_remove_style_all(hud_status_dot_);
         lv_obj_set_size(hud_status_dot_, 8, 8);
-        lv_obj_set_pos(hud_status_dot_, 10, 11);
+        lv_obj_set_pos(hud_status_dot_, 12, 13);
         lv_obj_set_style_radius(hud_status_dot_, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(hud_status_dot_, lv_color_hex(0x00E5FF), 0);
+        lv_obj_set_style_bg_color(hud_status_dot_, lv_color_hex(0xFF4D00), 0);
         lv_obj_set_style_bg_opa(hud_status_dot_, LV_OPA_COVER, 0);
 
-        // Subtle breathing pulse on status dot so the robot feels alive
+        hud_status_lbl_ = lv_label_create(hud_left_hdr_);
+        lv_label_set_text(hud_status_lbl_, "Sẵn sàng");
+        lv_obj_set_pos(hud_status_lbl_, 26, 6);
+        lv_obj_set_width(hud_status_lbl_, 154);
+        lv_label_set_long_mode(hud_status_lbl_, LV_LABEL_LONG_SCROLL_CIRCULAR);
+        lv_obj_set_style_text_color(hud_status_lbl_, lv_color_hex(0xF3F2EE), 0);
+        lv_obj_set_style_text_font(hud_status_lbl_, GetTextFont(), 0);
+
+        // Right Instrument Strip (x=204..276, w=72, y=8..232, h=224, radius=14, bg=#181A20)
+        hud_right_strip_ = lv_obj_create(scr);
+        lv_obj_remove_style_all(hud_right_strip_);
+        lv_obj_set_pos(hud_right_strip_, 204, 8);
+        lv_obj_set_size(hud_right_strip_, 72, 224);
+        lv_obj_set_style_radius(hud_right_strip_, 14, 0);
+        lv_obj_set_style_bg_color(hud_right_strip_, lv_color_hex(0x181A20), 0);
+        lv_obj_set_style_bg_opa(hud_right_strip_, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(hud_right_strip_, 1, 0);
+        lv_obj_set_style_border_color(hud_right_strip_, lv_color_hex(0x262A34), 0);
+        lv_obj_set_clickable(hud_right_strip_, false);
+        lv_obj_set_scrollable(hud_right_strip_, false);
+
+        // Stacked HH over MM (montserrat_28: Paper White HH, Signal Orange MM)
+        hud_hh_lbl_ = lv_label_create(hud_right_strip_);
+        lv_label_set_text(hud_hh_lbl_, "--");
+        lv_obj_set_pos(hud_hh_lbl_, 0, 10);
+        lv_obj_set_width(hud_hh_lbl_, 70);
+        lv_obj_set_style_text_align(hud_hh_lbl_, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_color(hud_hh_lbl_, lv_color_hex(0xF3F2EE), 0);
+        lv_obj_set_style_text_font(hud_hh_lbl_, &lv_font_montserrat_28, 0);
+
+        hud_mm_lbl_ = lv_label_create(hud_right_strip_);
+        lv_label_set_text(hud_mm_lbl_, "--");
+        lv_obj_set_pos(hud_mm_lbl_, 0, 40);
+        lv_obj_set_width(hud_mm_lbl_, 70);
+        lv_obj_set_style_text_align(hud_mm_lbl_, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_color(hud_mm_lbl_, lv_color_hex(0xFF4D00), 0);
+        lv_obj_set_style_text_font(hud_mm_lbl_, &lv_font_montserrat_28, 0);
+
+        hud_date_lbl_ = lv_label_create(hud_right_strip_);
+        lv_label_set_text(hud_date_lbl_, "-- --/--");
+        lv_obj_set_pos(hud_date_lbl_, 0, 74);
+        lv_obj_set_width(hud_date_lbl_, 70);
+        lv_obj_set_style_text_align(hud_date_lbl_, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_color(hud_date_lbl_, lv_color_hex(0x8E95A3), 0);
+        lv_obj_set_style_text_font(hud_date_lbl_, &lv_font_montserrat_14, 0);
+
+        // Subtle horizontal dividers
+        auto make_div = [&](int y) {
+            lv_obj_t* d = lv_obj_create(hud_right_strip_);
+            lv_obj_remove_style_all(d);
+            lv_obj_set_size(d, 48, 1);
+            lv_obj_set_pos(d, 11, y);
+            lv_obj_set_style_bg_color(d, lv_color_hex(0x262A34), 0);
+            lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
+        };
+        make_div(96);
+        make_div(142);
+
+        // Middle: Tactile Status LED Bar (44x6, breathing) + ASCII state code
+        hud_led_bar_ = lv_obj_create(hud_right_strip_);
+        lv_obj_remove_style_all(hud_led_bar_);
+        lv_obj_set_size(hud_led_bar_, 44, 6);
+        lv_obj_set_pos(hud_led_bar_, 13, 106);
+        lv_obj_set_style_radius(hud_led_bar_, 3, 0);
+        lv_obj_set_style_bg_color(hud_led_bar_, lv_color_hex(0xFF4D00), 0);
+        lv_obj_set_style_bg_opa(hud_led_bar_, LV_OPA_COVER, 0);
+
         lv_anim_t pulse;
         lv_anim_init(&pulse);
-        lv_anim_set_var(&pulse, hud_status_dot_);
-        lv_anim_set_values(&pulse, LV_OPA_30, LV_OPA_COVER);
-        lv_anim_set_duration(&pulse, 1100);
-        lv_anim_set_reverse_duration(&pulse, 1100);
+        lv_anim_set_var(&pulse, hud_led_bar_);
+        lv_anim_set_values(&pulse, LV_OPA_40, LV_OPA_COVER);
+        lv_anim_set_duration(&pulse, 1200);
+        lv_anim_set_reverse_duration(&pulse, 1200);
         lv_anim_set_repeat_count(&pulse, LV_ANIM_REPEAT_INFINITE);
         lv_anim_set_exec_cb(&pulse, [](void* obj, int32_t v) {
             lv_obj_set_style_bg_opa(static_cast<lv_obj_t*>(obj), static_cast<lv_opa_t>(v), 0);
         });
         lv_anim_start(&pulse);
 
-        hud_status_lbl_ = lv_label_create(hud_top_bar_);
-        lv_label_set_text(hud_status_lbl_, "Sẵn sàng");
-        lv_obj_set_pos(hud_status_lbl_, 23, 6);
-        lv_obj_set_width(hud_status_lbl_, 130);
-        lv_label_set_long_mode(hud_status_lbl_, LV_LABEL_LONG_CLIP);
-        lv_obj_set_style_text_color(hud_status_lbl_, lv_color_hex(0xF1F5F9), 0);
-        lv_obj_set_style_text_font(hud_status_lbl_, &lv_font_montserrat_14, 0);
+        hud_state_code_ = lv_label_create(hud_right_strip_);
+        lv_label_set_text(hud_state_code_, "IDLE");
+        lv_obj_set_pos(hud_state_code_, 0, 118);
+        lv_obj_set_width(hud_state_code_, 70);
+        lv_obj_set_style_text_align(hud_state_code_, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_color(hud_state_code_, lv_color_hex(0xFF4D00), 0);
+        lv_obj_set_style_text_font(hud_state_code_, &lv_font_montserrat_14, 0);
 
-        // Wi-Fi Signal Indicator
-        hud_wifi_lbl_ = lv_label_create(hud_top_bar_);
-        lv_label_set_text(hud_wifi_lbl_, "W--");
-        lv_obj_set_pos(hud_wifi_lbl_, 158, 7);
-        lv_obj_set_style_text_color(hud_wifi_lbl_, lv_color_hex(0x38BDF8), 0);
-        lv_obj_set_style_text_font(hud_wifi_lbl_, &lv_font_montserrat_14, 0);
+        // Bottom: Real 4-bar Vector Wi-Fi + Battery Gauge with Nub + %
+        hud_wifi_bars_.Create(hud_right_strip_, 24, 152);
+        hud_bat_gauge_.Create(hud_right_strip_, 16, 175, 36, 14);
 
-        // Real Battery Gauge + Percentage
-        hud_bat_shell_ = lv_obj_create(hud_top_bar_);
-        lv_obj_remove_style_all(hud_bat_shell_);
-        lv_obj_set_size(hud_bat_shell_, 26, 12);
-        lv_obj_set_pos(hud_bat_shell_, 200, 9);
-        lv_obj_set_style_radius(hud_bat_shell_, 3, 0);
-        lv_obj_set_style_border_width(hud_bat_shell_, 1, 0);
-        lv_obj_set_style_border_color(hud_bat_shell_, lv_color_hex(0x64748B), 0);
-        lv_obj_set_style_bg_color(hud_bat_shell_, lv_color_hex(0x0F172A), 0);
-        lv_obj_set_style_bg_opa(hud_bat_shell_, LV_OPA_COVER, 0);
-
-        hud_bat_fill_ = lv_obj_create(hud_bat_shell_);
-        lv_obj_remove_style_all(hud_bat_fill_);
-        lv_obj_set_size(hud_bat_fill_, 18, 8);
-        lv_obj_set_pos(hud_bat_fill_, 1, 1);
-        lv_obj_set_style_radius(hud_bat_fill_, 2, 0);
-        lv_obj_set_style_bg_color(hud_bat_fill_, lv_color_hex(0x22C55E), 0);
-        lv_obj_set_style_bg_opa(hud_bat_fill_, LV_OPA_COVER, 0);
-
-        hud_bat_pct_ = lv_label_create(hud_top_bar_);
+        hud_bat_pct_ = lv_label_create(hud_right_strip_);
         lv_label_set_text(hud_bat_pct_, "85%");
-        lv_obj_set_pos(hud_bat_pct_, 230, 7);
-        lv_obj_set_style_text_color(hud_bat_pct_, lv_color_hex(0xCBD5E1), 0);
+        lv_obj_set_pos(hud_bat_pct_, 0, 196);
+        lv_obj_set_width(hud_bat_pct_, 70);
+        lv_obj_set_style_text_align(hud_bat_pct_, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_color(hud_bat_pct_, lv_color_hex(0xF3F2EE), 0);
         lv_obj_set_style_text_font(hud_bat_pct_, &lv_font_montserrat_14, 0);
-
-        // Bottom Ambient Footer (284x28)
-        hud_footer_bar_ = lv_obj_create(scr);
-        lv_obj_remove_style_all(hud_footer_bar_);
-        lv_obj_set_size(hud_footer_bar_, DISPLAY_WIDTH, 28);
-        lv_obj_set_pos(hud_footer_bar_, 0, DISPLAY_HEIGHT - 28);
-        lv_obj_set_style_bg_color(hud_footer_bar_, lv_color_hex(0x0A1020), 0);
-        lv_obj_set_style_bg_opa(hud_footer_bar_, LV_OPA_80, 0);
-        lv_obj_set_style_border_width(hud_footer_bar_, 1, 0);
-        lv_obj_set_style_border_side(hud_footer_bar_, LV_BORDER_SIDE_TOP, 0);
-        lv_obj_set_style_border_color(hud_footer_bar_, lv_color_hex(0x1E293B), 0);
-
-        hud_clock_lbl_ = lv_label_create(hud_footer_bar_);
-        lv_label_set_text(hud_clock_lbl_, "--:--");
-        lv_obj_set_pos(hud_clock_lbl_, 12, 6);
-        lv_obj_set_style_text_color(hud_clock_lbl_, lv_color_hex(0x38BDF8), 0);
-        lv_obj_set_style_text_font(hud_clock_lbl_, &lv_font_montserrat_14, 0);
-
-        hud_hint_lbl_ = lv_label_create(hud_footer_bar_);
-        lv_label_set_text(hud_hint_lbl_, "HI LILY  |  2-MIC");
-        lv_obj_set_pos(hud_hint_lbl_, 152, 6);
-        lv_obj_set_style_text_color(hud_hint_lbl_, lv_color_hex(0x64748B), 0);
-        lv_obj_set_style_text_font(hud_hint_lbl_, &lv_font_montserrat_14, 0);
 
         // 1 Hz HUD telemetry refresher
         hud_timer_ = lv_timer_create([](lv_timer_t* t) {
@@ -400,48 +515,39 @@ private:
         time_t now = time(nullptr);
         struct tm ti;
         localtime_r(&now, &ti);
-        if (hud_clock_lbl_ && lv_obj_is_valid(hud_clock_lbl_)) {
-            if (ti.tm_year >= 120) {
-                char tb[16];
-                snprintf(tb, sizeof(tb), "%02d:%02d  %s", ti.tm_hour, ti.tm_min, VnWeekday(ti.tm_wday));
-                lv_label_set_text(hud_clock_lbl_, tb);
+        if (ti.tm_year >= 120) {
+            char b[32];
+            if (hud_hh_lbl_ && lv_obj_is_valid(hud_hh_lbl_)) {
+                snprintf(b, sizeof(b), "%02d", ti.tm_hour);
+                lv_label_set_text(hud_hh_lbl_, b);
+            }
+            if (hud_mm_lbl_ && lv_obj_is_valid(hud_mm_lbl_)) {
+                snprintf(b, sizeof(b), "%02d", ti.tm_min);
+                lv_label_set_text(hud_mm_lbl_, b);
+            }
+            if (hud_date_lbl_ && lv_obj_is_valid(hud_date_lbl_)) {
+                snprintf(b, sizeof(b), "%s %02d/%02d", VnWeekday(ti.tm_wday), ti.tm_mday, ti.tm_mon + 1);
+                lv_label_set_text(hud_date_lbl_, b);
             }
         }
         int bars = GetWifiBars();
-        if (hud_wifi_lbl_ && lv_obj_is_valid(hud_wifi_lbl_)) {
-            static const char* kSig[] = {"OFF", "W1", "W2", "W3", "W4"};
-            lv_label_set_text(hud_wifi_lbl_, kSig[bars]);
-            lv_obj_set_style_text_color(hud_wifi_lbl_,
-                bars == 0 ? lv_color_hex(0xEF4444) : lv_color_hex(0x38BDF8), 0);
-        }
+        hud_wifi_bars_.Update(bars, bars >= 3 ? lv_color_hex(0x22C55E) : lv_color_hex(0xF3F2EE));
+
         int pct = bat_pct_.load();
         bool chg = bat_chg_.load();
-        if (hud_bat_shell_ && lv_obj_is_valid(hud_bat_shell_)) {
-            lv_color_t border_col = chg ? lv_color_hex(0x00E5FF)
-                                  : (pct <= 20 ? lv_color_hex(0xEF4444) : lv_color_hex(0x64748B));
-            lv_obj_set_style_border_color(hud_bat_shell_, border_col, 0);
-        }
-        if (hud_bat_fill_ && lv_obj_is_valid(hud_bat_fill_)) {
-            int fw = (pct * 22) / 100;
-            if (fw < 2) fw = 2;
-            lv_obj_set_width(hud_bat_fill_, fw);
-            lv_color_t bc = chg ? lv_color_hex(0x38BDF8)
-                          : (pct <= 20 ? lv_color_hex(0xEF4444)
-                          : (pct <= 50 ? lv_color_hex(0xF59E0B) : lv_color_hex(0x22C55E)));
-            lv_obj_set_style_bg_color(hud_bat_fill_, bc, 0);
-        }
+        hud_bat_gauge_.Update(pct, chg);
         if (hud_bat_pct_ && lv_obj_is_valid(hud_bat_pct_)) {
             char pb[12];
             snprintf(pb, sizeof(pb), "%s%d%%", chg ? "+" : "", pct);
             lv_label_set_text(hud_bat_pct_, pb);
-            lv_color_t txt_col = chg ? lv_color_hex(0x38BDF8)
-                               : (pct <= 20 ? lv_color_hex(0xEF4444) : lv_color_hex(0xCBD5E1));
+            lv_color_t txt_col = chg ? lv_color_hex(0x22C55E)
+                               : (pct <= 20 ? lv_color_hex(0xEF4444) : lv_color_hex(0xF3F2EE));
             lv_obj_set_style_text_color(hud_bat_pct_, txt_col, 0);
         }
     }
 
     // ─────────────────────────────────────────────────────────────────────────
-    // Watch Face Builders (284x240 Widescreen)
+    // Watch Face Builders (284x240 Widescreen Showcase)
     // ─────────────────────────────────────────────────────────────────────────
     void DestroyWatchFaceLocked() {
         if (wf_timer_) {
@@ -452,57 +558,102 @@ private:
             lv_obj_delete(wf_root_);
         }
         wf_root_ = nullptr;
+        wf_wifi_bars_.Clear();
+        wf_bat_gauge_.Clear();
         an_hr_line_ = an_min_line_ = an_sec_line_ = nullptr;
-        an_day_lbl_ = an_date_lbl_ = an_bat_lbl_ = an_wifi_lbl_ = an_sec_lbl_ = nullptr;
+        an_day_lbl_ = an_date_lbl_ = an_bat_lbl_ = an_sec_lbl_ = nullptr;
         dg_hh_lbl_ = dg_mm_lbl_ = dg_sec_lbl_ = dg_date_lbl_ = dg_meta_lbl_ = dg_sec_bar_ = nullptr;
-        rd_sweep_ = rd_blip1_ = rd_blip2_ = rd_time_lbl_ = rd_bat_lbl_ = rd_date_lbl_ = nullptr;
-        as_sat_ = as_time_lbl_ = as_sec_lbl_ = as_date_lbl_ = as_bat_lbl_ = nullptr;
+        dg_colon_top_ = dg_colon_bot_ = min_sec_dot_ = nullptr;
+        for (int i = 0; i < 4; ++i) vfd_d_[i] = nullptr;
+        for (int i = 0; i < 12; ++i) vfd_vu_[i] = nullptr;
+        for (int i = 0; i < 5; ++i) rd_sweeps_[i] = nullptr;
+        rd_blip1_ = rd_blip2_ = rd_hdg_lbl_ = rd_time_lbl_ = rd_sec_lbl_ = rd_bat_lbl_ = rd_date_lbl_ = nullptr;
+        as_sat_ = as_moon_ = as_time_lbl_ = as_sec_lbl_ = as_date_lbl_ = as_bat_lbl_ = nullptr;
+        for (int i = 0; i < 3; ++i) as_trail_[i] = nullptr;
     }
 
     void BuildAnalogCockpit(lv_obj_t* root) {
-        lv_obj_set_style_bg_color(root, lv_color_hex(0x050811), 0);
-        // Left: 176x176 Chronograph Dial centered at (96, 120)
-        const int cx = 96, cy = 120, r = 82;
-        lv_obj_t* ring = lv_obj_create(root);
-        lv_obj_remove_style_all(ring);
-        lv_obj_set_size(ring, r * 2, r * 2);
-        lv_obj_set_pos(ring, cx - r, cy - r);
-        lv_obj_set_style_radius(ring, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(ring, lv_color_hex(0x0B1220), 0);
-        lv_obj_set_style_bg_opa(ring, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_width(ring, 2, 0);
-        lv_obj_set_style_border_color(ring, lv_color_hex(0x00E5FF), 0);
+        lv_obj_set_style_bg_color(root, lv_color_hex(0x121316), 0);
+        // Pilot Chronograph Dial: r=94 centered at (104, 120)
+        const int cx = 104, cy = 120, r = 94;
 
-        // 12 Hour Markers
-        for (int i = 0; i < 12; ++i) {
-            float rad = (i * 30.0f - 90.0f) * 3.1415926f / 180.0f;
-            bool major = (i % 3 == 0);
-            int sz = major ? 6 : 3;
-            int px = static_cast<int>(lroundf(cx + cosf(rad) * (r - 11))) - sz / 2;
-            int py = static_cast<int>(lroundf(cy + sinf(rad) * (r - 11))) - sz / 2;
-            lv_obj_t* dot = lv_obj_create(root);
-            lv_obj_remove_style_all(dot);
-            lv_obj_set_size(dot, sz, sz);
-            lv_obj_set_pos(dot, px, py);
-            lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
-            lv_obj_set_style_bg_color(dot, major ? lv_color_hex(0x00E5FF) : lv_color_hex(0x64748B), 0);
-            lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+        // Outer metallic bezel
+        lv_obj_t* outer = lv_obj_create(root);
+        lv_obj_remove_style_all(outer);
+        lv_obj_set_size(outer, r * 2, r * 2);
+        lv_obj_set_pos(outer, cx - r, cy - r);
+        lv_obj_set_style_radius(outer, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(outer, lv_color_hex(0x181A20), 0);
+        lv_obj_set_style_bg_opa(outer, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(outer, 2, 0);
+        lv_obj_set_style_border_color(outer, lv_color_hex(0x474E5D), 0);
+
+        // Inner chapter ring
+        const int ir = r - 5;
+        lv_obj_t* inner = lv_obj_create(root);
+        lv_obj_remove_style_all(inner);
+        lv_obj_set_size(inner, ir * 2, ir * 2);
+        lv_obj_set_pos(inner, cx - ir, cy - ir);
+        lv_obj_set_style_radius(inner, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(inner, lv_color_hex(0x14161B), 0);
+        lv_obj_set_style_bg_opa(inner, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(inner, 1, 0);
+        lv_obj_set_style_border_color(inner, lv_color_hex(0x282D38), 0);
+
+        // 60 Ticks: 12 radial hour ticks + 48 minute dots
+        for (int i = 0; i < 60; ++i) {
+            float rad = (i * 6.0f - 90.0f) * 3.1415926f / 180.0f;
+            if (i % 5 == 0) {
+                int h_idx = i / 5;
+                bool cardinal = (h_idx % 3 == 0);
+                float r_out = static_cast<float>(r - 8);
+                float r_in  = static_cast<float>(cardinal ? (r - 18) : (r - 15));
+                an_tick_pts_[h_idx][0] = {P(cx + cosf(rad) * r_in),  P(cy + sinf(rad) * r_in)};
+                an_tick_pts_[h_idx][1] = {P(cx + cosf(rad) * r_out), P(cy + sinf(rad) * r_out)};
+                lv_obj_t* tk = lv_line_create(root);
+                lv_line_set_points(tk, an_tick_pts_[h_idx], 2);
+                lv_obj_set_style_line_width(tk, cardinal ? 3 : 2, 0);
+                lv_obj_set_style_line_color(tk, cardinal ? lv_color_hex(0xF3F2EE) : lv_color_hex(0x8E95A3), 0);
+                lv_obj_set_style_line_rounded(tk, true, 0);
+            } else {
+                int px = static_cast<int>(lroundf(cx + cosf(rad) * (r - 11))) - 1;
+                int py = static_cast<int>(lroundf(cy + sinf(rad) * (r - 11))) - 1;
+                lv_obj_t* dot = lv_obj_create(root);
+                lv_obj_remove_style_all(dot);
+                lv_obj_set_size(dot, 2, 2);
+                lv_obj_set_pos(dot, px, py);
+                lv_obj_set_style_bg_color(dot, lv_color_hex(0x474E5D), 0);
+                lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+            }
         }
 
-        // Hands
+        // 12 / 3 / 6 / 9 Numerals
+        auto make_num = [&](const char* txt, int x, int y) {
+            lv_obj_t* l = lv_label_create(root);
+            lv_label_set_text(l, txt);
+            lv_obj_set_style_text_font(l, &lv_font_montserrat_14, 0);
+            lv_obj_set_style_text_color(l, lv_color_hex(0xF3F2EE), 0);
+            lv_obj_set_pos(l, x, y);
+        };
+        make_num("12", cx - 8, cy - 72);
+        make_num("3",  cx + 62, cy - 8);
+        make_num("6",  cx - 4,  cy + 58);
+        make_num("9",  cx - 70, cy - 8);
+
+        // Hands (Hour, Minute, Signal Orange Second with counterweight)
         an_hr_line_ = lv_line_create(root);
         lv_obj_set_style_line_width(an_hr_line_, 5, 0);
-        lv_obj_set_style_line_color(an_hr_line_, lv_color_hex(0xF8FAFC), 0);
+        lv_obj_set_style_line_color(an_hr_line_, lv_color_hex(0xF3F2EE), 0);
         lv_obj_set_style_line_rounded(an_hr_line_, true, 0);
 
         an_min_line_ = lv_line_create(root);
         lv_obj_set_style_line_width(an_min_line_, 3, 0);
-        lv_obj_set_style_line_color(an_min_line_, lv_color_hex(0x38BDF8), 0);
+        lv_obj_set_style_line_color(an_min_line_, lv_color_hex(0xCBD5E1), 0);
         lv_obj_set_style_line_rounded(an_min_line_, true, 0);
 
         an_sec_line_ = lv_line_create(root);
         lv_obj_set_style_line_width(an_sec_line_, 2, 0);
-        lv_obj_set_style_line_color(an_sec_line_, lv_color_hex(0xF43F5E), 0);
+        lv_obj_set_style_line_color(an_sec_line_, lv_color_hex(0xFF4D00), 0);
         lv_obj_set_style_line_rounded(an_sec_line_, true, 0);
 
         lv_obj_t* hub = lv_obj_create(root);
@@ -510,187 +661,352 @@ private:
         lv_obj_set_size(hub, 10, 10);
         lv_obj_set_pos(hub, cx - 5, cy - 5);
         lv_obj_set_style_radius(hub, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(hub, lv_color_hex(0xF43F5E), 0);
+        lv_obj_set_style_bg_color(hub, lv_color_hex(0xFF4D00), 0);
         lv_obj_set_style_bg_opa(hub, LV_OPA_COVER, 0);
 
-        // Right: Cockpit Telemetry Stack (x=188..276)
+        lv_obj_t* pin = lv_obj_create(hub);
+        lv_obj_remove_style_all(pin);
+        lv_obj_set_size(pin, 4, 4);
+        lv_obj_center(pin);
+        lv_obj_set_style_radius(pin, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(pin, lv_color_hex(0x121316), 0);
+        lv_obj_set_style_bg_opa(pin, LV_OPA_COVER, 0);
+
+        // Right Telemetry Stack (x=206..278, w=72, y=26..214, h=188)
         lv_obj_t* card = lv_obj_create(root);
         lv_obj_remove_style_all(card);
-        lv_obj_set_size(card, 88, 176);
-        lv_obj_set_pos(card, 188, 32);
+        lv_obj_set_size(card, 72, 188);
+        lv_obj_set_pos(card, 206, 26);
         lv_obj_set_style_radius(card, 12, 0);
-        lv_obj_set_style_bg_color(card, lv_color_hex(0x0D1526), 0);
+        lv_obj_set_style_bg_color(card, lv_color_hex(0x181A20), 0);
         lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
         lv_obj_set_style_border_width(card, 1, 0);
-        lv_obj_set_style_border_color(card, lv_color_hex(0x1E3A5F), 0);
+        lv_obj_set_style_border_color(card, lv_color_hex(0x262A34), 0);
 
-        an_day_lbl_ = lv_label_create(card);
-        lv_obj_set_pos(an_day_lbl_, 10, 14);
-        lv_obj_set_style_text_color(an_day_lbl_, lv_color_hex(0x00E5FF), 0);
+        // Boxed date badge (T4 / 09/12)
+        lv_obj_t* dbox = lv_obj_create(card);
+        lv_obj_remove_style_all(dbox);
+        lv_obj_set_size(dbox, 58, 48);
+        lv_obj_set_pos(dbox, 6, 10);
+        lv_obj_set_style_radius(dbox, 8, 0);
+        lv_obj_set_style_bg_color(dbox, lv_color_hex(0x121316), 0);
+        lv_obj_set_style_bg_opa(dbox, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(dbox, 1, 0);
+        lv_obj_set_style_border_color(dbox, lv_color_hex(0x2A2F3A), 0);
+
+        an_day_lbl_ = lv_label_create(dbox);
+        lv_obj_set_pos(an_day_lbl_, 0, 4);
+        lv_obj_set_width(an_day_lbl_, 56);
+        lv_obj_set_style_text_align(an_day_lbl_, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_color(an_day_lbl_, lv_color_hex(0xFF4D00), 0);
         lv_obj_set_style_text_font(an_day_lbl_, &lv_font_montserrat_20, 0);
 
-        an_date_lbl_ = lv_label_create(card);
-        lv_obj_set_pos(an_date_lbl_, 10, 44);
-        lv_obj_set_style_text_color(an_date_lbl_, lv_color_hex(0xE2E8F0), 0);
+        an_date_lbl_ = lv_label_create(dbox);
+        lv_obj_set_pos(an_date_lbl_, 0, 27);
+        lv_obj_set_width(an_date_lbl_, 56);
+        lv_obj_set_style_text_align(an_date_lbl_, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_color(an_date_lbl_, lv_color_hex(0xF3F2EE), 0);
         lv_obj_set_style_text_font(an_date_lbl_, &lv_font_montserrat_14, 0);
 
         an_sec_lbl_ = lv_label_create(card);
-        lv_obj_set_pos(an_sec_lbl_, 10, 76);
-        lv_obj_set_style_text_color(an_sec_lbl_, lv_color_hex(0xF43F5E), 0);
+        lv_obj_set_pos(an_sec_lbl_, 0, 68);
+        lv_obj_set_width(an_sec_lbl_, 70);
+        lv_obj_set_style_text_align(an_sec_lbl_, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_color(an_sec_lbl_, lv_color_hex(0x8E95A3), 0);
         lv_obj_set_style_text_font(an_sec_lbl_, &lv_font_montserrat_20, 0);
 
-        an_bat_lbl_ = lv_label_create(card);
-        lv_obj_set_pos(an_bat_lbl_, 10, 118);
-        lv_obj_set_style_text_color(an_bat_lbl_, lv_color_hex(0x22C55E), 0);
-        lv_obj_set_style_text_font(an_bat_lbl_, &lv_font_montserrat_14, 0);
+        wf_wifi_bars_.Create(card, 24, 106);
+        wf_bat_gauge_.Create(card, 16, 132, 36, 14);
 
-        an_wifi_lbl_ = lv_label_create(card);
-        lv_obj_set_pos(an_wifi_lbl_, 10, 144);
-        lv_obj_set_style_text_color(an_wifi_lbl_, lv_color_hex(0x38BDF8), 0);
-        lv_obj_set_style_text_font(an_wifi_lbl_, &lv_font_montserrat_14, 0);
+        an_bat_lbl_ = lv_label_create(card);
+        lv_obj_set_pos(an_bat_lbl_, 0, 154);
+        lv_obj_set_width(an_bat_lbl_, 70);
+        lv_obj_set_style_text_align(an_bat_lbl_, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_color(an_bat_lbl_, lv_color_hex(0xF3F2EE), 0);
+        lv_obj_set_style_text_font(an_bat_lbl_, &lv_font_montserrat_14, 0);
     }
 
     void BuildDigitalCyber(lv_obj_t* root) {
-        lv_obj_set_style_bg_color(root, lv_color_hex(0x040711), 0);
-        // Neon top accent bar
-        lv_obj_t* bar = lv_obj_create(root);
-        lv_obj_remove_style_all(bar);
-        lv_obj_set_size(bar, 252, 3);
-        lv_obj_set_pos(bar, 16, 18);
-        lv_obj_set_style_bg_color(bar, lv_color_hex(0x00E5FF), 0);
-        lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
+        // Braun Split-Flap
+        lv_obj_set_style_bg_color(root, lv_color_hex(0x121316), 0);
+
+        // Top telemetry bar
+        lv_obj_t* tag = lv_label_create(root);
+        lv_label_set_text(tag, "BRAUN // 03");
+        lv_obj_set_pos(tag, 14, 15);
+        lv_obj_set_style_text_color(tag, lv_color_hex(0x8E95A3), 0);
+        lv_obj_set_style_text_font(tag, &lv_font_montserrat_14, 0);
+
+        wf_wifi_bars_.Create(root, 156, 16);
+        wf_bat_gauge_.Create(root, 186, 15, 36, 14);
 
         dg_meta_lbl_ = lv_label_create(root);
-        lv_obj_set_pos(dg_meta_lbl_, 16, 28);
-        lv_obj_set_style_text_color(dg_meta_lbl_, lv_color_hex(0x94A3B8), 0);
+        lv_obj_set_pos(dg_meta_lbl_, 226, 15);
+        lv_obj_set_width(dg_meta_lbl_, 44);
+        lv_obj_set_style_text_align(dg_meta_lbl_, LV_TEXT_ALIGN_RIGHT, 0);
+        lv_obj_set_style_text_color(dg_meta_lbl_, lv_color_hex(0xF3F2EE), 0);
         lv_obj_set_style_text_font(dg_meta_lbl_, &lv_font_montserrat_14, 0);
 
-        // Giant Split-Tone HH : MM
-        dg_hh_lbl_ = lv_label_create(root);
-        lv_obj_set_pos(dg_hh_lbl_, 18, 66);
-        lv_obj_set_style_text_color(dg_hh_lbl_, lv_color_hex(0x00E5FF), 0);
+        // Left & Right Split-Flap Cards
+        auto make_flap = [&](int x) {
+            lv_obj_t* f = lv_obj_create(root);
+            lv_obj_remove_style_all(f);
+            lv_obj_set_size(f, 96, 78);
+            lv_obj_set_pos(f, x, 54);
+            lv_obj_set_style_radius(f, 10, 0);
+            lv_obj_set_style_bg_color(f, lv_color_hex(0x1C1E24), 0);
+            lv_obj_set_style_bg_opa(f, LV_OPA_COVER, 0);
+            lv_obj_set_style_border_width(f, 1, 0);
+            lv_obj_set_style_border_color(f, lv_color_hex(0x2A2F3A), 0);
+
+            lv_obj_t* split = lv_obj_create(f);
+            lv_obj_remove_style_all(split);
+            lv_obj_set_size(split, 94, 1);
+            lv_obj_set_pos(split, 0, 38);
+            lv_obj_set_style_bg_color(split, lv_color_hex(0x121316), 0);
+            lv_obj_set_style_bg_opa(split, LV_OPA_80, 0);
+            return f;
+        };
+
+        lv_obj_t* flap_h = make_flap(14);
+        dg_hh_lbl_ = lv_label_create(flap_h);
+        lv_obj_set_style_text_color(dg_hh_lbl_, lv_color_hex(0xF3F2EE), 0);
         lv_obj_set_style_text_font(dg_hh_lbl_, &lv_font_montserrat_48, 0);
+        lv_obj_center(dg_hh_lbl_);
 
-        dg_mm_lbl_ = lv_label_create(root);
-        lv_obj_set_pos(dg_mm_lbl_, 126, 66);
-        lv_obj_set_style_text_color(dg_mm_lbl_, lv_color_hex(0xF8FAFC), 0);
+        // Pulsing 2-dot Signal Orange Colon
+        auto make_dot = [&](int y) {
+            lv_obj_t* d = lv_obj_create(root);
+            lv_obj_remove_style_all(d);
+            lv_obj_set_size(d, 6, 6);
+            lv_obj_set_pos(d, 116, y);
+            lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0);
+            lv_obj_set_style_bg_color(d, lv_color_hex(0xFF4D00), 0);
+            lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
+            return d;
+        };
+        dg_colon_top_ = make_dot(78);
+        dg_colon_bot_ = make_dot(102);
+
+        lv_obj_t* flap_m = make_flap(128);
+        dg_mm_lbl_ = lv_label_create(flap_m);
+        lv_obj_set_style_text_color(dg_mm_lbl_, lv_color_hex(0xF3F2EE), 0);
         lv_obj_set_style_text_font(dg_mm_lbl_, &lv_font_montserrat_48, 0);
+        lv_obj_center(dg_mm_lbl_);
 
-        dg_sec_lbl_ = lv_label_create(root);
-        lv_obj_set_pos(dg_sec_lbl_, 226, 86);
-        lv_obj_set_style_text_color(dg_sec_lbl_, lv_color_hex(0xF43F5E), 0);
+        // Baseline-aligned :SS badge pill
+        lv_obj_t* sbox = lv_obj_create(root);
+        lv_obj_remove_style_all(sbox);
+        lv_obj_set_size(sbox, 40, 34);
+        lv_obj_set_pos(sbox, 230, 98);
+        lv_obj_set_style_radius(sbox, 8, 0);
+        lv_obj_set_style_bg_color(sbox, lv_color_hex(0x1C1E24), 0);
+        lv_obj_set_style_bg_opa(sbox, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(sbox, 1, 0);
+        lv_obj_set_style_border_color(sbox, lv_color_hex(0xFF4D00), 0);
+
+        dg_sec_lbl_ = lv_label_create(sbox);
+        lv_obj_set_style_text_color(dg_sec_lbl_, lv_color_hex(0xFF4D00), 0);
         lv_obj_set_style_text_font(dg_sec_lbl_, &lv_font_montserrat_20, 0);
+        lv_obj_center(dg_sec_lbl_);
 
-        // Animated Seconds Progress Bar
+        // Sleek 60s progress bar
         lv_obj_t* track = lv_obj_create(root);
         lv_obj_remove_style_all(track);
-        lv_obj_set_size(track, 252, 8);
-        lv_obj_set_pos(track, 16, 148);
-        lv_obj_set_style_radius(track, 4, 0);
-        lv_obj_set_style_bg_color(track, lv_color_hex(0x1E293B), 0);
+        lv_obj_set_size(track, 256, 5);
+        lv_obj_set_pos(track, 14, 152);
+        lv_obj_set_style_radius(track, 3, 0);
+        lv_obj_set_style_bg_color(track, lv_color_hex(0x232730), 0);
         lv_obj_set_style_bg_opa(track, LV_OPA_COVER, 0);
 
         dg_sec_bar_ = lv_obj_create(track);
         lv_obj_remove_style_all(dg_sec_bar_);
-        lv_obj_set_size(dg_sec_bar_, 12, 8);
+        lv_obj_set_size(dg_sec_bar_, 12, 5);
         lv_obj_set_pos(dg_sec_bar_, 0, 0);
-        lv_obj_set_style_radius(dg_sec_bar_, 4, 0);
-        lv_obj_set_style_bg_color(dg_sec_bar_, lv_color_hex(0x00E5FF), 0);
+        lv_obj_set_style_radius(dg_sec_bar_, 3, 0);
+        lv_obj_set_style_bg_color(dg_sec_bar_, lv_color_hex(0xFF4D00), 0);
         lv_obj_set_style_bg_opa(dg_sec_bar_, LV_OPA_COVER, 0);
 
+        // Centered Vietnamese-safe date
         dg_date_lbl_ = lv_label_create(root);
-        lv_obj_set_pos(dg_date_lbl_, 16, 178);
+        lv_obj_set_pos(dg_date_lbl_, 14, 178);
+        lv_obj_set_width(dg_date_lbl_, 256);
+        lv_obj_set_style_text_align(dg_date_lbl_, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_color(dg_date_lbl_, lv_color_hex(0xCBD5E1), 0);
-        lv_obj_set_style_text_font(dg_date_lbl_, &lv_font_montserrat_20, 0);
+        lv_obj_set_style_text_font(dg_date_lbl_, GetTextFont(), 0);
     }
 
     void BuildDeskVfd(lv_obj_t* root) {
-        lv_obj_set_style_bg_color(root, lv_color_hex(0x0D0905), 0);
+        // True Retro VFD Tube Chamber (264x220 at 10,10)
+        lv_obj_set_style_bg_color(root, lv_color_hex(0x090705), 0);
         lv_obj_t* frame = lv_obj_create(root);
         lv_obj_remove_style_all(frame);
-        lv_obj_set_size(frame, 260, 216);
-        lv_obj_set_pos(frame, 12, 12);
+        lv_obj_set_size(frame, 264, 220);
+        lv_obj_set_pos(frame, 10, 10);
         lv_obj_set_style_radius(frame, 14, 0);
-        lv_obj_set_style_bg_color(frame, lv_color_hex(0x171008), 0);
+        lv_obj_set_style_bg_color(frame, lv_color_hex(0x140E07), 0);
         lv_obj_set_style_bg_opa(frame, LV_OPA_COVER, 0);
         lv_obj_set_style_border_width(frame, 2, 0);
-        lv_obj_set_style_border_color(frame, lv_color_hex(0xF59E0B), 0);
+        lv_obj_set_style_border_color(frame, lv_color_hex(0xB45309), 0);
+
+        // Top row: 24H LED dot + VFD tag + compact Wi-Fi & Battery inside frame
+        lv_obj_t* led24 = lv_obj_create(frame);
+        lv_obj_remove_style_all(led24);
+        lv_obj_set_size(led24, 6, 6);
+        lv_obj_set_pos(led24, 12, 16);
+        lv_obj_set_style_radius(led24, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(led24, lv_color_hex(0xF59E0B), 0);
+        lv_obj_set_style_bg_opa(led24, LV_OPA_COVER, 0);
+
+        lv_obj_t* hdr = lv_label_create(frame);
+        lv_label_set_text(hdr, "VFD-03  24H");
+        lv_obj_set_pos(hdr, 22, 11);
+        lv_obj_set_style_text_color(hdr, lv_color_hex(0xD97706), 0);
+        lv_obj_set_style_text_font(hdr, &lv_font_montserrat_14, 0);
+
+        wf_wifi_bars_.Create(frame, 168, 12);
 
         dg_meta_lbl_ = lv_label_create(frame);
-        lv_obj_set_pos(dg_meta_lbl_, 14, 14);
-        lv_obj_set_style_text_color(dg_meta_lbl_, lv_color_hex(0xD97706), 0);
+        lv_obj_set_pos(dg_meta_lbl_, 196, 11);
+        lv_obj_set_width(dg_meta_lbl_, 54);
+        lv_obj_set_style_text_align(dg_meta_lbl_, LV_TEXT_ALIGN_RIGHT, 0);
+        lv_obj_set_style_text_color(dg_meta_lbl_, lv_color_hex(0xFBBF24), 0);
         lv_obj_set_style_text_font(dg_meta_lbl_, &lv_font_montserrat_14, 0);
 
-        dg_hh_lbl_ = lv_label_create(frame);
-        lv_obj_set_pos(dg_hh_lbl_, 18, 56);
-        lv_obj_set_style_text_color(dg_hh_lbl_, lv_color_hex(0xFBBF24), 0);
-        lv_obj_set_style_text_font(dg_hh_lbl_, &lv_font_montserrat_48, 0);
+        // 4 Distinct Glowing Digit Housings [H][H] : [M][M]
+        static const int kDigitX[4] = {10, 58, 114, 162};
+        for (int i = 0; i < 4; ++i) {
+            lv_obj_t* tube = lv_obj_create(frame);
+            lv_obj_remove_style_all(tube);
+            lv_obj_set_size(tube, 44, 74);
+            lv_obj_set_pos(tube, kDigitX[i], 46);
+            lv_obj_set_style_radius(tube, 6, 0);
+            lv_obj_set_style_bg_color(tube, lv_color_hex(0x1F1509), 0);
+            lv_obj_set_style_bg_opa(tube, LV_OPA_COVER, 0);
+            lv_obj_set_style_border_width(tube, 1, 0);
+            lv_obj_set_style_border_color(tube, lv_color_hex(0x92400E), 0);
 
-        dg_mm_lbl_ = lv_label_create(frame);
-        lv_obj_set_pos(dg_mm_lbl_, 126, 56);
-        lv_obj_set_style_text_color(dg_mm_lbl_, lv_color_hex(0xFDE68A), 0);
-        lv_obj_set_style_text_font(dg_mm_lbl_, &lv_font_montserrat_48, 0);
+            vfd_d_[i] = lv_label_create(tube);
+            lv_obj_set_style_text_font(vfd_d_[i], &lv_font_montserrat_48, 0);
+            lv_obj_set_style_text_color(vfd_d_[i], i < 2 ? lv_color_hex(0xFDE68A) : lv_color_hex(0xFBBF24), 0);
+            lv_obj_center(vfd_d_[i]);
+        }
 
-        dg_sec_lbl_ = lv_label_create(frame);
-        lv_obj_set_pos(dg_sec_lbl_, 214, 76);
+        // VFD Colon dots
+        auto make_vdot = [&](int y) {
+            lv_obj_t* d = lv_obj_create(frame);
+            lv_obj_remove_style_all(d);
+            lv_obj_set_size(d, 4, 4);
+            lv_obj_set_pos(d, 106, y);
+            lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0);
+            lv_obj_set_style_bg_color(d, lv_color_hex(0xF59E0B), 0);
+            lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
+            return d;
+        };
+        dg_colon_top_ = make_vdot(70);
+        dg_colon_bot_ = make_vdot(92);
+
+        // Mini [SS] tube (x=212, w=40 -> 252 inside 264 chamber)
+        lv_obj_t* stube = lv_obj_create(frame);
+        lv_obj_remove_style_all(stube);
+        lv_obj_set_size(stube, 40, 42);
+        lv_obj_set_pos(stube, 212, 78);
+        lv_obj_set_style_radius(stube, 6, 0);
+        lv_obj_set_style_bg_color(stube, lv_color_hex(0x1F1509), 0);
+        lv_obj_set_style_bg_opa(stube, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(stube, 1, 0);
+        lv_obj_set_style_border_color(stube, lv_color_hex(0x78350F), 0);
+
+        dg_sec_lbl_ = lv_label_create(stube);
         lv_obj_set_style_text_color(dg_sec_lbl_, lv_color_hex(0xFB923C), 0);
         lv_obj_set_style_text_font(dg_sec_lbl_, &lv_font_montserrat_20, 0);
+        lv_obj_center(dg_sec_lbl_);
 
-        lv_obj_t* track = lv_obj_create(frame);
-        lv_obj_remove_style_all(track);
-        lv_obj_set_size(track, 232, 6);
-        lv_obj_set_pos(track, 14, 134);
-        lv_obj_set_style_bg_color(track, lv_color_hex(0x2D1F0D), 0);
-        lv_obj_set_style_bg_opa(track, LV_OPA_COVER, 0);
+        // Bottom 12-segment VU Seconds Strip
+        for (int i = 0; i < 12; ++i) {
+            lv_obj_t* seg = lv_obj_create(frame);
+            lv_obj_remove_style_all(seg);
+            lv_obj_set_size(seg, 16, 8);
+            lv_obj_set_pos(seg, 12 + i * 20, 138);
+            lv_obj_set_style_radius(seg, 2, 0);
+            lv_obj_set_style_bg_color(seg, lv_color_hex(0x2A1C0A), 0);
+            lv_obj_set_style_bg_opa(seg, LV_OPA_COVER, 0);
+            vfd_vu_[i] = seg;
+        }
 
-        dg_sec_bar_ = lv_obj_create(track);
-        lv_obj_remove_style_all(dg_sec_bar_);
-        lv_obj_set_size(dg_sec_bar_, 10, 6);
-        lv_obj_set_pos(dg_sec_bar_, 0, 0);
-        lv_obj_set_style_bg_color(dg_sec_bar_, lv_color_hex(0xF59E0B), 0);
-        lv_obj_set_style_bg_opa(dg_sec_bar_, LV_OPA_COVER, 0);
-
+        // Vietnamese-safe Date inside chamber
         dg_date_lbl_ = lv_label_create(frame);
-        lv_obj_set_pos(dg_date_lbl_, 14, 162);
+        lv_obj_set_pos(dg_date_lbl_, 10, 166);
+        lv_obj_set_width(dg_date_lbl_, 240);
+        lv_obj_set_style_text_align(dg_date_lbl_, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_color(dg_date_lbl_, lv_color_hex(0xFCD34D), 0);
-        lv_obj_set_style_text_font(dg_date_lbl_, &lv_font_montserrat_20, 0);
+        lv_obj_set_style_text_font(dg_date_lbl_, GetTextFont(), 0);
     }
 
     void BuildMinimalSwiss(lv_obj_t* root) {
-        lv_obj_set_style_bg_color(root, lv_color_hex(0x050507), 0);
-        // Swiss Red Vertical Divider
+        // True Swiss Railway
+        lv_obj_set_style_bg_color(root, lv_color_hex(0x08090B), 0);
+
+        // Right-aligned HH (x=10..130)
+        dg_hh_lbl_ = lv_label_create(root);
+        lv_obj_set_pos(dg_hh_lbl_, 10, 64);
+        lv_obj_set_width(dg_hh_lbl_, 120);
+        lv_obj_set_style_text_align(dg_hh_lbl_, LV_TEXT_ALIGN_RIGHT, 0);
+        lv_obj_set_style_text_color(dg_hh_lbl_, lv_color_hex(0xF3F2EE), 0);
+        lv_obj_set_style_text_font(dg_hh_lbl_, &lv_font_montserrat_48, 0);
+
+        // Centered 3px Swiss Red Vertical Bar (x=141)
         lv_obj_t* div = lv_obj_create(root);
         lv_obj_remove_style_all(div);
-        lv_obj_set_size(div, 3, 140);
-        lv_obj_set_pos(div, 140, 40);
+        lv_obj_set_size(div, 3, 112);
+        lv_obj_set_pos(div, 141, 40);
         lv_obj_set_style_bg_color(div, lv_color_hex(0xEF4444), 0);
         lv_obj_set_style_bg_opa(div, LV_OPA_COVER, 0);
 
-        dg_hh_lbl_ = lv_label_create(root);
-        lv_obj_set_pos(dg_hh_lbl_, 42, 74);
-        lv_obj_set_style_text_color(dg_hh_lbl_, lv_color_hex(0xFFFFFF), 0);
-        lv_obj_set_style_text_font(dg_hh_lbl_, &lv_font_montserrat_48, 0);
-
+        // Left-aligned MM (x=152..274)
         dg_mm_lbl_ = lv_label_create(root);
-        lv_obj_set_pos(dg_mm_lbl_, 162, 74);
+        lv_obj_set_pos(dg_mm_lbl_, 152, 64);
+        lv_obj_set_width(dg_mm_lbl_, 122);
+        lv_obj_set_style_text_align(dg_mm_lbl_, LV_TEXT_ALIGN_LEFT, 0);
         lv_obj_set_style_text_color(dg_mm_lbl_, lv_color_hex(0xEF4444), 0);
         lv_obj_set_style_text_font(dg_mm_lbl_, &lv_font_montserrat_48, 0);
 
+        // 1px Horizontal Hairline at y=182 + Gliding Red Seconds Dot
+        lv_obj_t* hairline = lv_obj_create(root);
+        lv_obj_remove_style_all(hairline);
+        lv_obj_set_size(hairline, 252, 1);
+        lv_obj_set_pos(hairline, 16, 182);
+        lv_obj_set_style_bg_color(hairline, lv_color_hex(0x2A2F3A), 0);
+        lv_obj_set_style_bg_opa(hairline, LV_OPA_COVER, 0);
+
+        min_sec_dot_ = lv_obj_create(root);
+        lv_obj_remove_style_all(min_sec_dot_);
+        lv_obj_set_size(min_sec_dot_, 9, 9);
+        lv_obj_set_pos(min_sec_dot_, 16, 178);
+        lv_obj_set_style_radius(min_sec_dot_, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(min_sec_dot_, lv_color_hex(0xEF4444), 0);
+        lv_obj_set_style_bg_opa(min_sec_dot_, LV_OPA_COVER, 0);
+
+        // Clean Left Date (Vietnamese-safe) & Right-Aligned %
         dg_date_lbl_ = lv_label_create(root);
-        lv_obj_set_pos(dg_date_lbl_, 18, 198);
+        lv_obj_set_pos(dg_date_lbl_, 16, 198);
+        lv_obj_set_width(dg_date_lbl_, 168);
         lv_obj_set_style_text_color(dg_date_lbl_, lv_color_hex(0x9CA3AF), 0);
-        lv_obj_set_style_text_font(dg_date_lbl_, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_font(dg_date_lbl_, GetTextFont(), 0);
 
         dg_meta_lbl_ = lv_label_create(root);
-        lv_obj_set_pos(dg_meta_lbl_, 192, 198);
+        lv_obj_set_pos(dg_meta_lbl_, 180, 202);
+        lv_obj_set_width(dg_meta_lbl_, 88);
+        lv_obj_set_style_text_align(dg_meta_lbl_, LV_TEXT_ALIGN_RIGHT, 0);
         lv_obj_set_style_text_color(dg_meta_lbl_, lv_color_hex(0x6B7280), 0);
         lv_obj_set_style_text_font(dg_meta_lbl_, &lv_font_montserrat_14, 0);
     }
 
     void BuildRadarSonar(lv_obj_t* root) {
-        lv_obj_set_style_bg_color(root, lv_color_hex(0x020C06), 0);
+        // Tactical Phosphor Sonar
+        lv_obj_set_style_bg_color(root, lv_color_hex(0x020A05), 0);
         const int cx = 96, cy = 120;
-        const int radii[3] = {80, 54, 28};
+        const int radii[3] = {82, 54, 28};
         for (int r : radii) {
             lv_obj_t* c = lv_obj_create(root);
             lv_obj_remove_style_all(c);
@@ -700,134 +1016,222 @@ private:
             lv_obj_set_style_border_width(c, 1, 0);
             lv_obj_set_style_border_color(c, lv_color_hex(0x14532D), 0);
         }
-        // Crosshairs
         lv_obj_t* hline = lv_obj_create(root);
         lv_obj_remove_style_all(hline);
-        lv_obj_set_size(hline, 160, 1);
-        lv_obj_set_pos(hline, cx - 80, cy);
-        lv_obj_set_style_bg_color(hline, lv_color_hex(0x14532D), 0);
+        lv_obj_set_size(hline, 164, 1);
+        lv_obj_set_pos(hline, cx - 82, cy);
+        lv_obj_set_style_bg_color(hline, lv_color_hex(0x0F3D20), 0);
         lv_obj_set_style_bg_opa(hline, LV_OPA_COVER, 0);
 
         lv_obj_t* vline = lv_obj_create(root);
         lv_obj_remove_style_all(vline);
-        lv_obj_set_size(vline, 1, 160);
-        lv_obj_set_pos(vline, cx, cy - 80);
-        lv_obj_set_style_bg_color(vline, lv_color_hex(0x14532D), 0);
+        lv_obj_set_size(vline, 1, 164);
+        lv_obj_set_pos(vline, cx, cy - 82);
+        lv_obj_set_style_bg_color(vline, lv_color_hex(0x0F3D20), 0);
         lv_obj_set_style_bg_opa(vline, LV_OPA_COVER, 0);
 
-        rd_sweep_ = lv_line_create(root);
-        lv_obj_set_style_line_width(rd_sweep_, 2, 0);
-        lv_obj_set_style_line_color(rd_sweep_, lv_color_hex(0x22C55E), 0);
+        // 5-line Fading Phosphor Sweep Fan
+        static const lv_opa_t kFanOpa[5] = {255, 160, 100, 50, 20};
+        for (int i = 0; i < 5; ++i) {
+            rd_sweeps_[i] = lv_line_create(root);
+            lv_obj_set_style_line_width(rd_sweeps_[i], i == 0 ? 2 : 2, 0);
+            lv_obj_set_style_line_color(rd_sweeps_[i], i == 0 ? lv_color_hex(0x4ADE80) : lv_color_hex(0x22C55E), 0);
+            lv_obj_set_style_line_opa(rd_sweeps_[i], kFanOpa[i], 0);
+        }
 
-        rd_blip1_ = lv_obj_create(root);
-        lv_obj_remove_style_all(rd_blip1_);
-        lv_obj_set_size(rd_blip1_, 6, 6);
-        lv_obj_set_pos(rd_blip1_, cx + 32, cy - 28);
-        lv_obj_set_style_radius(rd_blip1_, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(rd_blip1_, lv_color_hex(0x4ADE80), 0);
-        lv_obj_set_style_bg_opa(rd_blip1_, LV_OPA_COVER, 0);
+        // 2 Target Blips (42 deg r=46, 218 deg r=52) that flare when sweep passes
+        auto place_blip = [&](float deg, float dist, int sz) {
+            float rad = (deg - 90.0f) * 3.1415926f / 180.0f;
+            lv_obj_t* b = lv_obj_create(root);
+            lv_obj_remove_style_all(b);
+            lv_obj_set_size(b, sz, sz);
+            lv_obj_set_pos(b, static_cast<int>(lroundf(cx + cosf(rad) * dist)) - sz / 2,
+                              static_cast<int>(lroundf(cy + sinf(rad) * dist)) - sz / 2);
+            lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
+            lv_obj_set_style_bg_color(b, lv_color_hex(0x86EFAC), 0);
+            lv_obj_set_style_bg_opa(b, LV_OPA_30, 0);
+            return b;
+        };
+        rd_blip1_ = place_blip(42.0f, 46.0f, 7);
+        rd_blip2_ = place_blip(218.0f, 52.0f, 6);
+        rd_blip_opa_[0] = 60;
+        rd_blip_opa_[1] = 60;
 
-        rd_blip2_ = lv_obj_create(root);
-        lv_obj_remove_style_all(rd_blip2_);
-        lv_obj_set_size(rd_blip2_, 5, 5);
-        lv_obj_set_pos(rd_blip2_, cx - 44, cy + 22);
-        lv_obj_set_style_radius(rd_blip2_, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(rd_blip2_, lv_color_hex(0x86EFAC), 0);
-        lv_obj_set_style_bg_opa(rd_blip2_, LV_OPA_COVER, 0);
+        // Right Tactical Panel (x=188..278, w=90, y=16..224, h=208)
+        lv_obj_t* panel = lv_obj_create(root);
+        lv_obj_remove_style_all(panel);
+        lv_obj_set_size(panel, 90, 208);
+        lv_obj_set_pos(panel, 188, 16);
+        lv_obj_set_style_radius(panel, 10, 0);
+        lv_obj_set_style_bg_color(panel, lv_color_hex(0x05160B), 0);
+        lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(panel, 1, 0);
+        lv_obj_set_style_border_color(panel, lv_color_hex(0x14532D), 0);
 
-        // Right Tactical Readout
-        lv_obj_t* hdr = lv_label_create(root);
-        lv_label_set_text(hdr, "SONAR HUD");
-        lv_obj_set_pos(hdr, 188, 36);
+        lv_obj_t* hdr = lv_label_create(panel);
+        lv_label_set_text(hdr, "SONAR");
+        lv_obj_set_pos(hdr, 8, 8);
         lv_obj_set_style_text_color(hdr, lv_color_hex(0x16A34A), 0);
         lv_obj_set_style_text_font(hdr, &lv_font_montserrat_14, 0);
 
-        rd_time_lbl_ = lv_label_create(root);
-        lv_obj_set_pos(rd_time_lbl_, 188, 68);
-        lv_obj_set_style_text_color(rd_time_lbl_, lv_color_hex(0x4ADE80), 0);
+        rd_hdg_lbl_ = lv_label_create(panel);
+        lv_obj_set_pos(rd_hdg_lbl_, 8, 28);
+        lv_obj_set_style_text_color(rd_hdg_lbl_, lv_color_hex(0x4ADE80), 0);
+        lv_obj_set_style_text_font(rd_hdg_lbl_, &lv_font_montserrat_14, 0);
+
+        rd_time_lbl_ = lv_label_create(panel);
+        lv_obj_set_pos(rd_time_lbl_, 8, 56);
+        lv_obj_set_style_text_color(rd_time_lbl_, lv_color_hex(0x86EFAC), 0);
         lv_obj_set_style_text_font(rd_time_lbl_, &lv_font_montserrat_28, 0);
 
-        rd_date_lbl_ = lv_label_create(root);
-        lv_obj_set_pos(rd_date_lbl_, 188, 118);
-        lv_obj_set_style_text_color(rd_date_lbl_, lv_color_hex(0x86EFAC), 0);
+        rd_sec_lbl_ = lv_label_create(panel);
+        lv_obj_set_pos(rd_sec_lbl_, 8, 90);
+        lv_obj_set_style_text_color(rd_sec_lbl_, lv_color_hex(0x22C55E), 0);
+        lv_obj_set_style_text_font(rd_sec_lbl_, &lv_font_montserrat_20, 0);
+
+        rd_date_lbl_ = lv_label_create(panel);
+        lv_obj_set_pos(rd_date_lbl_, 8, 124);
+        lv_obj_set_style_text_color(rd_date_lbl_, lv_color_hex(0x4ADE80), 0);
         lv_obj_set_style_text_font(rd_date_lbl_, &lv_font_montserrat_14, 0);
 
-        rd_bat_lbl_ = lv_label_create(root);
-        lv_obj_set_pos(rd_bat_lbl_, 188, 154);
+        wf_bat_gauge_.Create(panel, 8, 154, 36, 14);
+
+        rd_bat_lbl_ = lv_label_create(panel);
+        lv_obj_set_pos(rd_bat_lbl_, 8, 176);
         lv_obj_set_style_text_color(rd_bat_lbl_, lv_color_hex(0x22C55E), 0);
         lv_obj_set_style_text_font(rd_bat_lbl_, &lv_font_montserrat_14, 0);
     }
 
     void BuildAstroOrbital(lv_obj_t* root) {
-        lv_obj_set_style_bg_color(root, lv_color_hex(0x040614), 0);
-        // Starfield dots
-        static const int16_t kStars[][2] = {
-            {20, 22}, {62, 18}, {140, 30}, {210, 18}, {264, 42},
-            {28, 196}, {118, 212}, {244, 198}, {176, 224}, {48, 92}
+        // Orbital Mission Control
+        lv_obj_set_style_bg_color(root, lv_color_hex(0x040612), 0);
+
+        // Multi-size starfield (2px and 3px)
+        static const int16_t kStars[][3] = {
+            {16, 20, 3}, {58, 16, 2}, {132, 24, 3}, {148, 56, 2}, {22, 74, 2},
+            {18, 198, 3}, {116, 214, 2}, {146, 196, 3}, {44, 156, 2}, {92, 18, 2},
+            {70, 224, 3}, {12, 134, 2}
         };
         for (auto& st : kStars) {
             lv_obj_t* s = lv_obj_create(root);
             lv_obj_remove_style_all(s);
-            lv_obj_set_size(s, 3, 3);
+            lv_obj_set_size(s, st[2], st[2]);
             lv_obj_set_pos(s, st[0], st[1]);
             lv_obj_set_style_radius(s, LV_RADIUS_CIRCLE, 0);
-            lv_obj_set_style_bg_color(s, lv_color_hex(0x94A3B8), 0);
-            lv_obj_set_style_bg_opa(s, LV_OPA_70, 0);
+            lv_obj_set_style_bg_color(s, st[2] == 3 ? lv_color_hex(0xE2E8F0) : lv_color_hex(0x94A3B8), 0);
+            lv_obj_set_style_bg_opa(s, st[2] == 3 ? LV_OPA_80 : LV_OPA_50, 0);
         }
-        // Left: Orbit Ring + Planet + Orbiting Satellite
-        const int cx = 86, cy = 120;
-        lv_obj_t* orbit = lv_obj_create(root);
-        lv_obj_remove_style_all(orbit);
-        lv_obj_set_size(orbit, 128, 128);
-        lv_obj_set_pos(orbit, cx - 64, cy - 64);
-        lv_obj_set_style_radius(orbit, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_border_width(orbit, 1, 0);
-        lv_obj_set_style_border_color(orbit, lv_color_hex(0x4C1D95), 0);
 
+        // Left: 2 Concentric Orbits + Layered Planet
+        const int cx = 82, cy = 120;
+        auto make_orbit = [&](int rad, uint32_t hex) {
+            lv_obj_t* o = lv_obj_create(root);
+            lv_obj_remove_style_all(o);
+            lv_obj_set_size(o, rad * 2, rad * 2);
+            lv_obj_set_pos(o, cx - rad, cy - rad);
+            lv_obj_set_style_radius(o, LV_RADIUS_CIRCLE, 0);
+            lv_obj_set_style_border_width(o, 1, 0);
+            lv_obj_set_style_border_color(o, lv_color_hex(hex), 0);
+        };
+        make_orbit(68, 0x312E81);
+        make_orbit(42, 0x4C1D95);
+
+        // Outer Planet Halo Ring
+        lv_obj_t* halo = lv_obj_create(root);
+        lv_obj_remove_style_all(halo);
+        lv_obj_set_size(halo, 52, 52);
+        lv_obj_set_pos(halo, cx - 26, cy - 26);
+        lv_obj_set_style_radius(halo, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_border_width(halo, 1, 0);
+        lv_obj_set_style_border_color(halo, lv_color_hex(0x38BDF8), 0);
+        lv_obj_set_style_border_opa(halo, LV_OPA_50, 0);
+
+        // Planet Body
         lv_obj_t* planet = lv_obj_create(root);
         lv_obj_remove_style_all(planet);
-        lv_obj_set_size(planet, 56, 56);
-        lv_obj_set_pos(planet, cx - 28, cy - 28);
+        lv_obj_set_size(planet, 40, 40);
+        lv_obj_set_pos(planet, cx - 20, cy - 20);
         lv_obj_set_style_radius(planet, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(planet, lv_color_hex(0x6366F1), 0);
+        lv_obj_set_style_bg_color(planet, lv_color_hex(0x4F46E5), 0);
         lv_obj_set_style_bg_opa(planet, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_width(planet, 3, 0);
+        lv_obj_set_style_border_width(planet, 2, 0);
         lv_obj_set_style_border_color(planet, lv_color_hex(0x38BDF8), 0);
 
+        // Tilted Equatorial Ring across Planet
+        as_ring_pts_[0] = {P(cx - 28.0f), P(cy + 10.0f)};
+        as_ring_pts_[1] = {P(cx + 28.0f), P(cy - 10.0f)};
+        lv_obj_t* eq_ring = lv_line_create(root);
+        lv_line_set_points(eq_ring, as_ring_pts_, 2);
+        lv_obj_set_style_line_width(eq_ring, 2, 0);
+        lv_obj_set_style_line_color(eq_ring, lv_color_hex(0xA5B4FC), 0);
+        lv_obj_set_style_line_rounded(eq_ring, true, 0);
+
+        // Inner Fast Moon
+        as_moon_ = lv_obj_create(root);
+        lv_obj_remove_style_all(as_moon_);
+        lv_obj_set_size(as_moon_, 7, 7);
+        lv_obj_set_style_radius(as_moon_, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(as_moon_, lv_color_hex(0x38BDF8), 0);
+        lv_obj_set_style_bg_opa(as_moon_, LV_OPA_COVER, 0);
+
+        // Outer Satellite 3-dot Fading Trail
+        static const int kTrailSz[3] = {7, 5, 4};
+        static const lv_opa_t kTrailOpa[3] = {160, 100, 50};
+        for (int i = 0; i < 3; ++i) {
+            as_trail_[i] = lv_obj_create(root);
+            lv_obj_remove_style_all(as_trail_[i]);
+            lv_obj_set_size(as_trail_[i], kTrailSz[i], kTrailSz[i]);
+            lv_obj_set_style_radius(as_trail_[i], LV_RADIUS_CIRCLE, 0);
+            lv_obj_set_style_bg_color(as_trail_[i], lv_color_hex(0xF472B6), 0);
+            lv_obj_set_style_bg_opa(as_trail_[i], kTrailOpa[i], 0);
+        }
+
+        // Outer Satellite
         as_sat_ = lv_obj_create(root);
         lv_obj_remove_style_all(as_sat_);
-        lv_obj_set_size(as_sat_, 12, 12);
-        lv_obj_set_pos(as_sat_, cx + 58, cy - 6);
+        lv_obj_set_size(as_sat_, 10, 10);
         lv_obj_set_style_radius(as_sat_, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_bg_color(as_sat_, lv_color_hex(0xF472B6), 0);
         lv_obj_set_style_bg_opa(as_sat_, LV_OPA_COVER, 0);
 
-        // Right: Mission Clock
-        lv_obj_t* tag = lv_label_create(root);
-        lv_label_set_text(tag, "ORBITAL DECK");
-        lv_obj_set_pos(tag, 166, 40);
+        // Right Framed Mission Control Card (x=164..276, w=112, y=20..220, h=200)
+        lv_obj_t* card = lv_obj_create(root);
+        lv_obj_remove_style_all(card);
+        lv_obj_set_size(card, 112, 200);
+        lv_obj_set_pos(card, 164, 20);
+        lv_obj_set_style_radius(card, 12, 0);
+        lv_obj_set_style_bg_color(card, lv_color_hex(0x0B1024), 0);
+        lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(card, 1, 0);
+        lv_obj_set_style_border_color(card, lv_color_hex(0x312E81), 0);
+
+        lv_obj_t* tag = lv_label_create(card);
+        lv_label_set_text(tag, "MET");
+        lv_obj_set_pos(tag, 10, 12);
         lv_obj_set_style_text_color(tag, lv_color_hex(0xA78BFA), 0);
         lv_obj_set_style_text_font(tag, &lv_font_montserrat_14, 0);
 
-        as_time_lbl_ = lv_label_create(root);
-        lv_obj_set_pos(as_time_lbl_, 166, 72);
+        as_time_lbl_ = lv_label_create(card);
+        lv_obj_set_pos(as_time_lbl_, 10, 36);
         lv_obj_set_style_text_color(as_time_lbl_, lv_color_hex(0xF8FAFC), 0);
         lv_obj_set_style_text_font(as_time_lbl_, &lv_font_montserrat_28, 0);
 
-        as_sec_lbl_ = lv_label_create(root);
-        lv_obj_set_pos(as_sec_lbl_, 166, 112);
+        as_sec_lbl_ = lv_label_create(card);
+        lv_obj_set_pos(as_sec_lbl_, 10, 74);
         lv_obj_set_style_text_color(as_sec_lbl_, lv_color_hex(0x38BDF8), 0);
-        lv_obj_set_style_text_font(as_sec_lbl_, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_font(as_sec_lbl_, &lv_font_montserrat_20, 0);
 
-        as_date_lbl_ = lv_label_create(root);
-        lv_obj_set_pos(as_date_lbl_, 166, 146);
+        as_date_lbl_ = lv_label_create(card);
+        lv_obj_set_pos(as_date_lbl_, 10, 108);
         lv_obj_set_style_text_color(as_date_lbl_, lv_color_hex(0xCBD5E1), 0);
         lv_obj_set_style_text_font(as_date_lbl_, &lv_font_montserrat_14, 0);
 
-        as_bat_lbl_ = lv_label_create(root);
-        lv_obj_set_pos(as_bat_lbl_, 166, 174);
+        as_bat_lbl_ = lv_label_create(card);
+        lv_obj_set_pos(as_bat_lbl_, 10, 138);
         lv_obj_set_style_text_color(as_bat_lbl_, lv_color_hex(0x22C55E), 0);
         lv_obj_set_style_text_font(as_bat_lbl_, &lv_font_montserrat_14, 0);
+
+        wf_bat_gauge_.Create(card, 10, 164, 36, 14);
     }
 
     void UpdateWatchFaceTick() {
@@ -851,87 +1255,186 @@ private:
 
         const int cur_wf = wf_style_.load();
         if (cur_wf == kWfAnalog) {
-            const float cx = 96.0f, cy = 120.0f;
+            const float cx = 104.0f, cy = 120.0f;
             float hr_rad  = (((hh % 12) * 30.0f + mm * 0.5f) - 90.0f) * 3.1415926f / 180.0f;
             float min_rad = ((mm * 6.0f + ss * 0.1f) - 90.0f) * 3.1415926f / 180.0f;
             float sec_rad = (ss * 6.0f - 90.0f) * 3.1415926f / 180.0f;
 
             an_hr_pts_[0] = {P(cx), P(cy)};
-            an_hr_pts_[1] = {P(cx + cosf(hr_rad) * 44.0f), P(cy + sinf(hr_rad) * 44.0f)};
+            an_hr_pts_[1] = {P(cx + cosf(hr_rad) * 48.0f), P(cy + sinf(hr_rad) * 48.0f)};
             lv_line_set_points(an_hr_line_, an_hr_pts_, 2);
 
             an_min_pts_[0] = {P(cx), P(cy)};
-            an_min_pts_[1] = {P(cx + cosf(min_rad) * 62.0f), P(cy + sinf(min_rad) * 62.0f)};
+            an_min_pts_[1] = {P(cx + cosf(min_rad) * 68.0f), P(cy + sinf(min_rad) * 68.0f)};
             lv_line_set_points(an_min_line_, an_min_pts_, 2);
 
-            an_sec_pts_[0] = {P(cx), P(cy)};
-            an_sec_pts_[1] = {P(cx + cosf(sec_rad) * 70.0f), P(cy + sinf(sec_rad) * 70.0f)};
+            // Counterweight tail (-18px) to tip (+76px)
+            an_sec_pts_[0] = {P(cx - cosf(sec_rad) * 18.0f), P(cy - sinf(sec_rad) * 18.0f)};
+            an_sec_pts_[1] = {P(cx + cosf(sec_rad) * 76.0f), P(cy + sinf(sec_rad) * 76.0f)};
             lv_line_set_points(an_sec_line_, an_sec_pts_, 2);
 
-            lv_label_set_text(an_day_lbl_, VnWeekday(ti.tm_wday));
-            char sd[20];
-            snprintf(sd, sizeof(sd), "%02d/%02d", ti.tm_mday, ti.tm_mon + 1);
+            lv_label_set_text(an_day_lbl_, ti.tm_year >= 120 ? VnWeekday(ti.tm_wday) : "--");
+            char sd[32];
+            if (ti.tm_year >= 120) snprintf(sd, sizeof(sd), "%02d/%02d", ti.tm_mday, ti.tm_mon + 1);
+            else snprintf(sd, sizeof(sd), "--/--");
             lv_label_set_text(an_date_lbl_, sd);
-            char sb[16];
+
+            char sb[32];
             snprintf(sb, sizeof(sb), ":%02d", ss);
             lv_label_set_text(an_sec_lbl_, sb);
-            snprintf(sb, sizeof(sb), "BAT %s%d%%", chg ? "+" : "", pct);
+
+            wf_wifi_bars_.Update(bars, bars >= 3 ? lv_color_hex(0x22C55E) : lv_color_hex(0xF3F2EE));
+            wf_bat_gauge_.Update(pct, chg);
+            snprintf(sb, sizeof(sb), "%s%d%%", chg ? "+" : "", pct);
             lv_label_set_text(an_bat_lbl_, sb);
-            snprintf(sb, sizeof(sb), "WIFI %d/4", bars);
-            lv_label_set_text(an_wifi_lbl_, sb);
-        } else if (cur_wf == kWfDigital || cur_wf == kWfDesk || cur_wf == kWfMinimal) {
-            char hb[8], mb[8], sb[12], meta[40];
+        } else if (cur_wf == kWfDigital) {
+            char hb[8], mb[8], sb[12], pb[12];
             snprintf(hb, sizeof(hb), "%02d", hh);
             snprintf(mb, sizeof(mb), "%02d", mm);
-            snprintf(sb, sizeof(sb), ":%02d", ss);
+            snprintf(sb, sizeof(sb), "%02d", ss);
             lv_label_set_text(dg_hh_lbl_, hb);
             lv_label_set_text(dg_mm_lbl_, mb);
-            if (dg_sec_lbl_) lv_label_set_text(dg_sec_lbl_, sb);
-            if (dg_date_lbl_) lv_label_set_text(dg_date_lbl_, date_buf);
-            if (dg_meta_lbl_) {
-                if (cur_wf == kWfMinimal) {
-                    snprintf(meta, sizeof(meta), "%s%d%%  W%d", chg ? "+" : "", pct, bars);
-                } else {
-                    snprintf(meta, sizeof(meta), "DOMEE DECK   |   BAT %s%d%%   W%d", chg ? "+" : "", pct, bars);
-                }
-                lv_label_set_text(dg_meta_lbl_, meta);
-            }
+            lv_label_set_text(dg_sec_lbl_, sb);
+            lv_label_set_text(dg_date_lbl_, date_buf);
+
+            lv_opa_t copa = (ss % 2 == 0) ? LV_OPA_COVER : LV_OPA_30;
+            if (dg_colon_top_) lv_obj_set_style_bg_opa(dg_colon_top_, copa, 0);
+            if (dg_colon_bot_) lv_obj_set_style_bg_opa(dg_colon_bot_, copa, 0);
+
+            wf_wifi_bars_.Update(bars, bars >= 3 ? lv_color_hex(0x22C55E) : lv_color_hex(0xF3F2EE));
+            wf_bat_gauge_.Update(pct, chg);
+            snprintf(pb, sizeof(pb), "%s%d%%", chg ? "+" : "", pct);
+            lv_label_set_text(dg_meta_lbl_, pb);
+
             if (dg_sec_bar_) {
-                int max_w = (cur_wf == kWfDesk) ? 232 : 252;
-                int bw = (ss * max_w) / 59;
+                int bw = (ss * 256) / 59;
                 if (bw < 6) bw = 6;
                 lv_obj_set_width(dg_sec_bar_, bw);
             }
+        } else if (cur_wf == kWfDesk) {
+            char d0[2] = {static_cast<char>('0' + (hh / 10)), '\0'};
+            char d1[2] = {static_cast<char>('0' + (hh % 10)), '\0'};
+            char d2[2] = {static_cast<char>('0' + (mm / 10)), '\0'};
+            char d3[2] = {static_cast<char>('0' + (mm % 10)), '\0'};
+            if (vfd_d_[0]) lv_label_set_text(vfd_d_[0], d0);
+            if (vfd_d_[1]) lv_label_set_text(vfd_d_[1], d1);
+            if (vfd_d_[2]) lv_label_set_text(vfd_d_[2], d2);
+            if (vfd_d_[3]) lv_label_set_text(vfd_d_[3], d3);
+
+            char sb[12], pb[16];
+            snprintf(sb, sizeof(sb), "%02d", ss);
+            if (dg_sec_lbl_) lv_label_set_text(dg_sec_lbl_, sb);
+
+            lv_opa_t copa = (ss % 2 == 0) ? LV_OPA_COVER : LV_OPA_30;
+            if (dg_colon_top_) lv_obj_set_style_bg_opa(dg_colon_top_, copa, 0);
+            if (dg_colon_bot_) lv_obj_set_style_bg_opa(dg_colon_bot_, copa, 0);
+
+            wf_wifi_bars_.Update(bars, lv_color_hex(0xF59E0B), lv_color_hex(0x2A1C0A));
+            snprintf(pb, sizeof(pb), "%s%d%%", chg ? "+" : "", pct);
+            if (dg_meta_lbl_) lv_label_set_text(dg_meta_lbl_, pb);
+
+            int active_segs = (ss * 12) / 60 + 1;
+            for (int i = 0; i < 12; ++i) {
+                if (!vfd_vu_[i]) continue;
+                bool lit = (i < active_segs);
+                lv_color_t sc = lit ? (i >= 10 ? lv_color_hex(0xFDE68A) : lv_color_hex(0xF59E0B))
+                                    : lv_color_hex(0x2A1C0A);
+                lv_obj_set_style_bg_color(vfd_vu_[i], sc, 0);
+            }
+            if (dg_date_lbl_) lv_label_set_text(dg_date_lbl_, date_buf);
+        } else if (cur_wf == kWfMinimal) {
+            char hb[8], mb[8], pb[16];
+            snprintf(hb, sizeof(hb), "%02d", hh);
+            snprintf(mb, sizeof(mb), "%02d", mm);
+            lv_label_set_text(dg_hh_lbl_, hb);
+            lv_label_set_text(dg_mm_lbl_, mb);
+            lv_label_set_text(dg_date_lbl_, date_buf);
+            snprintf(pb, sizeof(pb), "%s%d%%", chg ? "+" : "", pct);
+            lv_label_set_text(dg_meta_lbl_, pb);
+            if (min_sec_dot_) {
+                int dx = 16 + (ss * 243) / 59;
+                lv_obj_set_pos(min_sec_dot_, dx, 178);
+            }
         } else if (cur_wf == kWfRadar) {
-            rd_angle_ = (rd_angle_ + 18) % 360;
-            float rad = (rd_angle_ - 90.0f) * 3.1415926f / 180.0f;
-            rd_pts_[0] = {P(96.0f), P(120.0f)};
-            rd_pts_[1] = {P(96.0f + cosf(rad) * 78.0f), P(120.0f + sinf(rad) * 78.0f)};
-            lv_line_set_points(rd_sweep_, rd_pts_, 2);
+            rd_angle_ = (rd_angle_ + 6) % 360;
+            for (int i = 0; i < 5; ++i) {
+                float deg = static_cast<float>((rd_angle_ - i * 8 + 360) % 360);
+                float rad = (deg - 90.0f) * 3.1415926f / 180.0f;
+                rd_sweep_pts_[i][0] = {P(96.0f), P(120.0f)};
+                rd_sweep_pts_[i][1] = {P(96.0f + cosf(rad) * 80.0f), P(120.0f + sinf(rad) * 80.0f)};
+                if (rd_sweeps_[i]) lv_line_set_points(rd_sweeps_[i], rd_sweep_pts_[i], 2);
+            }
 
-            char tb[16], bb[24];
+            // Blip flare when sweep passes within +/-20 deg
+            static const int kBlipAz[2] = {42, 218};
+            lv_obj_t* blips[2] = {rd_blip1_, rd_blip2_};
+            for (int i = 0; i < 2; ++i) {
+                int diff = std::abs(rd_angle_ - kBlipAz[i]);
+                if (diff > 180) diff = 360 - diff;
+                if (diff <= 20) {
+                    rd_blip_opa_[i] = 255;
+                } else if (rd_blip_opa_[i] > 50) {
+                    rd_blip_opa_[i] -= 10;
+                    if (rd_blip_opa_[i] < 50) rd_blip_opa_[i] = 50;
+                }
+                if (blips[i]) {
+                    lv_obj_set_style_bg_opa(blips[i], static_cast<lv_opa_t>(rd_blip_opa_[i]), 0);
+                    lv_obj_set_style_bg_color(blips[i],
+                        rd_blip_opa_[i] > 180 ? lv_color_hex(0xDCFCE7) : lv_color_hex(0x4ADE80), 0);
+                }
+            }
+
+            char tb[32];
+            snprintf(tb, sizeof(tb), "HDG %03d", rd_angle_);
+            if (rd_hdg_lbl_) lv_label_set_text(rd_hdg_lbl_, tb);
             snprintf(tb, sizeof(tb), "%02d:%02d", hh, mm);
-            lv_label_set_text(rd_time_lbl_, tb);
-            snprintf(bb, sizeof(bb), "%s %02d/%02d", VnWeekday(ti.tm_wday), ti.tm_mday, ti.tm_mon + 1);
-            lv_label_set_text(rd_date_lbl_, bb);
-            snprintf(bb, sizeof(bb), "PWR %s%d%%", chg ? "+" : "", pct);
-            lv_label_set_text(rd_bat_lbl_, bb);
+            if (rd_time_lbl_) lv_label_set_text(rd_time_lbl_, tb);
+            snprintf(tb, sizeof(tb), ":%02d", ss);
+            if (rd_sec_lbl_) lv_label_set_text(rd_sec_lbl_, tb);
+            if (ti.tm_year >= 120) snprintf(tb, sizeof(tb), "%s %02d/%02d", VnWeekday(ti.tm_wday), ti.tm_mday, ti.tm_mon + 1);
+            else snprintf(tb, sizeof(tb), "SYNC...");
+            if (rd_date_lbl_) lv_label_set_text(rd_date_lbl_, tb);
+            wf_bat_gauge_.Update(pct, chg);
+            snprintf(tb, sizeof(tb), "PWR %s%d%%", chg ? "+" : "", pct);
+            if (rd_bat_lbl_) lv_label_set_text(rd_bat_lbl_, tb);
         } else if (cur_wf == kWfAstro) {
-            as_angle_ = (as_angle_ + 12) % 360;
-            float rad = as_angle_ * 3.1415926f / 180.0f;
-            int sx = static_cast<int>(lroundf(86.0f + cosf(rad) * 64.0f)) - 6;
-            int sy = static_cast<int>(lroundf(120.0f + sinf(rad) * 64.0f)) - 6;
-            lv_obj_set_pos(as_sat_, sx, sy);
+            as_angle_ = (as_angle_ + 4) % 360;
+            as_moon_angle_ = (as_moon_angle_ + 10) % 360;
+            const float cx = 82.0f, cy = 120.0f;
 
-            char tb[16], sb[24], bb[24];
+            // Inner fast moon
+            float mrad = as_moon_angle_ * 3.1415926f / 180.0f;
+            if (as_moon_) {
+                lv_obj_set_pos(as_moon_, static_cast<int>(lroundf(cx + cosf(mrad) * 42.0f)) - 3,
+                                         static_cast<int>(lroundf(cy + sinf(mrad) * 42.0f)) - 3);
+            }
+            // Outer satellite + 3-dot fading trail
+            float srad = as_angle_ * 3.1415926f / 180.0f;
+            if (as_sat_) {
+                lv_obj_set_pos(as_sat_, static_cast<int>(lroundf(cx + cosf(srad) * 68.0f)) - 5,
+                                        static_cast<int>(lroundf(cy + sinf(srad) * 68.0f)) - 5);
+            }
+            static const int kHalfSz[3] = {3, 2, 2};
+            for (int i = 0; i < 3; ++i) {
+                float trad = static_cast<float>((as_angle_ - (i + 1) * 10 + 360) % 360) * 3.1415926f / 180.0f;
+                if (as_trail_[i]) {
+                    lv_obj_set_pos(as_trail_[i],
+                                   static_cast<int>(lroundf(cx + cosf(trad) * 68.0f)) - kHalfSz[i],
+                                   static_cast<int>(lroundf(cy + sinf(trad) * 68.0f)) - kHalfSz[i]);
+                }
+            }
+
+            char tb[32];
             snprintf(tb, sizeof(tb), "%02d:%02d", hh, mm);
-            lv_label_set_text(as_time_lbl_, tb);
-            snprintf(sb, sizeof(sb), "SEC :%02d", ss);
-            lv_label_set_text(as_sec_lbl_, sb);
-            snprintf(bb, sizeof(bb), "%s %02d/%02d", VnWeekday(ti.tm_wday), ti.tm_mday, ti.tm_mon + 1);
-            lv_label_set_text(as_date_lbl_, bb);
-            snprintf(bb, sizeof(bb), "CELL %s%d%%", chg ? "+" : "", pct);
-            lv_label_set_text(as_bat_lbl_, bb);
+            if (as_time_lbl_) lv_label_set_text(as_time_lbl_, tb);
+            snprintf(tb, sizeof(tb), ":%02d", ss);
+            if (as_sec_lbl_) lv_label_set_text(as_sec_lbl_, tb);
+            if (ti.tm_year >= 120) snprintf(tb, sizeof(tb), "%s %02d/%02d", VnWeekday(ti.tm_wday), ti.tm_mday, ti.tm_mon + 1);
+            else snprintf(tb, sizeof(tb), "SYNC...");
+            if (as_date_lbl_) lv_label_set_text(as_date_lbl_, tb);
+            snprintf(tb, sizeof(tb), "PWR %s%d%%", chg ? "+" : "", pct);
+            if (as_bat_lbl_) lv_label_set_text(as_bat_lbl_, tb);
+            wf_bat_gauge_.Update(pct, chg);
         }
     }
 
@@ -952,6 +1455,15 @@ public:
         return video_active_.load();
     }
 
+    void SetChatMessage(const char* role, const char* content) override {
+        SpiLcdDisplay::SetChatMessage(role, content);
+        DisplayLockGuard lock(this);
+        if (chat_message_label_ && lv_obj_is_valid(chat_message_label_)) {
+            bool empty = (content == nullptr || content[0] == '\0');
+            lv_obj_set_hidden(chat_message_label_, empty);
+        }
+    }
+
     void SetStatus(const char* status) override {
         SpiLcdDisplay::SetStatus(status);
         DisplayLockGuard lock(this);
@@ -959,13 +1471,15 @@ public:
             lv_label_set_text(hud_status_lbl_, status);
             std::string st(status);
             if (st.find("nghe") != std::string::npos || st.find("Listening") != std::string::npos) {
-                ApplyReticleColor(lv_color_hex(0x22C55E)); // Emerald Listening
+                ApplyStateAccent(lv_color_hex(0x22C55E), "MIC"); // Emerald Listening
             } else if (st.find("nói") != std::string::npos || st.find("Speaking") != std::string::npos) {
-                ApplyReticleColor(lv_color_hex(0xA855F7)); // Violet Speaking
+                ApplyStateAccent(lv_color_hex(0xA855F7), "SPK"); // Violet Speaking
             } else if (st.find("kết nối") != std::string::npos || st.find("Connecting") != std::string::npos) {
-                ApplyReticleColor(lv_color_hex(0xF59E0B)); // Amber Connecting
+                ApplyStateAccent(lv_color_hex(0xF59E0B), "NET"); // Amber Connecting
+            } else if (st.find("Lỗi") != std::string::npos || st.find("Error") != std::string::npos) {
+                ApplyStateAccent(lv_color_hex(0xEF4444), "ERR"); // Red Error
             } else {
-                ApplyReticleColor(lv_color_hex(0x00E5FF)); // Cyan Idle
+                ApplyStateAccent(lv_color_hex(0xFF4D00), "IDLE"); // Signal Orange Idle
             }
         }
     }
@@ -989,20 +1503,20 @@ public:
             lv_obj_remove_style_all(notif_pill_);
             lv_obj_set_size(notif_pill_, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
             lv_obj_set_style_max_width(notif_pill_, DISPLAY_WIDTH - 24, 0);
-            lv_obj_set_style_bg_color(notif_pill_, lv_color_hex(0x0F172A), 0);
+            lv_obj_set_style_bg_color(notif_pill_, lv_color_hex(0x1F232C), 0);
             lv_obj_set_style_bg_opa(notif_pill_, LV_OPA_90, 0);
-            lv_obj_set_style_radius(notif_pill_, 12, 0);
+            lv_obj_set_style_radius(notif_pill_, 14, 0);
             lv_obj_set_style_border_width(notif_pill_, 1, 0);
-            lv_obj_set_style_border_color(notif_pill_, lv_color_hex(0x00E5FF), 0);
-            lv_obj_set_style_pad_hor(notif_pill_, 12, 0);
+            lv_obj_set_style_border_color(notif_pill_, lv_color_hex(0xFF4D00), 0);
+            lv_obj_set_style_pad_hor(notif_pill_, 14, 0);
             lv_obj_set_style_pad_ver(notif_pill_, 6, 0);
             lv_obj_set_clickable(notif_pill_, false);
             lv_obj_set_scrollable(notif_pill_, false);
-            lv_obj_align(notif_pill_, LV_ALIGN_TOP_MID, 0, 34);
+            lv_obj_align(notif_pill_, LV_ALIGN_TOP_MID, 0, 10);
 
             notif_lbl_ = lv_label_create(notif_pill_);
-            lv_obj_set_style_text_color(notif_lbl_, lv_color_hex(0xF8FAFC), 0);
-            lv_obj_set_style_text_font(notif_lbl_, &lv_font_montserrat_14, 0);
+            lv_obj_set_style_text_color(notif_lbl_, lv_color_hex(0xF3F2EE), 0);
+            lv_obj_set_style_text_font(notif_lbl_, GetTextFont(), 0);
             lv_obj_set_style_text_align(notif_lbl_, LV_TEXT_ALIGN_CENTER, 0);
         }
         lv_label_set_text(notif_lbl_, notification);
@@ -1047,8 +1561,8 @@ public:
             case kWfDigital: BuildDigitalCyber(wf_root_);  break;
             case kWfDesk:    BuildDeskVfd(wf_root_);       break;
             case kWfMinimal: BuildMinimalSwiss(wf_root_);  break;
-            case kWfRadar:   BuildRadarSonar(wf_root_);    period_ms = 120; break;
-            case kWfAstro:   BuildAstroOrbital(wf_root_);  period_ms = 140; break;
+            case kWfRadar:   BuildRadarSonar(wf_root_);    period_ms = 60; break;
+            case kWfAstro:   BuildAstroOrbital(wf_root_);  period_ms = 100; break;
             default:         BuildDigitalCyber(wf_root_);  break;
         }
 

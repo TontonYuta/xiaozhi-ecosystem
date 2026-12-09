@@ -253,6 +253,84 @@ class TestWidescreenMJPEGAndMetadata(unittest.TestCase):
         ):
             self.assertIn(label, html)
 
+    def test_prune_offline_removes_only_non_active_offline_robots(self):
+        import time
+
+        now = time.time()
+        # Active robot (offline, should NOT be pruned)
+        music_server._register_robot("192.168.1.50", {"screen_type": "lcd", "screen_width": 284, "screen_height": 240})
+        music_server._select_active_robot_ip("192.168.1.50")
+        music_server._ROBOTS["192.168.1.50"]["last_seen"] = now - 600.0
+
+        # Online non-active robot (should NOT be pruned)
+        music_server._register_robot("192.168.1.51", {"screen_type": "oled"})
+        music_server._ROBOTS["192.168.1.51"]["last_seen"] = now - 10.0
+
+        # Offline non-active robots (SHOULD be pruned)
+        music_server._register_robot("192.168.1.52", {"screen_type": "lcd"})
+        music_server._ROBOTS["192.168.1.52"]["last_seen"] = now - 300.0
+        music_server._register_robot("192.168.1.53", {"screen_type": "oled"})
+        music_server._ROBOTS["192.168.1.53"]["last_seen"] = 0.0
+
+        res = music_server.mutate_robots({"action": "prune_offline"})
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["removed"], 2)
+        self.assertEqual(set(res["removed_ips"]), {"192.168.1.52", "192.168.1.53"})
+        remaining_ips = {r["ip"] for r in res["robots"]}
+        self.assertEqual(remaining_ips, {"192.168.1.50", "192.168.1.51"})
+
+    def test_domee_wide_auto_rename_from_generic_round_name(self):
+        # Initially registered as generic round LCD robot
+        music_server._register_robot("192.168.1.77", {"screen_type": "lcd", "screen_width": 240, "screen_height": 240})
+        self.assertEqual(music_server._ROBOTS["192.168.1.77"]["name"], "Robot Màn Tròn (.77)")
+
+        # Later reports widescreen 284x240 -> auto-upgrades to Domee Wide (.77)
+        music_server._register_robot("192.168.1.77", {"screen_type": "lcd", "screen_width": 284, "screen_height": 240})
+        self.assertEqual(music_server._ROBOTS["192.168.1.77"]["name"], "Domee Wide (.77)")
+
+        # Custom user rename must NOT be overwritten
+        music_server.mutate_robots({"action": "rename", "ip": "192.168.1.77", "name": "Bàn Làm Việc"})
+        music_server._register_robot("192.168.1.77", {"screen_type": "lcd", "screen_width": 284, "screen_height": 240})
+        self.assertEqual(music_server._ROBOTS["192.168.1.77"]["name"], "Bàn Làm Việc")
+
+    def test_companion_ui_mobile_ux_redesign_invariants(self):
+        ui_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "companion_ui.html")
+        with open(ui_path, encoding="utf-8") as f:
+            html = f.read()
+
+        # 1. Unified 390px topbar with robot switcher pill + compact state badge
+        self.assertIn('class="robot-switcher-btn"', html)
+        self.assertIn('id="robot-pill-name"', html)
+        self.assertIn('id="robot-state-badge"', html)
+        self.assertNotIn('id="sub-header"', html)
+
+        # 2. Switcher sheet: prune_offline + inline rename (no window.prompt)
+        self.assertIn('id="btn-prune-offline"', html)
+        self.assertIn("prune_offline", html)
+        self.assertIn("rb-rename-input", html)
+        self.assertNotIn("prompt(", html)
+
+        # 3. Tab 2: Display Controls card ABOVE YouTube Video Casting card + SVG watch face grid
+        self.assertLess(html.index('id="display-ctrl-card"'), html.index('id="oled-video-card"'))
+        self.assertIn('class="wf-grid"', html)
+        for ck_id in ("ck-face", "ck-digital", "ck-analog", "ck-desk", "ck-minimal", "ck-radar", "ck-astro"):
+            self.assertIn(f'id="{ck_id}"', html)
+        self.assertIn("ALL_CLOCK_STYLES", html)
+
+        # 4. Zero hardcoded "OLED đang rảnh" & dynamic getScreenName()
+        self.assertIn("function getScreenName()", html)
+        self.assertNotIn("OLED đang rảnh", html)
+
+        # 5. .icon-btn scoping (42px hero transport, .item .icon-btn for 32px list rows) + toast lift
+        self.assertIn("min-width: 42px; height: 42px;", html)
+        self.assertIn(".item .icon-btn {", html)
+        self.assertIn("body.has-mini .toast", html)
+
+        # 6. Tab 4 KPI symmetry & Danger Zone
+        self.assertIn(".kpi-grid.has-battery #kpi-cache { grid-column: 1 / -1; }", html)
+        self.assertIn("Cấu hình &amp; Bảo trì", html)
+        self.assertIn("Vùng nguy hiểm", html)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -211,7 +211,7 @@ def _default_robot_name(ip: str, rtype: str, screen_width: int = 0, screen_heigh
         return f"Robot OLED (.{suffix})"
     if rtype == "lcd":
         if screen_width >= 280 or (screen_width > 0 and screen_height > 0 and screen_width > screen_height):
-            return f"Robot Wide (.{suffix})"
+            return f"Domee Wide (.{suffix})"
         return f"Robot Màn Tròn (.{suffix})"
     return f"Robot (.{suffix})"
 
@@ -263,6 +263,16 @@ def _register_robot(ip: str, status_data: dict | None = None) -> dict | None:
             rtype = detected
             sw, sh = _resolve_screen_dims(rtype, status_data, None)
             bat_sup = bool(status_data.get("battery_supported", False)) if isinstance(status_data, dict) else False
+            bat_lvl = None
+            bat_chg = False
+            if isinstance(status_data, dict) and bat_sup:
+                raw_lvl = status_data.get("battery_level", status_data.get("battery_percent", status_data.get("battery")))
+                if raw_lvl is not None:
+                    try:
+                        bat_lvl = max(0, min(100, int(round(float(raw_lvl)))))
+                    except (TypeError, ValueError):
+                        bat_lvl = None
+                bat_chg = bool(status_data.get("battery_charging", status_data.get("charging", False)))
             cur = {
                 "ip": ip,
                 "name": _default_robot_name(ip, rtype, sw, sh),
@@ -270,6 +280,8 @@ def _register_robot(ip: str, status_data: dict | None = None) -> dict | None:
                 "screen_width": sw,
                 "screen_height": sh,
                 "battery_supported": bat_sup,
+                "battery_level": bat_lvl,
+                "battery_charging": bat_chg,
                 "custom_name": False,
                 "last_seen": now if status_data is not None else 0.0,
             }
@@ -287,7 +299,21 @@ def _register_robot(ip: str, status_data: dict | None = None) -> dict | None:
                 cur["battery_supported"] = bool(status_data.get("battery_supported"))
             else:
                 cur.setdefault("battery_supported", False)
-            if (rtype != prev_type or sw != prev_w or sh != prev_h) and not cur.get("custom_name"):
+            if isinstance(status_data, dict) and cur.get("battery_supported"):
+                raw_lvl = status_data.get("battery_level", status_data.get("battery_percent", status_data.get("battery")))
+                if raw_lvl is not None:
+                    try:
+                        cur["battery_level"] = max(0, min(100, int(round(float(raw_lvl)))))
+                    except (TypeError, ValueError):
+                        pass
+                if "battery_charging" in status_data or "charging" in status_data:
+                    cur["battery_charging"] = bool(status_data.get("battery_charging", status_data.get("charging", False)))
+            cur_name = str(cur.get("name") or "")
+            is_generic_round = cur_name.startswith("Robot Màn Tròn (") or cur_name.startswith("Robot Wide (")
+            if sw >= 280 and is_generic_round:
+                cur["name"] = _default_robot_name(ip, rtype, sw, sh)
+                cur["custom_name"] = False
+            elif (rtype != prev_type or sw != prev_w or sh != prev_h) and not cur.get("custom_name"):
                 cur["name"] = _default_robot_name(ip, rtype, sw, sh)
             if status_data is not None:
                 cur["last_seen"] = now
@@ -356,11 +382,13 @@ def list_robots() -> list[dict]:
                 "screen_width": sw,
                 "screen_height": sh,
                 "battery_supported": bool(r.get("battery_supported", False)),
+                "battery_level": r.get("battery_level"),
+                "battery_charging": bool(r.get("battery_charging", False)),
                 "active": ip == active_ip,
                 "online": (now - float(r.get("last_seen") or 0)) < 120.0,
                 "last_seen": float(r.get("last_seen") or 0),
             })
-    items.sort(key=lambda x: (0 if x["active"] else 1, -x["last_seen"], x["ip"]))
+    items.sort(key=lambda x: (0 if x["active"] else 1, 0 if x["online"] else 1, -x["last_seen"], x["ip"]))
     return items
 
 
@@ -1274,6 +1302,31 @@ def mutate_robots(payload: dict) -> dict:
                 except OSError:
                     pass
         return {"ok": True, "robots": list_robots(), "message": f"Đã xóa {ip} khỏi danh sách"}
+
+    if action == "prune_offline":
+        now = time.time()
+        with _ROBOT_STATE_LOCK:
+            active_ip = _LAST_ROBOT_IP
+        removed = []
+        with _ROBOTS_LOCK:
+            for ip in list(_ROBOTS.keys()):
+                if ip == active_ip:
+                    continue
+                last_seen = float(_ROBOTS[ip].get("last_seen") or 0)
+                if (now - last_seen) >= 120.0:
+                    _ROBOTS.pop(ip, None)
+                    removed.append(ip)
+            if removed:
+                _save_robots()
+        robots = list_robots()
+        msg = f"Đã dọn {len(removed)} robot offline" if removed else "Không có robot offline nào cần dọn"
+        return {
+            "ok": True,
+            "removed": len(removed),
+            "removed_ips": removed,
+            "robots": robots,
+            "message": msg,
+        }
 
     return {"ok": False, "error": "action không hợp lệ"}
 
