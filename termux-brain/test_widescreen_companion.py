@@ -54,8 +54,11 @@ class TestWidescreenMJPEGAndMetadata(unittest.TestCase):
         )
         vf_wide = cmd_wide[cmd_wide.index("-vf") + 1]
         self.assertIn("mjpeg", cmd_wide)
-        self.assertIn("scale=284:240:force_original_aspect_ratio=increase:flags=fast_bilinear", vf_wide)
-        self.assertIn("crop=284:240", vf_wide)
+        # 284 aligns down to 8px JPEG MCU boundary (280x240) for fast ESP32-S3 decode
+        self.assertIn("scale=280:240:force_original_aspect_ratio=increase:flags=fast_bilinear", vf_wide)
+        self.assertIn("crop=280:240", vf_wide)
+        self.assertIn("14", cmd_wide)
+        self.assertEqual(oled_local_worker.LCD_FPS, 10)
 
         cmd_round = oled_local_worker.build_ffmpeg_cmd(
             ff_in="pipe:0",

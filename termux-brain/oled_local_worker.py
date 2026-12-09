@@ -34,13 +34,16 @@ FRAME_BYTES = (OLED_W * OLED_H) // 8  # 1024 bytes
 UDP_PORT = 8890
 LCD_TCP_PORT = 8891
 LCD_SIZE = 240
-LCD_FPS = 15
+LCD_FPS = 10
 MAGIC_FRAME = b"XZV1"
 MAGIC_STOP = b"XZV0"
 MAGIC_MJPG = b"MJPG"
 MAGIC_MJPG_STOP = b"STOP"
 
-ANTI_CRACKLE_AF = "highpass=f=180,volume=-4dB,alimiter=limit=0.85"
+ANTI_CRACKLE_AF = (
+    "highpass=f=160,lowpass=f=9500,equalizer=f=320:t=q:w=1.2:g=1.5,"
+    "equalizer=f=2600:t=q:w=1.4:g=1.5,volume=-2dB,alimiter=limit=0.85:attack=5:release=50"
+)
 PREBUFFER_BYTES = 12 * 1024  # 12 KB (~1.5s of 64kbps mono MP3 for instant startup)
 DEFAULT_FPS = 18
 DEFAULT_CONTRAST = 1.35
@@ -363,6 +366,9 @@ def build_ffmpeg_cmd(
                 lcd_w, lcd_h = 0, 0
             if lcd_w <= 0 or lcd_h <= 0:
                 lcd_w, lcd_h = LCD_SIZE, LCD_SIZE
+            # Align to 8px JPEG MCU boundary (e.g. 284 -> 280x240) for fast, clean ESP32-S3 decode
+            lcd_w = max(16, lcd_w & ~7)
+            lcd_h = max(16, lcd_h & ~7)
             if lcd_w == lcd_h:
                 vf_lcd = f"fps={fps},crop=min(iw\\,ih):min(iw\\,ih),scale={lcd_w}:{lcd_h}:flags=fast_bilinear"
             else:
@@ -382,7 +388,7 @@ def build_ffmpeg_cmd(
                 "-vcodec",
                 "mjpeg",
                 "-q:v",
-                "10",
+                "14",
                 "-pix_fmt",
                 "yuvj420p",
                 "pipe:1",
@@ -816,8 +822,10 @@ class _LocalStreamSession:
                     fr = next(frame_iter)
                 except StopIteration:
                     break
-                if len(buffered) < self.fps * 4:
+                if len(buffered) < 2:
                     buffered.append(fr)
+                else:
+                    buffered[-1] = fr  # Latest-frame-only: never dump stale queued frames!
             if not self.stop_event.is_set() and self.audio_ready_event.is_set():
                 end_hold = time.monotonic() + SYNC_AUDIO_HOLD_S
                 while not self.stop_event.is_set() and time.monotonic() < end_hold:

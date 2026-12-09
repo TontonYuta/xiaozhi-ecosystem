@@ -70,7 +70,9 @@ def test_build_ffmpeg_cmd_sync_and_invert():
     assert "format=monob" in vf
 
     af_idx = cmd.index("-af")
-    assert cmd[af_idx + 1] == "highpass=f=180,volume=-4dB,alimiter=limit=0.85"
+    assert cmd[af_idx + 1] == oled_local_worker.ANTI_CRACKLE_AF
+    assert "highpass=f=160" in cmd[af_idx + 1]
+    assert "alimiter=limit=0.85" in cmd[af_idx + 1]
     assert "/tmp/test.mp3" in cmd
 
 

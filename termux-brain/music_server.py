@@ -35,8 +35,15 @@ CACHE_DIR = os.environ.get(
     "MUSIC_CACHE_DIR",
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "music_cache"),
 )
-BITRATE = os.environ.get("MUSIC_BITRATE", "64k")
-AUDIO_DSP_FILTER = os.environ.get("MUSIC_DSP_FILTER", "highpass=f=120,dynaudnorm=f=150:g=15:p=0.9")
+BITRATE = os.environ.get("MUSIC_BITRATE", "96k")
+# Warm, clean, zero-latency (<5ms) DSP tuned for small robot speakers (replaces 2.25s-delay dynaudnorm)
+AUDIO_DSP_FILTER = os.environ.get(
+    "MUSIC_DSP_FILTER",
+    "highpass=f=160,lowpass=f=9500,equalizer=f=320:t=q:w=1.2:g=1.5,"
+    "equalizer=f=2600:t=q:w=1.4:g=1.5,volume=-2dB,alimiter=limit=0.85:attack=5:release=50",
+)
+_DIRECT_AUDIO_CACHE: dict[str, tuple[float, str]] = {}
+_DIRECT_AUDIO_CACHE_TTL_S = 900.0
 MAX_CACHE_BYTES = int(os.environ.get("MUSIC_MAX_CACHE_MB", "500")) * 1024 * 1024
 
 os.makedirs(CACHE_DIR, exist_ok=True)
@@ -1234,6 +1241,25 @@ def play_exact_item(payload: dict) -> tuple[int, dict]:
     if url:
         with _STATE_LOCK:
             _PENDING[vid] = {"video_url": url, "meta": meta, "ts": time.time()}
+    else:
+        url = f"https://www.youtube.com/watch?v={vid}"
+        with _STATE_LOCK:
+            _PENDING.setdefault(vid, {"video_url": url, "meta": meta, "ts": time.time()})
+
+    # Pre-resolve direct audio CDN URL in background while command travels to robot
+    mp3_path = os.path.join(CACHE_DIR, f"{vid}.mp3")
+    if not (os.path.isfile(mp3_path) and os.path.getsize(mp3_path) > 4096):
+        def _bg_preresolve(v: str, u: str) -> None:
+            now = time.time()
+            with _STATE_LOCK:
+                hit = _DIRECT_AUDIO_CACHE.get(v)
+                if hit and (now - hit[0]) < _DIRECT_AUDIO_CACHE_TTL_S:
+                    return
+            du = _extract_direct_audio_url(u)
+            if du:
+                with _STATE_LOCK:
+                    _DIRECT_AUDIO_CACHE[v] = (time.time(), du)
+        threading.Thread(target=_bg_preresolve, args=(vid, url), daemon=True).start()
 
     if target == "phone":
         return 200, phone_play_song(f"vid:{vid}")
@@ -2019,6 +2045,12 @@ class MusicHandler(BaseHTTPRequestHandler):
                 "ffmpeg",
                 "-loglevel",
                 "error",
+                "-fflags",
+                "nobuffer",
+                "-probesize",
+                "32768",
+                "-analyzeduration",
+                "300000",
                 "-i",
                 input_src,
                 "-vn",
@@ -2049,14 +2081,23 @@ class MusicHandler(BaseHTTPRequestHandler):
         ff_proc = None
         first_chunk = b""
 
-        # Fast path: in-process Android/iOS direct audio URL -> ffmpeg directly (no node subprocess)
-        direct_url = _extract_direct_audio_url(video_url)
+        # Fast path: check pre-resolved 15-min direct audio URL cache first, then in-process extract
+        direct_url = ""
+        with _STATE_LOCK:
+            cached_du = _DIRECT_AUDIO_CACHE.get(vid)
+            if cached_du and (time.time() - cached_du[0]) < _DIRECT_AUDIO_CACHE_TTL_S:
+                direct_url = cached_du[1]
+        if not direct_url:
+            direct_url = _extract_direct_audio_url(video_url)
+            if direct_url:
+                with _STATE_LOCK:
+                    _DIRECT_AUDIO_CACHE[vid] = (time.time(), direct_url)
         if direct_url:
             ff_proc = subprocess.Popen(
                 _make_ff_cmd(direct_url), stdout=subprocess.PIPE, stderr=subprocess.PIPE
             )
             assert ff_proc.stdout is not None
-            first_chunk = ff_proc.stdout.read(8192)
+            first_chunk = ff_proc.stdout.read(4096)
             if not first_chunk:
                 try:
                     ff_proc.terminate()
