@@ -497,10 +497,37 @@ def _build_ytdlp_resolve_cmd(query: str, mode: str) -> list[str]:
     return cmd
 
 
+_YDL_POOL_LOCK = threading.Lock()
+_YDL_POOL: dict[str, object] = {}
+
+
+def _get_warm_ydl(mode: str, fmt: str):
+    """Return a warm, reusable yt_dlp.YoutubeDL instance configured with IPv4 + Node EJS."""
+    import yt_dlp  # type: ignore
+
+    key = f"{mode}:{fmt}"
+    ydl = _YDL_POOL.get(key)
+    if ydl is None:
+        opts: dict = {
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": True,
+            "source_address": "0.0.0.0",
+            "format": fmt,
+            "socket_timeout": 8,
+        }
+        if shutil.which("node"):
+            opts["js_runtimes"] = {"node": {}}
+            opts["remote_components"] = ["ejs:github"]
+        ydl = yt_dlp.YoutubeDL(opts)
+        _YDL_POOL[key] = ydl
+    return ydl
+
+
 def _resolve_inprocess_android(query: str, mode: str) -> tuple[str, str, str] | None:
-    """Fast in-process Android-VR/Android yt_dlp resolution (no Node.js subprocess overhead)."""
+    """Fast in-process yt_dlp resolution with warm instance, IPv4 & Node EJS (prevents CDN 403)."""
     try:
-        import yt_dlp  # type: ignore
+        import yt_dlp  # type: ignore  # noqa: F401
     except Exception:
         return None
     target = query.strip()
@@ -512,16 +539,9 @@ def _resolve_inprocess_android(query: str, mode: str) -> tuple[str, str, str] | 
         fmt = "18/worstvideo[height>=144][ext=mp4]/best[height<=480]/best"
     else:
         fmt = "18/best[height<=480][vcodec!=none][acodec!=none]/best[vcodec!=none][acodec!=none]/best"
-    opts = {
-        "quiet": True,
-        "no_warnings": True,
-        "noplaylist": True,
-        "format": fmt,
-        "extractor_args": {"youtube": {"player_client": ["android_vr", "android"]}},
-        "socket_timeout": 6,
-    }
     try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
+        with _YDL_POOL_LOCK:
+            ydl = _get_warm_ydl(mode, fmt)
             info = ydl.extract_info(target, download=False)
         if not info:
             return None
