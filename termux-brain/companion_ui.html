@@ -752,11 +752,12 @@
     <div class="card">
       <div class="card-head">
         <h2 class="card-title"><span class="accent-dot cyan"></span>Tìm &amp; Phát nhạc</h2>
-        <div class="seg compact" style="width:162px">
-          <button type="button" id="tgt-robot" class="active" onclick="setTarget('robot')">Robot</button>
-          <button type="button" id="tgt-phone" onclick="setTarget('phone')">Điện thoại</button>
+        <div class="seg compact" style="width:176px">
+          <button type="button" id="tgt-robot" class="active" onclick="setTarget('robot')">Loa Robot</button>
+          <button type="button" id="tgt-phone" onclick="setTarget('phone')">Qua Mi 10S</button>
         </div>
       </div>
+      <div id="music-audio-hint" style="display:none;font-size:11px;color:var(--muted);margin:-4px 0 8px">Âm thanh phát qua Mi 10S (tự ra tai nghe có dây / Bluetooth / loa máy)</div>
       <div class="input-row">
         <input type="text" id="song-input" placeholder="Nhập tên bài hát hoặc dán link YouTube..." oninput="onSongInput()" onkeydown="if(event.key==='Enter')submitSongInput()">
         <button type="button" class="btn primary" id="btn-song-go" onclick="submitSongInput()">Tìm</button>
@@ -956,7 +957,7 @@
       <div class="grid2" id="video-opts-grid" style="margin-bottom:8px">
         <div class="seg compact">
           <button type="button" id="vm-sync" class="active" onclick="setVideoMode('sync','robot')">Loa Robot</button>
-          <button type="button" id="vm-bt" onclick="setVideoMode('sync','phone')">BT / Tai nghe</button>
+          <button type="button" id="vm-bt" onclick="setVideoMode('sync','phone')">Qua Mi 10S</button>
           <button type="button" id="vm-video" onclick="setVideoMode('video','robot')">Chỉ hình</button>
         </div>
         <div class="seg compact" id="vp-seg">
@@ -964,6 +965,7 @@
           <button type="button" id="vp-anime" onclick="setVideoPreset('anime')">Nét vẽ</button>
         </div>
       </div>
+      <div id="video-audio-hint" style="display:none;font-size:11px;color:var(--muted);margin:-2px 0 8px">Tiếng phát qua Mi 10S (tai nghe có dây / Bluetooth / loa máy) · Hình mượt 20 FPS</div>
 
       <div class="list" id="oled-search-results"></div>
 
@@ -1090,18 +1092,18 @@
   <section id="tab-sys" class="tab-panel">
     <div class="card" id="mcp-card">
       <div class="card-head">
-        <h2 class="card-title"><span class="accent-dot emerald"></span>Chức năng MCP Endpoint</h2>
+        <h2 class="card-title"><span class="accent-dot emerald"></span>Chức năng phụ trợ lý AI</h2>
         <span class="badge" id="mcp-count-badge">...</span>
       </div>
       <div class="ctrl-row" style="padding-top:0">
         <div class="ctrl-meta">
-          <div class="ctrl-name">Kết nối MCP Endpoint</div>
-          <div class="ctrl-desc">Bật/tắt toàn bộ cầu nối công cụ từ Mi 10S lên AI</div>
+          <div class="ctrl-name">Bật tất cả chức năng phụ</div>
+          <div class="ctrl-desc">Bật/tắt toàn bộ công cụ mở rộng từ Mi 10S cho robot</div>
         </div>
-        <button type="button" class="sw on" id="sw-mcp-master" role="switch" aria-checked="true" aria-label="Bật tắt MCP Endpoint" onclick="toggleMcpMaster()"></button>
+        <button type="button" class="sw on" id="sw-mcp-master" role="switch" aria-checked="true" aria-label="Bật tắt tất cả chức năng phụ" onclick="toggleMcpMaster()"></button>
       </div>
       <div id="mcp-groups-list">
-        <div class="empty">Đang tải danh sách nhóm...</div>
+        <div class="empty">Đang tải danh sách chức năng...</div>
       </div>
     </div>
 
@@ -1357,6 +1359,7 @@ function setTarget(t){
   playTarget = t;
   $('tgt-robot').classList.toggle('active', t === 'robot');
   $('tgt-phone').classList.toggle('active', t === 'phone');
+  if ($('music-audio-hint')) $('music-audio-hint').style.display = t === 'phone' ? 'block' : 'none';
 }
 
 function setVideoMode(m, audioOut){
@@ -1365,6 +1368,7 @@ function setVideoMode(m, audioOut){
   $('vm-sync').classList.toggle('active', m === 'sync' && videoAudioOut === 'robot');
   if ($('vm-bt')) $('vm-bt').classList.toggle('active', m === 'sync' && videoAudioOut === 'phone');
   $('vm-video').classList.toggle('active', m === 'video');
+  if ($('video-audio-hint')) $('video-audio-hint').style.display = (m === 'sync' && videoAudioOut === 'phone') ? 'block' : 'none';
 }
 function setVideoPreset(p){
   videoPreset = p;
@@ -2520,23 +2524,16 @@ function renderMcpConfig(d){
     list.classList.toggle('dim', !d.enabled);
     if (Array.isArray(d.endpoints) && d.endpoints.length) {
       list.innerHTML = d.endpoints.map(ep => `
-        <div style="padding:10px 0;border-top:1px solid var(--border)">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px">
-            <div class="ctrl-meta" style="min-width:0">
-              <div class="ctrl-name" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <span style="width:8px;height:8px;border-radius:50%;background:${ep.connected ? '#10B981' : '#64748B'};display:inline-block;flex-shrink:0"></span>
-                <span>${esc(ep.label)}</span>
-                <span class="cnt-pill">${ep.tool_count}</span>
-                <span class="badge" style="font-size:10px;padding:1px 6px;${ep.mode === 'dedicated' ? 'border-color:#38BDF8;color:#38BDF8' : ''}">${ep.mode === 'dedicated' ? 'Endpoint riêng' : 'Dùng chung'}</span>
-              </div>
-              <div class="ctrl-desc">${esc(ep.desc)}</div>
+        <div class="ctrl-row">
+          <div class="ctrl-meta">
+            <div class="ctrl-name" style="display:flex;align-items:center;gap:6px">
+              <span style="width:7px;height:7px;border-radius:50%;background:${ep.connected ? '#10B981' : '#64748B'};display:inline-block;flex-shrink:0"></span>
+              <span>${esc(ep.label)}</span>
+              <span class="cnt-pill">${ep.tool_count}</span>
             </div>
-            <button type="button" class="sw ${ep.enabled ? 'on' : ''}" id="sw-ep-${esc(ep.id)}" role="switch" aria-checked="${ep.enabled ? 'true' : 'false'}" aria-label="${esc(ep.label)}" onclick="toggleMcpEndpoint('${esc(ep.id)}')"></button>
+            <div class="ctrl-desc">${esc(ep.desc)}</div>
           </div>
-          <div class="input-row" style="margin-top:6px">
-            <input type="text" id="ep-url-${esc(ep.id)}" value="${esc(ep.custom_url || '')}" placeholder="URL riêng (${esc(ep.env_key)}) — trống = dùng chung" style="font-size:11px;height:32px">
-            <button type="button" class="btn sm" onclick="saveMcpEndpointUrl('${esc(ep.id)}')" style="height:32px;white-space:nowrap">Lưu</button>
-          </div>
+          <button type="button" class="sw ${ep.enabled ? 'on' : ''}" id="sw-ep-${esc(ep.id)}" role="switch" aria-checked="${ep.enabled ? 'true' : 'false'}" aria-label="${esc(ep.label)}" onclick="toggleMcpEndpoint('${esc(ep.id)}')"></button>
         </div>`).join('');
     } else {
       list.innerHTML = d.groups.map(g => `
