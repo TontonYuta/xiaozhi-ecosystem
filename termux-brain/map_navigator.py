@@ -515,18 +515,25 @@ class _MapSession:
         self.active = False
         self.stop_event = threading.Event()
         self.redraw_event = threading.Event()
+        self._send_event = threading.Event()
         self._lock = threading.Lock()
         self._sock: socket.socket | None = None
-        self._thread: threading.Thread | None = None
+        self._latest_pkt: bytes | None = None
+        self._gps_perm_denied_ts: float = 0.0
+        self._worker_thread: threading.Thread | None = None
+        self._sender_thread: threading.Thread | None = None
 
     def start(self) -> None:
         self.active = True
-        self._thread = threading.Thread(target=self._run, daemon=True)
-        self._thread.start()
+        self._worker_thread = threading.Thread(target=self._worker_loop, daemon=True)
+        self._sender_thread = threading.Thread(target=self._sender_loop, daemon=True)
+        self._worker_thread.start()
+        self._sender_thread.start()
 
     def stop(self) -> None:
         self.stop_event.set()
         self.redraw_event.set()
+        self._send_event.set()
         self.active = False
         with self._lock:
             sock = self._sock
@@ -540,8 +547,9 @@ class _MapSession:
                 sock.close()
             except OSError:
                 pass
-        if self._thread and self._thread.is_alive() and self._thread is not threading.current_thread():
-            self._thread.join(timeout=1.5)
+        for th in (self._sender_thread, self._worker_thread):
+            if th and th.is_alive() and th is not threading.current_thread():
+                th.join(timeout=1.5)
 
     def set_zoom(self, zoom: int) -> int:
         self.zoom = max(MIN_ZOOM, min(MAX_ZOOM, int(zoom)))
@@ -570,19 +578,21 @@ class _MapSession:
                 self.area_label = str(mloc["label"])
             return
 
-        # 2. Android Termux:API live GPS
-        loc, perm_denied = get_termux_gps(timeout=4.0)
-        if loc is not None:
-            self.lat = loc["lat"]
-            self.lon = loc["lon"]
-            self.speed_kmh = loc["speed_kmh"]
-            self.bearing = loc["bearing"]
-            self.gps_source = loc["source"]
-            self.gps_permission_needed = False
-            self.area_label = f"{self.lat:.4f}, {self.lon:.4f}"
-            return
-        if perm_denied:
-            self.gps_permission_needed = True
+        # 2. Android Termux:API live GPS (skip 30s if permission denied so we don't spam subprocess)
+        if (time.monotonic() - self._gps_perm_denied_ts) >= 30.0:
+            loc, perm_denied = get_termux_gps(timeout=3.0)
+            if loc is not None:
+                self.lat = loc["lat"]
+                self.lon = loc["lon"]
+                self.speed_kmh = loc["speed_kmh"]
+                self.bearing = loc["bearing"]
+                self.gps_source = loc["source"]
+                self.gps_permission_needed = False
+                self.area_label = f"{self.lat:.4f}, {self.lon:.4f}"
+                return
+            if perm_denied:
+                self.gps_permission_needed = True
+                self._gps_perm_denied_ts = time.monotonic()
 
         # 3. IP Geolocation fallback (only once if still on init)
         if self.gps_source == "init":
@@ -633,24 +643,62 @@ class _MapSession:
                 pass
             return False
 
-    def _run(self) -> None:
+    def _sender_loop(self) -> None:
+        """Dedicated non-blocking keepalive sender (0.75s) so ESP32's 2s SO_RCVTIMEO never triggers."""
+        try:
+            while not self.stop_event.is_set():
+                with self._lock:
+                    pkt = self._latest_pkt
+                if pkt is not None:
+                    self._send_packet(pkt)
+                self._send_event.wait(timeout=0.75)
+                self._send_event.clear()
+        finally:
+            self.active = False
+
+    def _worker_loop(self) -> None:
+        """Background GPS + tile + OSRM route renderer (never blocks TCP keepalive!)."""
         last_gps_ts = 0.0
         last_route_ts = 0.0
-        last_pkt: bytes | None = None
+        first_rendered = False
         try:
             while not self.stop_event.is_set():
                 now = time.monotonic()
-                need_render = self.redraw_event.is_set() or last_pkt is None
+                need_render = self.redraw_event.is_set() or not first_rendered
                 self.redraw_event.clear()
 
-                if now - last_gps_ts >= 3.0 or last_gps_ts == 0.0:
+                if now - last_gps_ts >= 4.0 or last_gps_ts == 0.0:
                     old_lat, old_lon = self.lat, self.lon
                     self._poll_location()
                     last_gps_ts = time.monotonic()
-                    if haversine_m(old_lat, old_lon, self.lat, self.lon) >= 3.0 or last_pkt is None:
+                    if haversine_m(old_lat, old_lon, self.lat, self.lon) >= 3.0 or not first_rendered:
                         need_render = True
 
-                if self.destination and (self.route is None or now - last_route_ts >= 12.0):
+                # Render initial map immediately BEFORE slow OSRM route so robot shows map in <1s
+                if need_render and not first_rendered:
+                    try:
+                        jpg = render_map_frame_jpeg(
+                            lat=self.lat,
+                            lon=self.lon,
+                            zoom=self.zoom,
+                            width=self.screen_width,
+                            height=self.screen_height,
+                            route=self.route,
+                            dest_name=(self.dest_coord or {}).get("name") or self.destination,
+                            speed_kmh=self.speed_kmh,
+                            bearing=self.bearing,
+                            gps_source=self.gps_source,
+                            area_label=self.area_label,
+                            gps_permission_needed=self.gps_permission_needed,
+                        )
+                        with self._lock:
+                            self._latest_pkt = _pack_mjpeg(jpg)
+                        first_rendered = True
+                        self._send_event.set()
+                    except Exception:
+                        pass
+
+                if self.destination and (self.route is None or now - last_route_ts >= 15.0):
                     self._update_route_if_needed()
                     last_route_ts = time.monotonic()
                     need_render = True
@@ -671,15 +719,14 @@ class _MapSession:
                             area_label=self.area_label,
                             gps_permission_needed=self.gps_permission_needed,
                         )
-                        last_pkt = _pack_mjpeg(jpg)
+                        with self._lock:
+                            self._latest_pkt = _pack_mjpeg(jpg)
+                        first_rendered = True
+                        self._send_event.set()
                     except Exception:
                         pass
 
-                if last_pkt is not None:
-                    self._send_packet(last_pkt)
-
-                # Keepalive every 0.85s (well under ESP32's 2s SO_RCVTIMEO) or wake early on zoom/route change
-                self.redraw_event.wait(timeout=0.85)
+                self.redraw_event.wait(timeout=1.5)
         finally:
             self.active = False
 

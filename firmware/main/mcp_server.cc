@@ -327,6 +327,49 @@ void McpServer::AddCommonTools() {
             cJSON_Delete(root);
             return PostToLanBrainAsync("/api/reminders", body);
         });
+
+    // Google Maps Mini Navigator via LAN Brain (Mi 10S GPS -> Robot LCD :8891)
+    AddTool("self.map.navigate",
+        "Mở bản đồ Google Maps hoặc chỉ đường tới một địa điểm trên màn hình robot (Open Google Maps or navigate to a destination on robot screen, e.g. 'chỉ đường tới Hồ Hoàn Kiếm' or 'mở bản đồ'). Leave destination empty to only show current location.",
+        PropertyList({
+            Property("destination", kPropertyTypeString, std::string("")),
+            Property("zoom", kPropertyTypeInteger, 16, 12, 18)
+        }),
+        [](const PropertyList& properties) -> ReturnValue {
+            auto dest = properties["destination"].value<std::string>();
+            int zoom = properties["zoom"].value<int>();
+            cJSON* root = cJSON_CreateObject();
+            cJSON_AddStringToObject(root, "destination", dest.c_str());
+            cJSON_AddNumberToObject(root, "zoom", zoom);
+            char* raw = cJSON_PrintUnformatted(root);
+            std::string body = raw ? raw : "{}";
+            if (raw) cJSON_free(raw);
+            cJSON_Delete(root);
+            return PostToLanBrainAsync("/api/map/start", body);
+        });
+
+    AddTool("self.map.zoom",
+        "Phóng to (+1) hoặc thu nhỏ (-1) bản đồ đang hiển thị trên màn hình robot (Zoom in or out on the live map).",
+        PropertyList({
+            Property("delta", kPropertyTypeInteger, 1, -4, 4)
+        }),
+        [](const PropertyList& properties) -> ReturnValue {
+            int delta = properties["delta"].value<int>();
+            cJSON* root = cJSON_CreateObject();
+            cJSON_AddNumberToObject(root, "delta", delta);
+            char* raw = cJSON_PrintUnformatted(root);
+            std::string body = raw ? raw : "{}";
+            if (raw) cJSON_free(raw);
+            cJSON_Delete(root);
+            return PostToLanBrainAsync("/api/map/zoom", body);
+        });
+
+    AddTool("self.map.stop",
+        "Tắt bản đồ Google Maps đang hiển thị trên màn hình robot (Close Google Maps on robot screen).",
+        PropertyList(),
+        [](const PropertyList& properties) -> ReturnValue {
+            return PostToLanBrainAsync("/api/map/stop", "{}");
+        });
     
     // Restore the original tools list to the end of the tools list
     tools_.insert(tools_.end(), original_tools.begin(), original_tools.end());
