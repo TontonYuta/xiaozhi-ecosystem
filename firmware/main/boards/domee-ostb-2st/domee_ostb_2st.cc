@@ -25,7 +25,7 @@
 #include <esp_lvgl_port.h>
 #include <esp_heap_caps.h>
 #include <esp_timer.h>
-#include <jpeg_decoder.h>
+#include <esp_jpeg_dec.h>
 #include <lwip/sockets.h>
 #include <lwip/netdb.h>
 #include <freertos/FreeRTOS.h>
@@ -435,13 +435,14 @@ private:
     std::atomic<int> bat_pct_{85};
     std::atomic<bool> bat_chg_{false};
 
-    // PSRAM MJPEG Live Video (double-buffered)
-    lv_obj_t* video_backdrop_   = nullptr;
-    lv_obj_t* video_canvas_     = nullptr;
-    uint16_t* video_buf_[2]     = {nullptr, nullptr};
-    int video_active_buf_       = 0;
-    int video_w_                = 0;
-    int video_h_                = 0;
+    // Direct LCD DMA + ESP32-S3 SIMD esp_new_jpeg (PSRAM framebuf + 20-line Internal DMA stripe)
+    uint16_t* video_buf_          = nullptr;
+    uint16_t* dma_stripe_buf_[2]  = {nullptr, nullptr};
+    int video_w_                  = 0;
+    int video_h_                  = 0;
+    jpeg_dec_handle_t jpeg_dec_   = nullptr;
+    uint32_t video_frames_        = 0;
+    int64_t video_fps_t0_us_      = 0;
     std::atomic<bool> video_active_{false};
 
     static inline lv_value_precise_t P(float v) {
@@ -1793,90 +1794,159 @@ public:
         SetWatchFace(WfStyleToName(next));
     }
 
-    void ShowJpegFrame(const uint8_t* jpeg_data, size_t jpeg_len, uint8_t* work_buf, size_t work_len) {
-        // Round up to 16-pixel MCU boundary (284 -> 288) so esp_jpeg_decode never fails with INVALID_SIZE
+    bool EnsureVideoBuffers() {
         constexpr int kMaxVideoW = ((DISPLAY_WIDTH + 15) & ~15);
         constexpr int kMaxVideoH = ((DISPLAY_HEIGHT + 15) & ~15);
         const size_t frame_bytes = kMaxVideoW * kMaxVideoH * sizeof(uint16_t);
+        constexpr int kStripeLines = 20;
+        const size_t stripe_bytes = DISPLAY_WIDTH * kStripeLines * sizeof(uint16_t);
+
+        if (!video_buf_) {
+            video_buf_ = static_cast<uint16_t*>(
+                heap_caps_aligned_alloc(16, frame_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+            if (!video_buf_) return false;
+        }
         for (int i = 0; i < 2; ++i) {
-            if (!video_buf_[i]) {
-                video_buf_[i] = static_cast<uint16_t*>(
-                    heap_caps_malloc(frame_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-                if (!video_buf_[i]) return;
+            if (!dma_stripe_buf_[i]) {
+                dma_stripe_buf_[i] = static_cast<uint16_t*>(
+                    heap_caps_malloc(stripe_bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
+                if (!dma_stripe_buf_[i]) return false;
             }
         }
-        const int next_buf = 1 - video_active_buf_;
-        esp_jpeg_image_cfg_t jcfg = {};
-        jcfg.indata = const_cast<uint8_t*>(jpeg_data);
-        jcfg.indata_size = jpeg_len;
-        jcfg.outbuf = reinterpret_cast<uint8_t*>(video_buf_[next_buf]);
-        jcfg.outbuf_size = frame_bytes;
-        jcfg.out_format = JPEG_IMAGE_FORMAT_RGB565;
-        jcfg.out_scale = JPEG_IMAGE_SCALE_0;
-        jcfg.flags.swap_color_bytes = 0;
-        jcfg.advanced.working_buffer = work_buf;
-        jcfg.advanced.working_buffer_size = work_len;
+        return true;
+    }
 
-        esp_jpeg_image_output_t out_img = {};
-        esp_err_t dec_err = esp_jpeg_decode(&jcfg, &out_img);
-        if (dec_err != ESP_OK) {
-            ESP_LOGW(TAG, "JPEG decode failed (%s, len=%u)", esp_err_to_name(dec_err), static_cast<unsigned>(jpeg_len));
+    void ClearLcdToBlackDirect() {
+        if (!panel_ || !EnsureVideoBuffers()) return;
+        constexpr int kStripeLines = 20;
+        memset(dma_stripe_buf_[0], 0, DISPLAY_WIDTH * kStripeLines * sizeof(uint16_t));
+        for (int y = 0; y < DISPLAY_HEIGHT; y += kStripeLines) {
+            int h = (y + kStripeLines <= DISPLAY_HEIGHT) ? kStripeLines : (DISPLAY_HEIGHT - y);
+            esp_lcd_panel_draw_bitmap(panel_, 0, y, DISPLAY_WIDTH, y + h, dma_stripe_buf_[0]);
+        }
+    }
+
+    void BlitFrameStripedDma(int x0, int y0, int w, int h, const uint16_t* src) {
+        if (!panel_ || !src || !dma_stripe_buf_[0] || !dma_stripe_buf_[1]) return;
+        constexpr int kStripeLines = 20;
+        int ping = 0;
+        for (int row = 0; row < h; row += kStripeLines) {
+            int lines = (row + kStripeLines <= h) ? kStripeLines : (h - row);
+            uint16_t* dst = dma_stripe_buf_[ping];
+            memcpy(dst, src + row * w, static_cast<size_t>(w) * lines * sizeof(uint16_t));
+            esp_lcd_panel_draw_bitmap(panel_, x0, y0 + row, x0 + w, y0 + row + lines, dst);
+            ping ^= 1;
+        }
+    }
+
+    void ShowJpegFrame(const uint8_t* jpeg_data, size_t jpeg_len) {
+        constexpr int kMaxVideoW = ((DISPLAY_WIDTH + 15) & ~15);
+        constexpr int kMaxVideoH = ((DISPLAY_HEIGHT + 15) & ~15);
+        const size_t frame_bytes = kMaxVideoW * kMaxVideoH * sizeof(uint16_t);
+
+        if (!EnsureVideoBuffers()) return;
+        if (!jpeg_dec_) {
+            jpeg_dec_config_t cfg = DEFAULT_JPEG_DEC_CONFIG();
+            cfg.output_type = JPEG_PIXEL_FORMAT_RGB565_BE;  // Matches NV3023 SPI wire order (zero byte-swap!)
+            if (jpeg_dec_open(&cfg, &jpeg_dec_) != JPEG_ERR_OK) {
+                ESP_LOGE(TAG, "esp_new_jpeg open failed");
+                jpeg_dec_ = nullptr;
+                return;
+            }
+        }
+
+        jpeg_dec_io_t io = {};
+        io.inbuf = const_cast<uint8_t*>(jpeg_data);
+        io.inbuf_len = static_cast<int>(jpeg_len);
+        io.outbuf = reinterpret_cast<uint8_t*>(video_buf_);
+
+        jpeg_dec_header_info_t hdr_info = {};
+        if (jpeg_dec_parse_header(jpeg_dec_, &io, &hdr_info) != JPEG_ERR_OK) {
             return;
         }
-        if (out_img.width <= 0 || out_img.height <= 0 ||
-            out_img.width > kMaxVideoW || out_img.height > kMaxVideoH) {
-            ESP_LOGW(TAG, "JPEG dim out of bounds: %dx%d (max %dx%d)", out_img.width, out_img.height, kMaxVideoW, kMaxVideoH);
+        if (hdr_info.width == 0 || hdr_info.height == 0 ||
+            hdr_info.width > kMaxVideoW || hdr_info.height > kMaxVideoH) {
+            ESP_LOGW(TAG, "JPEG dim out of bounds: %ux%u (max %dx%d)",
+                     hdr_info.width, hdr_info.height, kMaxVideoW, kMaxVideoH);
             return;
         }
-        if (!video_active_.load()) {
-            ESP_LOGI(TAG, "First MJPEG video frame rendered: %dx%d (%u bytes)", out_img.width, out_img.height, static_cast<unsigned>(jpeg_len));
+        int out_len = 0;
+        if (jpeg_dec_get_outbuf_len(jpeg_dec_, &out_len) != JPEG_ERR_OK ||
+            static_cast<size_t>(out_len) > frame_bytes) {
+            return;
         }
 
-        if (lvgl_port_lock(30)) {
-            if (gif_controller_ && gif_controller_->IsPlaying()) {
-                gif_controller_->Pause();
-            }
-            if (!video_backdrop_ || !lv_obj_is_valid(video_backdrop_)) {
-                video_backdrop_ = lv_obj_create(lv_layer_top());
-                lv_obj_remove_style_all(video_backdrop_);
-                lv_obj_set_size(video_backdrop_, DISPLAY_WIDTH, DISPLAY_HEIGHT);
-                lv_obj_set_pos(video_backdrop_, 0, 0);
-                lv_obj_set_style_bg_color(video_backdrop_, lv_color_black(), 0);
-                lv_obj_set_style_bg_opa(video_backdrop_, LV_OPA_COVER, 0);
-                lv_obj_set_flag(video_backdrop_, LV_OBJ_FLAG_CLICKABLE, false);
-            }
-            if (!video_canvas_ || !lv_obj_is_valid(video_canvas_) ||
-                video_w_ != out_img.width || video_h_ != out_img.height) {
-                if (video_canvas_ && lv_obj_is_valid(video_canvas_)) {
-                    lv_obj_delete(video_canvas_);
+        // First frame: pause LVGL refresh timer & clear full LCD to pure black #000000
+        bool first_frame = !video_active_.load();
+        bool dim_changed = (!first_frame && (video_w_ != hdr_info.width || video_h_ != hdr_info.height));
+        if (first_frame) {
+            if (lvgl_port_lock(200)) {
+                if (gif_controller_ && gif_controller_->IsPlaying()) {
+                    gif_controller_->Pause();
                 }
-                video_canvas_ = lv_canvas_create(video_backdrop_);
-                lv_obj_set_size(video_canvas_, out_img.width, out_img.height);
-                lv_obj_center(video_canvas_);
-                lv_obj_set_flag(video_canvas_, LV_OBJ_FLAG_CLICKABLE, false);
-                video_w_ = out_img.width;
-                video_h_ = out_img.height;
+                if (display_) {
+                    lv_timer_t* rt = lv_display_get_refr_timer(display_);
+                    if (rt) lv_timer_pause(rt);
+                }
+                lvgl_port_unlock();
             }
-            lv_canvas_set_buffer(video_canvas_, video_buf_[next_buf],
-                                 out_img.width, out_img.height, LV_COLOR_FORMAT_RGB565);
-            video_active_buf_ = next_buf;
+            vTaskDelay(pdMS_TO_TICKS(15));
+            ClearLcdToBlackDirect();
             video_active_.store(true);
-            lv_obj_invalidate(video_canvas_);
-            lvgl_port_unlock();
+            video_w_ = 0;
+            video_h_ = 0;
+            video_frames_ = 0;
+            video_fps_t0_us_ = esp_timer_get_time();
+            ESP_LOGI(TAG, "Direct-DMA SIMD MJPEG started: %ux%u (%u bytes)",
+                     hdr_info.width, hdr_info.height, static_cast<unsigned>(jpeg_len));
+        }
+
+        // ESP32-S3 SIMD PIE hardware-accelerated software JPEG decode (no LVGL lock held!)
+        if (jpeg_dec_process(jpeg_dec_, &io) != JPEG_ERR_OK) {
+            return;
+        }
+
+        if (dim_changed) {
+            ClearLcdToBlackDirect();
+        }
+
+        video_w_ = hdr_info.width;
+        video_h_ = hdr_info.height;
+        int x0 = (DISPLAY_WIDTH - video_w_) / 2;
+        int y0 = (DISPLAY_HEIGHT - video_h_) / 2;
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        int draw_w = (x0 + video_w_ > DISPLAY_WIDTH) ? (DISPLAY_WIDTH - x0) : video_w_;
+        int draw_h = (y0 + video_h_ > DISPLAY_HEIGHT) ? (DISPLAY_HEIGHT - y0) : video_h_;
+
+        // Ping-pong 20-line Internal DMA stripe push straight to NV3023 (60 MHz SPI, zero PSRAM bounce!)
+        BlitFrameStripedDma(x0, y0, draw_w, draw_h, video_buf_);
+
+        // Telemetry: log real rendered FPS every 5 seconds
+        video_frames_++;
+        int64_t now_us = esp_timer_get_time();
+        if (now_us - video_fps_t0_us_ >= 5000000LL) {
+            float fps = (video_frames_ * 1000000.0f) / static_cast<float>(now_us - video_fps_t0_us_);
+            ESP_LOGI(TAG, "Direct-DMA SIMD video: %.1f FPS (%dx%d, last=%u B)",
+                     fps, video_w_, video_h_, static_cast<unsigned>(jpeg_len));
+            video_frames_ = 0;
+            video_fps_t0_us_ = now_us;
         }
     }
 
     void StopVideo() {
-        video_active_.store(false);
-        DisplayLockGuard lock(this);
-        if (video_backdrop_ && lv_obj_is_valid(video_backdrop_)) {
-            lv_obj_delete(video_backdrop_);
-        }
-        video_backdrop_ = nullptr;
-        video_canvas_ = nullptr;
+        if (!video_active_.exchange(false)) return;
         video_w_ = video_h_ = 0;
-        if (gif_controller_ && !gif_controller_->IsPlaying()) {
-            gif_controller_->Resume();
+        if (lvgl_port_lock(200)) {
+            if (display_) {
+                lv_timer_t* rt = lv_display_get_refr_timer(display_);
+                if (rt) lv_timer_resume(rt);
+                lv_obj_invalidate(lv_screen_active());
+            }
+            if (gif_controller_ && !gif_controller_->IsPlaying()) {
+                gif_controller_->Resume();
+            }
+            lvgl_port_unlock();
         }
     }
 };
@@ -2088,16 +2158,12 @@ private:
     void StartVideoReceiver() {
         xTaskCreatePinnedToCore([](void* arg) {
             auto* disp = static_cast<CyberDeskDisplay*>(arg);
-            constexpr size_t kMaxJpeg = 48 * 1024;
-            constexpr size_t kWorkBuf = 8 * 1024;
+            constexpr size_t kMaxJpeg = 32 * 1024;
+            // Keep JPEG input buffer in PSRAM so Internal SRAM stays free for DMA stripes & Wi-Fi
             uint8_t* jpeg_buf = static_cast<uint8_t*>(
                 heap_caps_malloc(kMaxJpeg, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-            uint8_t* work_buf = static_cast<uint8_t*>(
-                heap_caps_malloc(kWorkBuf, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-            if (!jpeg_buf || !work_buf) {
-                ESP_LOGE(TAG, "PSRAM alloc failed for MJPEG video receiver");
-                if (jpeg_buf) heap_caps_free(jpeg_buf);
-                if (work_buf) heap_caps_free(work_buf);
+            if (!jpeg_buf) {
+                ESP_LOGE(TAG, "Alloc failed for MJPEG video receiver");
                 vTaskDelete(nullptr);
                 return;
             }
@@ -2105,7 +2171,6 @@ private:
             int srv = socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
             if (srv < 0) {
                 heap_caps_free(jpeg_buf);
-                heap_caps_free(work_buf);
                 vTaskDelete(nullptr);
                 return;
             }
@@ -2119,11 +2184,10 @@ private:
                 ESP_LOGE(TAG, "TCP MJPEG bind/listen :8891 failed");
                 close(srv);
                 heap_caps_free(jpeg_buf);
-                heap_caps_free(work_buf);
                 vTaskDelete(nullptr);
                 return;
             }
-            ESP_LOGI(TAG, "Domee 284x240 MJPEG TCP receiver listening on :8891");
+            ESP_LOGI(TAG, "Domee 284x240 Direct-DMA SIMD MJPEG TCP receiver listening on :8891");
 
             auto recv_exact = [](int fd, uint8_t* dst, size_t n) -> bool {
                 size_t got = 0;
@@ -2162,12 +2226,12 @@ private:
                                     (static_cast<uint32_t>(hdr[7]) << 24);
                     if (jlen == 0 || jlen > kMaxJpeg) break;
                     if (!recv_exact(cli, jpeg_buf, jlen)) break;
-                    disp->ShowJpegFrame(jpeg_buf, jlen, work_buf, kWorkBuf);
+                    disp->ShowJpegFrame(jpeg_buf, jlen);
                 }
                 disp->StopVideo();
                 close(cli);
             }
-        }, "mjpeg_rx", 8192, display_, 4, nullptr, 1);
+        }, "mjpeg_rx", 8192, display_, 5, nullptr, 1);
     }
 
 public:

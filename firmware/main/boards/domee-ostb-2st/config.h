@@ -38,7 +38,7 @@
 #define DISPLAY_SPI_CS_PIN      GPIO_NUM_14
 #define DISPLAY_SPI_DC_PIN      GPIO_NUM_8
 #define DISPLAY_SPI_RESET_PIN   GPIO_NUM_18
-#define DISPLAY_SPI_SCLK_HZ     (40 * 1000 * 1000)
+#define DISPLAY_SPI_SCLK_HZ     (60 * 1000 * 1000)
 
 #define DISPLAY_WIDTH           284
 #define DISPLAY_HEIGHT          240

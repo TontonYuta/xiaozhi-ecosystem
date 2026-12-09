@@ -35,6 +35,7 @@ UDP_PORT = 8890
 LCD_TCP_PORT = 8891
 LCD_SIZE = 240
 LCD_FPS = 10
+LCD_WIDE_FPS = 20  # Direct-DMA + ESP32-S3 SIMD esp_new_jpeg (Domee 284x240)
 MAGIC_FRAME = b"XZV1"
 MAGIC_STOP = b"XZV0"
 MAGIC_MJPG = b"MJPG"
@@ -373,10 +374,14 @@ def build_ffmpeg_cmd(
             if lcd_w == lcd_h:
                 vf_lcd = f"fps={fps},crop=min(iw\\,ih):min(iw\\,ih),scale={lcd_w}:{lcd_h}:flags=fast_bilinear"
             else:
+                # Native 16:9 cinema letterbox (e.g. 280x160 = 44.8K px, 16px MCU aligned, zero MV crop, +50% FPS!)
+                cinema_h = max(16, min(lcd_h, (int(round(lcd_w * 9.0 / 16.0)) + 8) & ~15))
+                if cinema_h < 144:
+                    cinema_h = lcd_h
                 vf_lcd = (
                     f"fps={fps},"
-                    f"scale={lcd_w}:{lcd_h}:force_original_aspect_ratio=increase:flags=fast_bilinear,"
-                    f"crop={lcd_w}:{lcd_h}"
+                    f"scale={lcd_w}:{cinema_h}:force_original_aspect_ratio=increase:flags=fast_bilinear,"
+                    f"crop={lcd_w}:{cinema_h}"
                 )
             cmd += [
                 "-map",
@@ -389,7 +394,7 @@ def build_ffmpeg_cmd(
                 "-vcodec",
                 "mjpeg",
                 "-q:v",
-                "14",
+                "15",
                 "-pix_fmt",
                 "yuvj420p",
                 "pipe:1",
@@ -738,7 +743,10 @@ class _LocalStreamSession:
         self.target_type = str(target_type or "oled").strip().lower()
         self.screen_width = int(screen_width or 0)
         self.screen_height = int(screen_height or 0)
-        self.fps = int(LCD_FPS if self.target_type == "lcd" else fps)
+        if self.target_type == "lcd":
+            self.fps = int(LCD_WIDE_FPS if self.screen_width >= 260 else LCD_FPS)
+        else:
+            self.fps = int(fps)
         self.preset = str(preset or DEFAULT_PRESET).strip().lower()
         self.started_at = time.monotonic()
 
@@ -987,10 +995,20 @@ class _LocalStreamSession:
                         break
                 if not self.first_frame_event.is_set():
                     self.first_frame_event.set()
+                t_send0 = time.monotonic()
                 try:
                     sock.sendall(pack_mjpeg_packet(fr))
                 except OSError:
                     break
+                send_dt = time.monotonic() - t_send0
+                # Adaptive frame-drop: if Wi-Fi/TCP stalled >1.4x frame interval, skip 1 stale frame
+                if send_dt > frame_interval * 1.4 and buf_idx >= len(buffered):
+                    try:
+                        next(frame_iter)
+                    except StopIteration:
+                        break
+                    next_t = time.monotonic()
+                    continue
                 next_t += frame_interval
                 sleep_s = next_t - time.monotonic()
                 if sleep_s > 0:
@@ -1226,7 +1244,7 @@ def start_local_stream(
         "target_type": "lcd" if is_lcd else "oled",
         "screen_width": eff_w,
         "screen_height": eff_h,
-        "fps": LCD_FPS if is_lcd else DEFAULT_FPS,
+        "fps": session.fps,
         "title": display_title,
         "robot_ip": ip,
         "message": f"Đang chiếu từ Mi 10S: '{display_title}' ({mode_label}).",
