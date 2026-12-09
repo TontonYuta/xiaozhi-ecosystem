@@ -15,6 +15,8 @@ import urllib.request
 DISCOVERY_PORT = 8766
 _CACHED_AGENT: tuple[str, int, float] | None = None
 _CACHE_TTL_S = 30.0
+_LAST_MISS_TS: float = 0.0
+_MISS_TTL_S = 60.0
 
 
 def _load_token() -> str:
@@ -89,10 +91,12 @@ def _load_env_var(name: str) -> str:
 
 def discover_pc_agent(timeout: float = 0.9) -> tuple[str, int] | None:
     """Broadcast XIAOZHI_PC_DISCOVER to all local subnet broadcasts on UDP :8766."""
-    global _CACHED_AGENT
+    global _CACHED_AGENT, _LAST_MISS_TS
     now = time.monotonic()
     if _CACHED_AGENT and (now - _CACHED_AGENT[2]) < _CACHE_TTL_S:
         return _CACHED_AGENT[0], _CACHED_AGENT[1]
+    if _LAST_MISS_TS and (now - _LAST_MISS_TS) < _MISS_TTL_S:
+        return None
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
@@ -109,6 +113,7 @@ def discover_pc_agent(timeout: float = 0.9) -> tuple[str, int] | None:
             parts = text.split(":")
             port = int(parts[1]) if len(parts) > 1 else 8765
             _CACHED_AGENT = (addr[0], port, now)
+            _LAST_MISS_TS = 0.0
             return addr[0], port
     except Exception:
         pass
@@ -121,6 +126,7 @@ def discover_pc_agent(timeout: float = 0.9) -> tuple[str, int] | None:
         u = urlparse(fallback)
         if u.hostname:
             return u.hostname, u.port or 8765
+    _LAST_MISS_TS = time.monotonic()
     return None
 
 
@@ -186,8 +192,10 @@ def start_oled_video_from_app(
     body: dict,
     robot_ip: str | None = None,
     target_type: str = "oled",
+    screen_width: int = 0,
+    screen_height: int = 0,
 ) -> tuple[int, dict]:
-    """Forward dynamic YouTube/video OLED stream request from Companion App.
+    """Forward dynamic YouTube/video OLED/LCD stream request from Companion App.
 
     When PC Agent integration is disabled in Settings (default), streams directly
     from Mi 10S `oled_local_worker` with zero LAN discovery delay.
@@ -213,6 +221,14 @@ def start_oled_video_from_app(
     if effective_target_type not in ("oled", "lcd"):
         effective_target_type = "oled"
 
+    try:
+        eff_w = int(body.get("screen_width") or screen_width or 0)
+        eff_h = int(body.get("screen_height") or screen_height or 0)
+    except (TypeError, ValueError):
+        eff_w, eff_h = 0, 0
+
+    audio_out = "phone" if str(body.get("audio_out") or "robot").strip().lower() == "phone" else "robot"
+
     if not _pc_enabled() or effective_target_type == "lcd":
         return oled_local_worker.start_local_stream(
             query=query,
@@ -223,6 +239,9 @@ def start_oled_video_from_app(
             preset=preset,
             title=title,
             target_type=effective_target_type,
+            screen_width=eff_w,
+            screen_height=eff_h,
+            audio_out=audio_out,
         )
 
     payload = {

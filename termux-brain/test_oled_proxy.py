@@ -70,7 +70,9 @@ def test_build_ffmpeg_cmd_sync_and_invert():
     assert "format=monob" in vf
 
     af_idx = cmd.index("-af")
-    assert cmd[af_idx + 1] == "highpass=f=180,volume=-4dB,alimiter=limit=0.85"
+    assert cmd[af_idx + 1] == oled_local_worker.ANTI_CRACKLE_AF
+    assert "highpass=f=200" in cmd[af_idx + 1]
+    assert "alimiter=limit=0.78" in cmd[af_idx + 1]
     assert "/tmp/test.mp3" in cmd
 
 
@@ -481,3 +483,35 @@ def test_update_app_from_github_rejects_broken_python_without_overwriting(monkey
     assert body["ok"] is False
     # Existing file untouched
     assert existing.read_bytes() == b"ORIGINAL = True\n"
+
+
+def test_load_youtube_splash_jpeg_wide_and_round():
+    oled_local_worker._SPLASH_CACHE.clear()
+    wide = oled_local_worker.load_youtube_splash_jpeg(284, 240)
+    assert wide is not None and wide[:2] == b"\xff\xd8" and len(wide) > 1000
+    rnd = oled_local_worker.load_youtube_splash_jpeg(240, 240)
+    assert rnd is not None and rnd[:2] == b"\xff\xd8" and len(rnd) > 1000
+    assert wide != rnd
+
+
+def test_video_audio_out_phone_hifi_stereo_and_20fps():
+    cmd = oled_local_worker.build_ffmpeg_cmd(
+        ff_in="https://example.com/v.mp4",
+        mode="sync",
+        mp3_path="/tmp/hifi.mp3",
+        fps=20,
+        target_type="lcd",
+        screen_width=284,
+        screen_height=240,
+        audio_out="phone",
+    )
+    assert "-af" not in cmd
+    assert cmd[cmd.index("-ac") + 1] == "2"
+    assert cmd[cmd.index("-b:a") + 1] == "128k"
+    sess = oled_local_worker._LocalStreamSession(
+        query="test", robot_ip="192.168.236.127", mode="sync",
+        target_type="lcd", screen_width=284, screen_height=240, audio_out="phone",
+    )
+    assert sess.fps == 15
+
+
