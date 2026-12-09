@@ -94,3 +94,49 @@ def test_medical_internal_vs_web_search_attribution(tmp_path, monkeypatch):
     txt_web = r_web["result"]["content"][0]["text"]
     assert "Web công khai" in txt_web
 
+
+def test_modular_4_endpoints_shared_vs_dedicated(tmp_path, monkeypatch):
+    cfg_path = tmp_path / "mcp_config.json"
+    monkeypatch.setattr(mcp_config, "CONFIG_PATH", cfg_path)
+
+    # 1) Shared default URL -> merges cleanly into 1 session covering all 20 tools
+    sessions_shared = mcp_config.resolve_endpoint_sessions(
+        "wss://api.xiaozhi.me/mcp/?token=SHARED",
+        env_lookup=lambda k, d="": "",
+        cfg=mcp_config.load_mcp_config(cfg_path),
+    )
+    assert len(sessions_shared) == 1
+    assert len(sessions_shared[0]["allowed_tools"]) == 20
+    assert set(sessions_shared[0]["endpoint_ids"]) == {"med_internal", "web_research", "device_media", "workspace_pc"}
+
+    # 2) Dedicated URLs for med_internal & web_research -> spawns 3 isolated sessions
+    mcp_config.update_mcp_config({"endpoint": "med_internal", "url": "wss://api.xiaozhi.me/mcp/?token=MED_INT"}, cfg_path)
+    mcp_config.update_mcp_config({"endpoint": "web_research", "url": "wss://api.xiaozhi.me/mcp/?token=WEB_PUB"}, cfg_path)
+    sessions_split = mcp_config.resolve_endpoint_sessions(
+        "wss://api.xiaozhi.me/mcp/?token=SHARED",
+        env_lookup=lambda k, d="": "",
+        cfg=mcp_config.load_mcp_config(cfg_path),
+    )
+    assert len(sessions_split) == 3
+    by_url = {s["url"]: s for s in sessions_split}
+    assert by_url["wss://api.xiaozhi.me/mcp/?token=MED_INT"]["allowed_tools"] == {"ask_medical_copilot", "read_more_details"}
+    assert by_url["wss://api.xiaozhi.me/mcp/?token=WEB_PUB"]["allowed_tools"] == {"medical_web_search", "web_search"}
+    assert len(by_url["wss://api.xiaozhi.me/mcp/?token=SHARED"]["allowed_tools"]) == 16
+
+    # 3) handle_jsonrpc strictly enforces allowed_tools per endpoint session
+    med_only = by_url["wss://api.xiaozhi.me/mcp/?token=MED_INT"]["allowed_tools"]
+    res_list = asyncio.run(
+        termux_bridge.handle_jsonrpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, allowed_tools=med_only)
+    )
+    assert {t["name"] for t in res_list["result"]["tools"]} == {"ask_medical_copilot", "read_more_details"}
+
+    # Calling web_search on the med_internal-only session is blocked
+    res_blocked = asyncio.run(
+        termux_bridge.handle_jsonrpc(
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "web_search", "arguments": {"query": "test"}}},
+            allowed_tools=med_only,
+        )
+    )
+    assert "đang tắt" in res_blocked["result"]["content"][0]["text"]
+
+

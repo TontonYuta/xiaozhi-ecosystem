@@ -1192,7 +1192,7 @@ def tool_pc_control(arguments: dict[str, Any]) -> str:
         return f"Không kết nối được máy tính ({base_url}): {exc}"
 
 
-async def handle_jsonrpc(msg: dict[str, Any]) -> dict[str, Any] | None:
+async def handle_jsonrpc(msg: dict[str, Any], allowed_tools: set[str] | None = None) -> dict[str, Any] | None:
     method = msg.get("method")
     msg_id = msg.get("id")
     params = msg.get("params") or {}
@@ -1207,19 +1207,20 @@ async def handle_jsonrpc(msg: dict[str, Any]) -> dict[str, Any] | None:
             "result": {
                 "protocolVersion": proto,
                 "capabilities": {"tools": {"listChanged": True}},
-                "serverInfo": {"name": "xiaozhi-termux-brain", "version": "1.0.0"},
+                "serverInfo": {"name": "xiaozhi-termux-brain", "version": "1.1.0"},
             },
         }
     if method == "ping":
         return {"jsonrpc": "2.0", "id": msg_id, "result": {}}
     if method == "tools/list":
-        active_tools = mcp_config.filter_tools(TOOLS)
+        active_tools = mcp_config.filter_tools(TOOLS, allowed_tool_names=allowed_tools)
         _emit_line(f"[{_ts()}] [tools/list] Advertising {len(active_tools)}/{len(TOOLS)} tools")
         return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": active_tools}}
     if method == "tools/call":
         name = params.get("name")
         args = params.get("arguments") or {}
-        if not mcp_config.is_tool_enabled(str(name or "")):
+        tool_name_str = str(name or "")
+        if (allowed_tools is not None and tool_name_str not in allowed_tools) or not mcp_config.is_tool_enabled(tool_name_str):
             _emit_line(f"[{_ts()}] [tools/call] Blocked disabled tool: {name}")
             return {
                 "jsonrpc": "2.0",
@@ -1287,83 +1288,126 @@ async def handle_jsonrpc(msg: dict[str, Any]) -> dict[str, Any] | None:
     return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32601, "message": f"Method not found: {method}"}}
 
 
-async def run_bridge(endpoint: str) -> None:
+_RUNTIME_STATUS: dict[str, dict[str, Any]] = {}
+
+
+def _set_endpoints_status(endpoint_ids: list[str], connected: bool, dedicated: bool) -> None:
+    for eid in endpoint_ids:
+        _RUNTIME_STATUS[eid] = {
+            "connected": connected,
+            "mode": "dedicated" if dedicated else "shared",
+            "updated_at": time.time(),
+        }
+    mcp_config.write_runtime_status(_RUNTIME_STATUS)
+
+
+async def _run_single_session(session: dict[str, Any], stop_event: asyncio.Event) -> None:
+    """Maintain one independent WebSocket bridge for a resolved MCP endpoint session."""
+    url = str(session["url"])
+    endpoint_ids: list[str] = list(session["endpoint_ids"])
+    allowed_tools: set[str] = set(session["allowed_tools"])
+    dedicated: bool = bool(session.get("dedicated", False))
+    tag = ",".join(endpoint_ids)
     backoff = 1
-    paused_logged = False
-    while True:
-        cfg = mcp_config.load_mcp_config()
-        if not cfg.get("enabled", True):
-            if not paused_logged:
-                _emit_line(f"[{_ts()}] MCP Endpoint đang TẮT — tạm ngắt kết nối.")
-                paused_logged = True
-            await asyncio.sleep(1.5)
-            continue
-        paused_logged = False
-        last_mtime = mcp_config.get_config_mtime()
-        reconnect_for_config = False
+
+    while not stop_event.is_set():
+        _set_endpoints_status(endpoint_ids, False, dedicated)
         try:
-            _emit_line(f"[{_ts()}] Connecting to Xiaozhi MCP...")
-            async with websockets.connect(endpoint, ping_interval=20, ping_timeout=20) as ws:
+            _emit_line(f"[{_ts()}] [{tag}] Connecting to Xiaozhi MCP ({len(allowed_tools)} tools)...")
+            async with websockets.connect(url, ping_interval=20, ping_timeout=20) as ws:
                 backoff = 1
-                _emit_line(f"[{_ts()}] Connected! Termux Brain is ready for robot commands.")
+                _set_endpoints_status(endpoint_ids, True, dedicated)
+                _emit_line(f"[{_ts()}] [{tag}] Connected! Ready ({len(allowed_tools)} tools).")
 
                 async def process_one(raw: str) -> None:
                     try:
                         msg = json.loads(raw)
                     except json.JSONDecodeError:
                         return
-                    resp = await handle_jsonrpc(msg)
+                    resp = await handle_jsonrpc(msg, allowed_tools=allowed_tools)
                     if resp is not None:
                         await ws.send(json.dumps(resp, ensure_ascii=False))
 
-                async def watch_config() -> None:
-                    nonlocal last_mtime, reconnect_for_config
-                    while True:
-                        await asyncio.sleep(1.5)
-                        cur_mtime = mcp_config.get_config_mtime()
-                        if cur_mtime != last_mtime:
-                            last_mtime = cur_mtime
-                            new_cfg = mcp_config.load_mcp_config()
-                            if not new_cfg.get("enabled", True):
-                                _emit_line(f"[{_ts()}] MCP Endpoint tắt từ App -> đóng kết nối.")
-                                reconnect_for_config = True
-                                await ws.close()
-                                return
-                            _emit_line(f"[{_ts()}] Cấu hình nhóm MCP thay đổi -> làm mới danh sách tool...")
-                            try:
-                                await ws.send(json.dumps({
-                                    "jsonrpc": "2.0",
-                                    "method": "notifications/tools/list_changed",
-                                }))
-                            except Exception:
-                                pass
-                            reconnect_for_config = True
-                            await ws.close()
-                            return
+                async def wait_stop() -> None:
+                    await stop_event.wait()
+                    try:
+                        await ws.send(json.dumps({
+                            "jsonrpc": "2.0",
+                            "method": "notifications/tools/list_changed",
+                        }))
+                    except Exception:
+                        pass
+                    try:
+                        await ws.close()
+                    except Exception:
+                        pass
 
-                watcher = asyncio.create_task(watch_config())
+                stopper = asyncio.create_task(wait_stop())
                 try:
                     async for raw in ws:
                         if isinstance(raw, bytes):
                             raw = raw.decode("utf-8", "replace")
                         asyncio.create_task(process_one(raw))
                 finally:
-                    watcher.cancel()
+                    stopper.cancel()
         except asyncio.CancelledError:
+            _set_endpoints_status(endpoint_ids, False, dedicated)
             raise
         except Exception as exc:
-            if not reconnect_for_config:
-                _emit_line(f"[{_ts()}] Disconnected ({exc}). Reconnecting in {backoff}s...")
-                await asyncio.sleep(backoff)
+            _set_endpoints_status(endpoint_ids, False, dedicated)
+            if not stop_event.is_set():
+                _emit_line(f"[{_ts()}] [{tag}] Disconnected ({exc}). Reconnecting in {backoff}s...")
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=backoff)
+                except asyncio.TimeoutError:
+                    pass
                 backoff = min(30, backoff * 2)
-        if reconnect_for_config:
-            await asyncio.sleep(0.3)
+    _set_endpoints_status(endpoint_ids, False, dedicated)
+
+
+async def run_bridge(default_endpoint: str) -> None:
+    """Supervise all active modular MCP endpoint sessions and hot-reload on config changes."""
+    paused_logged = False
+    while True:
+        cfg = mcp_config.load_mcp_config()
+        sessions = mcp_config.resolve_endpoint_sessions(default_endpoint, _get_env, cfg)
+        if not sessions:
+            _set_endpoints_status([ep["id"] for ep in mcp_config.MCP_ENDPOINTS], False, False)
+            if not paused_logged:
+                _emit_line(f"[{_ts()}] Tất cả MCP Endpoint đang TẮT — tạm ngắt kết nối.")
+                paused_logged = True
+            await asyncio.sleep(1.5)
+            continue
+        paused_logged = False
+        # Mark disabled endpoints offline
+        active_ids = {eid for s in sessions for eid in s["endpoint_ids"]}
+        for ep in mcp_config.MCP_ENDPOINTS:
+            if ep["id"] not in active_ids:
+                _RUNTIME_STATUS[ep["id"]] = {"connected": False, "mode": "disabled", "updated_at": time.time()}
+        mcp_config.write_runtime_status(_RUNTIME_STATUS)
+
+        last_mtime = mcp_config.get_config_mtime()
+        stop_ev = asyncio.Event()
+        tasks = [asyncio.create_task(_run_single_session(s, stop_ev)) for s in sessions]
+        try:
+            while True:
+                await asyncio.sleep(1.5)
+                cur_mtime = mcp_config.get_config_mtime()
+                if cur_mtime != last_mtime:
+                    _emit_line(f"[{_ts()}] Cấu hình MCP Endpoints thay đổi -> tải lại {len(sessions)} phiên...")
+                    stop_ev.set()
+                    break
+        finally:
+            stop_ev.set()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.sleep(0.3)
 
 
 def main() -> None:
     endpoint = _get_env("MCP_ENDPOINT", "")
-    if not endpoint:
-        print("Error: set MCP_ENDPOINT in .env first", file=sys.stderr)
+    has_any = bool(endpoint) or any(_get_env(ep["env_key"], "") for ep in mcp_config.MCP_ENDPOINTS)
+    if not has_any:
+        print("Error: set MCP_ENDPOINT (or MCP_ENDPOINT_*) in .env first", file=sys.stderr)
         sys.exit(1)
     # Pre-authenticate DoAn2 in background so first medical query has zero login delay
     base_url = _get_env("MEDICAL_API_URL", "").rstrip("/")

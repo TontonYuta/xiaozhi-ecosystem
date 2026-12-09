@@ -2514,14 +2514,36 @@ function renderMcpConfig(d){
   }
   if (list) {
     list.classList.toggle('dim', !d.enabled);
-    list.innerHTML = d.groups.map(g => `
-      <div class="ctrl-row">
-        <div class="ctrl-meta">
-          <div class="ctrl-name"><span>${esc(g.label)}</span><span class="cnt-pill">${g.tool_count}</span></div>
-          <div class="ctrl-desc">${esc(g.desc)}</div>
-        </div>
-        <button type="button" class="sw ${g.enabled ? 'on' : ''}" id="sw-mcp-${esc(g.id)}" role="switch" aria-checked="${g.enabled ? 'true' : 'false'}" aria-label="${esc(g.label)}" onclick="toggleMcpGroup('${esc(g.id)}')"></button>
-      </div>`).join('');
+    if (Array.isArray(d.endpoints) && d.endpoints.length) {
+      list.innerHTML = d.endpoints.map(ep => `
+        <div style="padding:10px 0;border-top:1px solid var(--border)">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px">
+            <div class="ctrl-meta" style="min-width:0">
+              <div class="ctrl-name" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <span style="width:8px;height:8px;border-radius:50%;background:${ep.connected ? '#10B981' : '#64748B'};display:inline-block;flex-shrink:0"></span>
+                <span>${esc(ep.label)}</span>
+                <span class="cnt-pill">${ep.tool_count}</span>
+                <span class="badge" style="font-size:10px;padding:1px 6px;${ep.mode === 'dedicated' ? 'border-color:#38BDF8;color:#38BDF8' : ''}">${ep.mode === 'dedicated' ? 'Endpoint riêng' : 'Dùng chung'}</span>
+              </div>
+              <div class="ctrl-desc">${esc(ep.desc)}</div>
+            </div>
+            <button type="button" class="sw ${ep.enabled ? 'on' : ''}" id="sw-ep-${esc(ep.id)}" role="switch" aria-checked="${ep.enabled ? 'true' : 'false'}" aria-label="${esc(ep.label)}" onclick="toggleMcpEndpoint('${esc(ep.id)}')"></button>
+          </div>
+          <div class="input-row" style="margin-top:6px">
+            <input type="text" id="ep-url-${esc(ep.id)}" value="${esc(ep.custom_url || '')}" placeholder="URL riêng (${esc(ep.env_key)}) — trống = dùng chung" style="font-size:11px;height:32px">
+            <button type="button" class="btn sm" onclick="saveMcpEndpointUrl('${esc(ep.id)}')" style="height:32px;white-space:nowrap">Lưu</button>
+          </div>
+        </div>`).join('');
+    } else {
+      list.innerHTML = d.groups.map(g => `
+        <div class="ctrl-row">
+          <div class="ctrl-meta">
+            <div class="ctrl-name"><span>${esc(g.label)}</span><span class="cnt-pill">${g.tool_count}</span></div>
+            <div class="ctrl-desc">${esc(g.desc)}</div>
+          </div>
+          <button type="button" class="sw ${g.enabled ? 'on' : ''}" id="sw-mcp-${esc(g.id)}" role="switch" aria-checked="${g.enabled ? 'true' : 'false'}" aria-label="${esc(g.label)}" onclick="toggleMcpGroup('${esc(g.id)}')"></button>
+        </div>`).join('');
+    }
   }
 }
 
@@ -2548,6 +2570,30 @@ async function togglePcEnabled(){
       toast(next ? 'Đã BẬT kết nối PC Agent' : 'Đã TẮT PC Agent (chạy độc lập trên Mi 10S)');
     }
   } catch (e) { toast('Lỗi cập nhật cài đặt PC'); }
+}
+
+async function toggleMcpEndpoint(eid){
+  const cur = (mcpState.endpoints || []).find(e => e.id === eid);
+  const next = cur ? !cur.enabled : true;
+  try {
+    const d = await postJson('/api/mcp_config', {endpoint: eid, value: next});
+    if (d && d.ok) { renderMcpConfig(d); toast((next ? 'Đã BẬT ' : 'Đã TẮT ') + (cur ? cur.label : eid)); }
+  } catch (e) { toast('Lỗi cập nhật MCP Endpoint'); }
+}
+async function saveMcpEndpointUrl(eid){
+  const inp = $('ep-url-' + eid);
+  const url = ((inp && inp.value) || '').trim();
+  if (url && !/^wss?:\/\//i.test(url)) {
+    toast('URL MCP Endpoint phải bắt đầu bằng wss:// hoặc ws://');
+    return;
+  }
+  try {
+    const d = await postJson('/api/mcp_config', {endpoint: eid, url});
+    if (d && d.ok) {
+      renderMcpConfig(d);
+      toast(url ? 'Đã lưu URL riêng — bridge sẽ tự kết nối lại!' : 'Đã chuyển về dùng chung MCP_ENDPOINT mặc định');
+    }
+  } catch (e) { toast('Lỗi lưu URL MCP Endpoint'); }
 }
 
 async function toggleMcpGroup(gid){
