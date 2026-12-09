@@ -435,12 +435,13 @@ private:
     std::atomic<int> bat_pct_{85};
     std::atomic<bool> bat_chg_{false};
 
-    // Direct LCD DMA + ESP32-S3 SIMD esp_new_jpeg (PSRAM framebuf + 20-line Internal DMA stripe)
+    // Direct LCD DMA + ESP32-S3 SIMD esp_new_jpeg (PSRAM framebuf + 8-line Internal DMA stripe)
     uint16_t* video_buf_          = nullptr;
     uint16_t* dma_stripe_buf_[2]  = {nullptr, nullptr};
     int video_w_                  = 0;
     int video_h_                  = 0;
     jpeg_dec_handle_t jpeg_dec_   = nullptr;
+    std::atomic<bool> lvgl_stopped_{false};
     uint32_t video_frames_        = 0;
     int64_t video_fps_t0_us_      = 0;
     std::atomic<bool> video_active_{false};
@@ -1794,11 +1795,12 @@ public:
         SetWatchFace(WfStyleToName(next));
     }
 
+    static constexpr int kStripeLines = 8;
+
     bool EnsureVideoBuffers() {
         constexpr int kMaxVideoW = ((DISPLAY_WIDTH + 15) & ~15);
         constexpr int kMaxVideoH = ((DISPLAY_HEIGHT + 15) & ~15);
         const size_t frame_bytes = kMaxVideoW * kMaxVideoH * sizeof(uint16_t);
-        constexpr int kStripeLines = 12;
         const size_t stripe_bytes = DISPLAY_WIDTH * kStripeLines * sizeof(uint16_t);
 
         if (!video_buf_) {
@@ -1818,7 +1820,6 @@ public:
 
     void ClearLcdToBlackDirect() {
         if (!panel_ || !EnsureVideoBuffers()) return;
-        constexpr int kStripeLines = 12;
         memset(dma_stripe_buf_[0], 0, DISPLAY_WIDTH * kStripeLines * sizeof(uint16_t));
         for (int y = 0; y < DISPLAY_HEIGHT; y += kStripeLines) {
             int h = (y + kStripeLines <= DISPLAY_HEIGHT) ? kStripeLines : (DISPLAY_HEIGHT - y);
@@ -1831,7 +1832,6 @@ public:
 
     void BlitFrameStripedDma(int x0, int y0, int w, int h, const uint16_t* src) {
         if (!panel_ || !src || !dma_stripe_buf_[0] || !dma_stripe_buf_[1]) return;
-        constexpr int kStripeLines = 12;
         int ping = 0;
         for (int row = 0; row < h; row += kStripeLines) {
             int lines = (row + kStripeLines <= h) ? kStripeLines : (h - row);
@@ -1902,13 +1902,15 @@ public:
             return;
         }
 
-        // First frame: globally freeze LVGL via lvgl_port_stop() so MusicVisualizer/HUD can NEVER contend on SPI
+        // First frame: globally freeze LVGL via lvgl_port_stop() (strictly 1:1 paired with StopVideo)
         if (first_frame) {
-            if (lvgl_port_lock(200)) {
+            if (lvgl_port_lock(500)) {
                 if (gif_controller_ && gif_controller_->IsPlaying()) {
                     gif_controller_->Pause();
                 }
-                lvgl_port_stop();
+                if (!lvgl_stopped_.exchange(true)) {
+                    lvgl_port_stop();
+                }
                 lvgl_port_unlock();
             }
             vTaskDelay(pdMS_TO_TICKS(30));
@@ -1965,10 +1967,19 @@ public:
             jpeg_dec_close(jpeg_dec_);
             jpeg_dec_ = nullptr;
         }
+        // Release Internal DMA stripe buffers immediately so voice/TLS/Wi-Fi have maximum free SRAM
+        for (int i = 0; i < 2; ++i) {
+            if (dma_stripe_buf_[i]) {
+                heap_caps_free(dma_stripe_buf_[i]);
+                dma_stripe_buf_[i] = nullptr;
+            }
+        }
         if (!video_active_.exchange(false)) return;
         video_w_ = video_h_ = 0;
-        if (lvgl_port_lock(200)) {
-            lvgl_port_resume();
+        if (lvgl_port_lock(1000)) {
+            if (lvgl_stopped_.exchange(false)) {
+                lvgl_port_resume();
+            }
             if (display_) {
                 lv_obj_invalidate(lv_screen_active());
             }
@@ -2260,7 +2271,7 @@ private:
                 disp->StopVideo();
                 close(cli);
             }
-        }, "mjpeg_rx", 8192, display_, 5, nullptr, 1);
+        }, "mjpeg_rx", 10240, display_, 5, nullptr, 1);
     }
 
 public:
