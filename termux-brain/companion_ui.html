@@ -959,6 +959,32 @@
         <div class="list" id="oled-recent"><div class="empty">Chưa có video nào</div></div>
       </div>
     </div>
+
+    <div class="card" id="map-nav-card">
+      <div class="card-head">
+        <h2 class="card-title"><span class="accent-dot" style="background:#34A853"></span><span>Bản đồ GPS (Google Maps)</span></h2>
+        <span class="badge" id="map-status-badge">Tắt</span>
+      </div>
+      <div class="oled-bar" id="map-status-banner" style="margin-bottom:8px">
+        <div class="oled-bar-info">
+          <div class="oled-bar-title" id="map-status-title">Bản đồ đang tắt</div>
+          <div class="oled-bar-sub" id="map-status-sub">Dùng GPS Mi 10S để chiếu bản đồ &amp; chỉ đường lên robot</div>
+        </div>
+        <button type="button" class="icon-btn sq danger" id="btn-map-stop" onclick="stopMapNav()" style="display:none" aria-label="Tắt bản đồ" title="Tắt bản đồ">
+          <svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="6" y="6" width="12" height="12" rx="2.5"/></svg>
+        </button>
+      </div>
+      <div class="input-row" style="margin-bottom:8px">
+        <input type="text" id="map-dest-input" placeholder="Nhập điểm đến (VD: Hồ Hoàn Kiếm)..." onkeydown="if(event.key==='Enter')startMapNav(true)">
+        <button type="button" class="btn primary" onclick="startMapNav(true)">Chỉ đường</button>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button type="button" class="btn sm" onclick="startMapNav(false)" style="flex:1">Mở bản đồ</button>
+        <button type="button" class="btn sm" onclick="zoomMapNav(1)" title="Phóng to">Zoom +</button>
+        <button type="button" class="btn sm" onclick="zoomMapNav(-1)" title="Thu nhỏ">Zoom −</button>
+        <button type="button" class="btn sm" onclick="pushBrowserGps()" title="Gửi GPS điện thoại">Gửi GPS</button>
+      </div>
+    </div>
   </section>
 
   <!-- TAB 3: TIỆN ÍCH (Điều khiển nhanh PC + Nhắc việc + Ghi chú) -->
@@ -1727,6 +1753,80 @@ async function stopOledVideo(){
     setTimeout(refreshOledStatus, 500);
   } catch (e) { toast(`Lỗi dừng chiếu ${scrName}`); }
 }
+
+/* Google Maps Mini Navigator (Mi 10S GPS -> Robot LCD :8891) */
+async function startMapNav(withDest){
+  const dest = withDest ? (($('map-dest-input') && $('map-dest-input').value) || '').trim() : '';
+  try {
+    const d = await api('/api/map/start', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ destination: dest })
+    });
+    toast(d.message || d.error || 'Đã mở bản đồ');
+    setTimeout(refreshMapStatus, 900);
+    setTimeout(refreshMapStatus, 3000);
+  } catch (e) { toast('Lỗi mở bản đồ'); }
+}
+async function stopMapNav(){
+  try {
+    const d = await api('/api/map/stop', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+    toast(d.message || 'Đã tắt bản đồ');
+    setTimeout(refreshMapStatus, 400);
+  } catch (e) { toast('Lỗi tắt bản đồ'); }
+}
+async function zoomMapNav(delta){
+  try {
+    const d = await api('/api/map/zoom', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ delta })
+    });
+    toast(d.message || d.error || 'Đã chỉnh zoom');
+    setTimeout(refreshMapStatus, 400);
+  } catch (e) { toast('Lỗi chỉnh zoom'); }
+}
+function pushBrowserGps(){
+  if (!navigator.geolocation) { toast('Trình duyệt không hỗ trợ GPS'); return; }
+  toast('Đang lấy tọa độ GPS điện thoại...');
+  navigator.geolocation.getCurrentPosition(async pos => {
+    try {
+      const spd = pos.coords.speed ? (pos.coords.speed * 3.6) : 0;
+      const brg = pos.coords.heading || 0;
+      await api('/api/map/location', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ lat: pos.coords.latitude, lon: pos.coords.longitude, speed_kmh: spd, bearing: brg })
+      });
+      toast('Đã cập nhật GPS điện thoại lên bản đồ!');
+      setTimeout(refreshMapStatus, 500);
+    } catch (e) { toast('Lỗi gửi GPS'); }
+  }, err => {
+    toast('Không lấy được GPS trình duyệt: ' + (err.message || 'Từ chối quyền'));
+  }, { enableHighAccuracy: true, timeout: 8000 });
+}
+async function refreshMapStatus(){
+  try {
+    const d = await api('/api/map/status');
+    const badge = $('map-status-badge'), title = $('map-status-title'), sub = $('map-status-sub'), stopBtn = $('btn-map-stop');
+    if (!badge || !title || !sub) return;
+    if (d && d.active) {
+      badge.textContent = d.gps_source === 'ip' ? 'IP' : ('GPS · z' + (d.zoom || 16));
+      title.textContent = d.destination ? ('Dẫn đường: ' + d.destination) : ('Đang chiếu bản đồ (' + (d.area_label || 'GPS') + ')');
+      if (d.route) {
+        sub.textContent = `${d.route.next_instruction} · ${d.route.duration} (${d.route.distance})`;
+      } else if (d.gps_permission_needed) {
+        sub.textContent = 'Cấp quyền Vị trí cho app Termux:API trên Mi 10S để dùng GPS thật';
+      } else {
+        sub.textContent = `${d.lat}, ${d.lon} · ${d.speed_kmh || 0} km/h`;
+      }
+      if (stopBtn) stopBtn.style.display = 'flex';
+    } else {
+      badge.textContent = 'Tắt';
+      title.textContent = 'Bản đồ đang tắt';
+      sub.textContent = 'Dùng GPS Mi 10S để chiếu bản đồ & chỉ đường lên robot';
+      if (stopBtn) stopBtn.style.display = 'none';
+    }
+  } catch (e) {}
+}
+setInterval(refreshMapStatus, 5000);
 
 /* Playlist & Library */
 async function playlistStart(shuffle){

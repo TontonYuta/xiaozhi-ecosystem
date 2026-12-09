@@ -927,9 +927,45 @@ def handle_voice_command(text: str) -> dict:
             "message": f"Pin robot hiện còn {pct}% ({chg_label}).",
         }
 
-    # 3. Media Stop (music + OLED/LCD video)
+    # 2b. Google Maps Mini Navigator (Mi 10S GPS -> Robot LCD :8891)
+    if any(k in low for k in ("tắt bản đồ", "đóng bản đồ", "dừng bản đồ", "tắt google map", "tắt map")):
+        import map_navigator
+        res = map_navigator.stop_map()
+        return {"ok": True, "intent": "map_stop", **res}
+
+    if any(k in low for k in ("phóng to bản đồ", "zoom to bản đồ", "zoom bản đồ to")):
+        import map_navigator
+        res = map_navigator.set_map_zoom(delta=1)
+        return {"intent": "map_zoom", **res}
+
+    if any(k in low for k in ("thu nhỏ bản đồ", "zoom nhỏ bản đồ", "zoom bản đồ nhỏ")):
+        import map_navigator
+        res = map_navigator.set_map_zoom(delta=-1)
+        return {"intent": "map_zoom", **res}
+
+    if any(k in low for k in ("chỉ đường", "dẫn đường", "mở bản đồ", "xem bản đồ", "bật bản đồ", "mở google map", "bật google map", "xem google map")):
+        import map_navigator
+        dest = ""
+        m_dest = re.search(r"(?:chỉ đường|dẫn đường)\s+(?:tới|đến|đi|ra|về)?\s*(.+)", raw, re.IGNORECASE)
+        if m_dest:
+            dest = m_dest.group(1).strip(" .?!,")
+        _, active_w, active_h = get_robot_stream_target(_LAST_ROBOT_IP)
+        res = map_navigator.start_map(
+            robot_ip=_LAST_ROBOT_IP,
+            screen_width=active_w or 284,
+            screen_height=active_h or 240,
+            destination=dest,
+        )
+        return {"intent": "map_start", **res}
+
+    # 3. Media Stop (music + OLED/LCD video + map)
     if any(k in low for k in ("dừng nhạc", "tắt nhạc", "ngừng nhạc", "tắt video", "dừng video", "ngừng video", "dừng phát", "tắt phát")):
         music_res = stop_everything()
+        try:
+            import map_navigator
+            map_navigator.stop_map()
+        except Exception:
+            pass
         video_res: dict = {"ok": True}
         try:
             import oled_proxy
@@ -2273,6 +2309,11 @@ class MusicHandler(BaseHTTPRequestHandler):
             trigger_restart_brain()
             return
         if path == "/api/oled_video":
+            try:
+                import map_navigator
+                map_navigator.stop_map()
+            except Exception:
+                pass
             import oled_proxy
             active_type, active_w, active_h = get_robot_stream_target(_LAST_ROBOT_IP)
             st, body = oled_proxy.start_oled_video_from_app(
@@ -2288,6 +2329,48 @@ class MusicHandler(BaseHTTPRequestHandler):
             import oled_proxy
             st, body = oled_proxy.stop_oled_video_from_app()
             self._send_json(body, st)
+            return
+        if path == "/api/map/start":
+            import map_navigator
+            payload = self._read_json_body()
+            ip = str(payload.get("robot_ip") or _LAST_ROBOT_IP or "").strip()
+            _, active_w, active_h = get_robot_stream_target(ip)
+            res = map_navigator.start_map(
+                robot_ip=ip,
+                screen_width=int(payload.get("screen_width") or active_w or 284),
+                screen_height=int(payload.get("screen_height") or active_h or 240),
+                zoom=int(payload.get("zoom") or map_navigator.DEFAULT_ZOOM),
+                destination=str(payload.get("destination") or ""),
+            )
+            self._send_json(res, 200 if res.get("ok") else 400)
+            return
+        if path == "/api/map/stop":
+            import map_navigator
+            self._send_json(map_navigator.stop_map(), 200)
+            return
+        if path == "/api/map/zoom":
+            import map_navigator
+            payload = self._read_json_body()
+            res = map_navigator.set_map_zoom(
+                delta=int(payload.get("delta") or 0),
+                zoom=payload.get("zoom"),
+            )
+            self._send_json(res, 200 if res.get("ok") else 400)
+            return
+        if path == "/api/map/location":
+            import map_navigator
+            payload = self._read_json_body()
+            if "lat" not in payload or "lon" not in payload:
+                self._send_json({"ok": False, "error": "Thiếu lat/lon"}, 400)
+                return
+            res = map_navigator.push_manual_location(
+                lat=float(payload["lat"]),
+                lon=float(payload["lon"]),
+                speed_kmh=float(payload.get("speed_kmh") or 0.0),
+                bearing=float(payload.get("bearing") or 0.0),
+                label=str(payload.get("label") or ""),
+            )
+            self._send_json(res, 200)
             return
         if path == "/api/pc_quick":
             import oled_proxy
@@ -2345,6 +2428,11 @@ class MusicHandler(BaseHTTPRequestHandler):
         if path == "/api/oled_status":
             import oled_proxy
             self._send_json(oled_proxy.get_oled_video_status(), 200)
+            return
+
+        if path == "/api/map/status":
+            import map_navigator
+            self._send_json(map_navigator.get_map_status(), 200)
             return
 
         if path == "/api/pc_status":
