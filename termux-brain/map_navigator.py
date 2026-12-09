@@ -272,33 +272,55 @@ def get_ip_location(timeout: float = 3.5) -> dict | None:
 
 
 def geocode_destination(query: str, near_lat: float, near_lon: float) -> dict | None:
-    """Resolve a Vietnamese place name to (lat, lon, display_name) via Nominatim."""
+    """Resolve a Vietnamese place name to the CLOSEST (lat, lon, name) via proximity-biased Nominatim."""
     q = str(query or "").strip()
     if not q:
         return None
-    params = urllib.parse.urlencode({
-        "q": q,
-        "format": "jsonv2",
-        "limit": 1,
-        "accept-language": "vi",
-        "viewbox": f"{near_lon - 0.5},{near_lat + 0.5},{near_lon + 0.5},{near_lat - 0.5}",
-    })
-    raw = _fetch_bytes(f"https://nominatim.openstreetmap.org/search?{params}", timeout=5.0)
-    if not raw:
+
+    def _query_nominatim(bounded: bool, radius_deg: float) -> list[dict]:
+        params_dict: dict[str, object] = {
+            "q": q,
+            "format": "jsonv2",
+            "limit": 8,
+            "accept-language": "vi",
+            "countrycodes": "vn",
+            "addressdetails": 1,
+        }
+        if bounded:
+            params_dict["viewbox"] = (
+                f"{near_lon - radius_deg},{near_lat + radius_deg},"
+                f"{near_lon + radius_deg},{near_lat - radius_deg}"
+            )
+            params_dict["bounded"] = 1
+        params = urllib.parse.urlencode(params_dict)
+        raw = _fetch_bytes(f"https://nominatim.openstreetmap.org/search?{params}", timeout=5.0)
+        if not raw:
+            return []
+        try:
+            items = json.loads(raw.decode("utf-8", errors="ignore"))
+            return items if isinstance(items, list) else []
+        except Exception:
+            return []
+
+    # 1) Prefer closest match within ~25 km of current GPS (fixes e.g. 'Nguyễn Trãi' -> Thanh Xuân, not 51km away!)
+    items = _query_nominatim(bounded=True, radius_deg=0.25)
+    # 2) Fallback: nationwide Vietnam search (for inter-province destinations like 'Sân bay Nội Bài', 'Hải Phòng')
+    if not items:
+        items = _query_nominatim(bounded=False, radius_deg=0.0)
+    if not items:
         return None
-    try:
-        items = json.loads(raw.decode("utf-8", errors="ignore"))
-        if items and isinstance(items, list):
-            first = items[0]
-            name = str(first.get("name") or first.get("display_name") or q).split(",")[0].strip()
-            return {
-                "lat": float(first["lat"]),
-                "lon": float(first["lon"]),
-                "name": name or q,
-            }
-    except Exception:
-        pass
-    return None
+
+    # Sort candidates by real Haversine distance to current GPS and pick the nearest
+    best = min(
+        items,
+        key=lambda it: haversine_m(near_lat, near_lon, float(it["lat"]), float(it["lon"])),
+    )
+    name = str(best.get("name") or best.get("display_name") or q).split(",")[0].strip()
+    return {
+        "lat": float(best["lat"]),
+        "lon": float(best["lon"]),
+        "name": name or q,
+    }
 
 
 def fetch_osrm_route(
