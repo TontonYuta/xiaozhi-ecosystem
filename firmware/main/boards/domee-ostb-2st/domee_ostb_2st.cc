@@ -223,42 +223,49 @@ private:
         return &font_vn_16;
     }
 
+    std::shared_ptr<EmojiCollection> otto_emojis_;
+
     // Built-in Otto Animated Robot Eye GIFs (powered by LcdDisplay::gif_controller_)
     void InitializeOttoEyeGifs() {
-        auto otto = std::make_shared<EmojiCollection>();
-        otto->AddEmoji("staticstate", new LvglRawImage((void*)staticstate.data, staticstate.data_size));
-        otto->AddEmoji("neutral",     new LvglRawImage((void*)staticstate.data, staticstate.data_size));
-        otto->AddEmoji("relaxed",     new LvglRawImage((void*)staticstate.data, staticstate.data_size));
-        otto->AddEmoji("sleepy",      new LvglRawImage((void*)staticstate.data, staticstate.data_size));
-        otto->AddEmoji("idle",        new LvglRawImage((void*)staticstate.data, staticstate.data_size));
+        otto_emojis_ = std::make_shared<EmojiCollection>();
+        otto_emojis_->AddEmoji("staticstate", new LvglRawImage((void*)staticstate.data, staticstate.data_size));
+        otto_emojis_->AddEmoji("neutral",     new LvglRawImage((void*)staticstate.data, staticstate.data_size));
+        otto_emojis_->AddEmoji("relaxed",     new LvglRawImage((void*)staticstate.data, staticstate.data_size));
+        otto_emojis_->AddEmoji("sleepy",      new LvglRawImage((void*)staticstate.data, staticstate.data_size));
+        otto_emojis_->AddEmoji("idle",        new LvglRawImage((void*)staticstate.data, staticstate.data_size));
 
-        otto->AddEmoji("happy",       new LvglRawImage((void*)happy.data, happy.data_size));
-        otto->AddEmoji("laughing",    new LvglRawImage((void*)happy.data, happy.data_size));
-        otto->AddEmoji("funny",       new LvglRawImage((void*)happy.data, happy.data_size));
-        otto->AddEmoji("loving",      new LvglRawImage((void*)happy.data, happy.data_size));
-        otto->AddEmoji("confident",   new LvglRawImage((void*)happy.data, happy.data_size));
-        otto->AddEmoji("winking",     new LvglRawImage((void*)happy.data, happy.data_size));
-        otto->AddEmoji("cool",        new LvglRawImage((void*)happy.data, happy.data_size));
-        otto->AddEmoji("delicious",   new LvglRawImage((void*)happy.data, happy.data_size));
-        otto->AddEmoji("kissy",       new LvglRawImage((void*)happy.data, happy.data_size));
-        otto->AddEmoji("silly",       new LvglRawImage((void*)happy.data, happy.data_size));
+        otto_emojis_->AddEmoji("happy",       new LvglRawImage((void*)happy.data, happy.data_size));
+        otto_emojis_->AddEmoji("laughing",    new LvglRawImage((void*)happy.data, happy.data_size));
+        otto_emojis_->AddEmoji("funny",       new LvglRawImage((void*)happy.data, happy.data_size));
+        otto_emojis_->AddEmoji("loving",      new LvglRawImage((void*)happy.data, happy.data_size));
+        otto_emojis_->AddEmoji("confident",   new LvglRawImage((void*)happy.data, happy.data_size));
+        otto_emojis_->AddEmoji("winking",     new LvglRawImage((void*)happy.data, happy.data_size));
+        otto_emojis_->AddEmoji("cool",        new LvglRawImage((void*)happy.data, happy.data_size));
+        otto_emojis_->AddEmoji("delicious",   new LvglRawImage((void*)happy.data, happy.data_size));
+        otto_emojis_->AddEmoji("kissy",       new LvglRawImage((void*)happy.data, happy.data_size));
+        otto_emojis_->AddEmoji("silly",       new LvglRawImage((void*)happy.data, happy.data_size));
 
-        otto->AddEmoji("sad",         new LvglRawImage((void*)sad.data, sad.data_size));
-        otto->AddEmoji("crying",      new LvglRawImage((void*)sad.data, sad.data_size));
-        otto->AddEmoji("anger",       new LvglRawImage((void*)anger.data, anger.data_size));
-        otto->AddEmoji("angry",       new LvglRawImage((void*)anger.data, anger.data_size));
-        otto->AddEmoji("scare",       new LvglRawImage((void*)scare.data, scare.data_size));
-        otto->AddEmoji("surprised",   new LvglRawImage((void*)scare.data, scare.data_size));
-        otto->AddEmoji("shocked",     new LvglRawImage((void*)scare.data, scare.data_size));
-        otto->AddEmoji("buxue",       new LvglRawImage((void*)buxue.data, buxue.data_size));
-        otto->AddEmoji("thinking",    new LvglRawImage((void*)buxue.data, buxue.data_size));
-        otto->AddEmoji("confused",    new LvglRawImage((void*)buxue.data, buxue.data_size));
-        otto->AddEmoji("embarrassed", new LvglRawImage((void*)buxue.data, buxue.data_size));
+        otto_emojis_->AddEmoji("sad",         new LvglRawImage((void*)sad.data, sad.data_size));
+        otto_emojis_->AddEmoji("crying",      new LvglRawImage((void*)sad.data, sad.data_size));
+        otto_emojis_->AddEmoji("anger",       new LvglRawImage((void*)anger.data, anger.data_size));
+        otto_emojis_->AddEmoji("angry",       new LvglRawImage((void*)anger.data, anger.data_size));
+        otto_emojis_->AddEmoji("scare",       new LvglRawImage((void*)scare.data, scare.data_size));
+        otto_emojis_->AddEmoji("surprised",   new LvglRawImage((void*)scare.data, scare.data_size));
+        otto_emojis_->AddEmoji("shocked",     new LvglRawImage((void*)scare.data, scare.data_size));
+        otto_emojis_->AddEmoji("buxue",       new LvglRawImage((void*)buxue.data, buxue.data_size));
+        otto_emojis_->AddEmoji("thinking",    new LvglRawImage((void*)buxue.data, buxue.data_size));
+        otto_emojis_->AddEmoji("confused",    new LvglRawImage((void*)buxue.data, buxue.data_size));
+        otto_emojis_->AddEmoji("embarrassed", new LvglRawImage((void*)buxue.data, buxue.data_size));
 
+        ApplyOttoToThemesLocked();
+    }
+
+    void ApplyOttoToThemesLocked() {
+        if (!otto_emojis_) return;
         auto& tm = LvglThemeManager::GetInstance();
-        if (auto* lt = tm.GetTheme("light")) lt->set_emoji_collection(otto);
-        if (auto* dt = tm.GetTheme("dark"))  dt->set_emoji_collection(otto);
-        if (auto* ct = static_cast<LvglTheme*>(current_theme_)) ct->set_emoji_collection(otto);
+        if (auto* lt = tm.GetTheme("light")) lt->set_emoji_collection(otto_emojis_);
+        if (auto* dt = tm.GetTheme("dark"))  dt->set_emoji_collection(otto_emojis_);
+        if (auto* ct = static_cast<LvglTheme*>(current_theme_)) ct->set_emoji_collection(otto_emojis_);
     }
 
     // Braun / TE HUD Chrome Elements
@@ -473,19 +480,22 @@ private:
         }
 
         if (chat_message_label_) {
-            lv_obj_set_width(chat_message_label_, 172);
-            lv_obj_set_style_max_height(chat_message_label_, 68, 0);
+            // Floating bottom overlay inside Left Stage so it NEVER gets pushed off-screen by 180x180 Otto GIF!
+            lv_obj_set_flag(chat_message_label_, LV_OBJ_FLAG_FLOATING, true);
+            lv_obj_set_width(chat_message_label_, 174);
+            lv_obj_set_style_max_height(chat_message_label_, 84, 0);
+            lv_obj_align(chat_message_label_, LV_ALIGN_BOTTOM_MID, 0, -4);
             lv_label_set_long_mode(chat_message_label_, LV_LABEL_LONG_DOT);
             lv_obj_set_style_text_font(chat_message_label_, GetTextFont(), 0);
             lv_obj_set_style_text_align(chat_message_label_, LV_TEXT_ALIGN_CENTER, 0);
             lv_obj_set_style_text_color(chat_message_label_, lv_color_hex(0xF3F2EE), 0);
             lv_obj_set_style_bg_color(chat_message_label_, lv_color_hex(0x14161B), 0);
-            lv_obj_set_style_bg_opa(chat_message_label_, LV_OPA_COVER, 0);
-            lv_obj_set_style_radius(chat_message_label_, 8, 0);
+            lv_obj_set_style_bg_opa(chat_message_label_, LV_OPA_90, 0);
+            lv_obj_set_style_radius(chat_message_label_, 10, 0);
             lv_obj_set_style_pad_hor(chat_message_label_, 8, 0);
-            lv_obj_set_style_pad_ver(chat_message_label_, 5, 0);
+            lv_obj_set_style_pad_ver(chat_message_label_, 6, 0);
             lv_obj_set_style_border_width(chat_message_label_, 1, 0);
-            lv_obj_set_style_border_color(chat_message_label_, lv_color_hex(0x2A2F3A), 0);
+            lv_obj_set_style_border_color(chat_message_label_, lv_color_hex(0x334155), 0);
             lv_obj_set_flag(chat_message_label_, LV_OBJ_FLAG_HIDDEN, true);  // ZERO empty dark box at idle
         }
 
@@ -1559,12 +1569,49 @@ public:
         return video_active_.load();
     }
 
+    void SetTheme(Theme* theme) override {
+        SpiLcdDisplay::SetTheme(theme);
+        DisplayLockGuard lock(this);
+        // Re-assert Otto eye GIFs & Braun Left Stage styling after Assets::Apply() reloads themes
+        ApplyOttoToThemesLocked();
+        if (container_) {
+            lv_obj_set_style_bg_color(container_, lv_color_hex(0x121316), 0);
+        }
+        if (content_) {
+            lv_obj_set_style_bg_color(content_, lv_color_hex(0x000000), 0);
+        }
+        if (chat_message_label_) {
+            lv_obj_set_style_text_font(chat_message_label_, GetTextFont(), 0);
+            lv_obj_set_style_text_color(chat_message_label_, lv_color_hex(0xF3F2EE), 0);
+        }
+        if (emoji_image_) {
+            lv_image_set_scale(emoji_image_, 192);
+        }
+    }
+
+    void SetEmotion(const char* emotion) override {
+        {
+            DisplayLockGuard lock(this);
+            // Guarantee Otto eye GIFs are active even after Assets::Apply() overwrote emoji_collection!
+            ApplyOttoToThemesLocked();
+            if (emoji_image_) {
+                lv_image_set_scale(emoji_image_, 192);
+            }
+        }
+        SpiLcdDisplay::SetEmotion(emotion);
+    }
+
     void SetChatMessage(const char* role, const char* content) override {
         SpiLcdDisplay::SetChatMessage(role, content);
         DisplayLockGuard lock(this);
         if (chat_message_label_ && lv_obj_is_valid(chat_message_label_)) {
             bool empty = (content == nullptr || content[0] == '\0');
+            lv_obj_set_style_text_font(chat_message_label_, GetTextFont(), 0);
             lv_obj_set_flag(chat_message_label_, LV_OBJ_FLAG_HIDDEN, empty);
+            if (!empty) {
+                lv_obj_align(chat_message_label_, LV_ALIGN_BOTTOM_MID, 0, -4);
+                lv_obj_move_foreground(chat_message_label_);
+            }
         }
     }
 
