@@ -1899,16 +1899,13 @@ public:
             return;
         }
 
-        // First frame: pause LVGL refresh timer & clear full LCD to pure black #000000
+        // First frame: globally freeze LVGL via lvgl_port_stop() so MusicVisualizer/HUD can NEVER contend on SPI
         if (first_frame) {
             if (lvgl_port_lock(200)) {
                 if (gif_controller_ && gif_controller_->IsPlaying()) {
                     gif_controller_->Pause();
                 }
-                if (display_) {
-                    lv_timer_t* rt = lv_display_get_refr_timer(display_);
-                    if (rt) lv_timer_pause(rt);
-                }
+                lvgl_port_stop();
                 lvgl_port_unlock();
             }
             vTaskDelay(pdMS_TO_TICKS(30));
@@ -1968,9 +1965,8 @@ public:
         if (!video_active_.exchange(false)) return;
         video_w_ = video_h_ = 0;
         if (lvgl_port_lock(200)) {
+            lvgl_port_resume();
             if (display_) {
-                lv_timer_t* rt = lv_display_get_refr_timer(display_);
-                if (rt) lv_timer_resume(rt);
                 lv_obj_invalidate(lv_screen_active());
             }
             if (gif_controller_ && !gif_controller_->IsPlaying()) {
