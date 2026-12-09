@@ -53,6 +53,74 @@ MAX_CACHE_BYTES = 200 * 1024 * 1024  # 200 MB
 _STATE_LOCK = threading.Lock()
 _ACTIVE_SESSION: "_LocalStreamSession | None" = None
 
+URL_CACHE_TTL_S = 900.0  # 15-minute in-memory TTL cache for resolved stream URLs
+URL_CACHE_MAX_ENTRIES = 64
+_URL_CACHE_LOCK = threading.Lock()
+# Maps (normalized_query, mode) -> (expires_at_monotonic, (video_url, audio_url, title))
+_URL_CACHE: dict[tuple[str, str], tuple[float, tuple[str, str, str]]] = {}
+
+
+def _normalize_url_cache_key(query: str, mode: str = "sync") -> tuple[str, str]:
+    raw = str(query or "").strip()
+    yt_id = _extract_yt_id(raw)
+    if yt_id:
+        norm_q = f"yt:{yt_id}"
+    elif raw.startswith(("http://", "https://")):
+        norm_q = raw
+    else:
+        norm_q = " ".join(raw.lower().split())
+    return norm_q, str(mode or "sync").strip().lower()
+
+
+def get_cached_resolved_url(
+    query: str,
+    mode: str = "sync",
+    now: float | None = None,
+) -> tuple[str, str, str] | None:
+    """Return cached (video_url, audio_url, title) if present and unexpired, else None."""
+    key = _normalize_url_cache_key(query, mode)
+    ts = time.monotonic() if now is None else float(now)
+    with _URL_CACHE_LOCK:
+        entry = _URL_CACHE.get(key)
+        if entry is None:
+            return None
+        expires_at, value = entry
+        if ts >= expires_at:
+            _URL_CACHE.pop(key, None)
+            return None
+        return value
+
+
+def set_cached_resolved_url(
+    query: str,
+    video_url: str,
+    audio_url: str,
+    title: str = "",
+    mode: str = "sync",
+    ttl_s: float = URL_CACHE_TTL_S,
+    now: float | None = None,
+) -> None:
+    """Store resolved (video_url, audio_url, title) in the bounded TTL cache."""
+    key = _normalize_url_cache_key(query, mode)
+    ts = time.monotonic() if now is None else float(now)
+    expires_at = ts + max(0.0, float(ttl_s))
+    with _URL_CACHE_LOCK:
+        # Evict expired entries first
+        expired = [k for k, (exp, _) in _URL_CACHE.items() if ts >= exp]
+        for k in expired:
+            _URL_CACHE.pop(k, None)
+        # Enforce max entry cap (evict earliest-expiring entry)
+        if key not in _URL_CACHE and len(_URL_CACHE) >= URL_CACHE_MAX_ENTRIES:
+            oldest_key = min(_URL_CACHE.items(), key=lambda item: item[1][0])[0]
+            _URL_CACHE.pop(oldest_key, None)
+        _URL_CACHE[key] = (expires_at, (str(video_url), str(audio_url), str(title)))
+
+
+def clear_url_cache() -> None:
+    """Clear all entries from the in-memory URL resolution cache."""
+    with _URL_CACHE_LOCK:
+        _URL_CACHE.clear()
+
 
 def prune_cache(cache_dir: str = CACHE_DIR, max_bytes: int = MAX_CACHE_BYTES) -> int:
     """Enforce LRU cache cap (default 200 MB) by removing oldest files first.
@@ -280,8 +348,10 @@ def build_ffmpeg_cmd(
 
     cmd = [
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-        "-analyzeduration", "400000", "-probesize", "256k",
-        "-fflags", "+nobuffer",
+        "-fflags", "nobuffer",
+        "-flags", "low_delay",
+        "-probesize", "65536",
+        "-analyzeduration", "500000",
         "-i", ff_in,
     ]
     if need_video:
@@ -383,20 +453,74 @@ def build_ffmpeg_cmd(
     return cmd
 
 
+def _select_ytdlp_format(mode: str) -> str:
+    # Format 18 (360p H.264+AAC muxed MP4) streams cleanly with zero merging
+    if mode == "audio":
+        return "bestaudio[abr<=128]/bestaudio/best"
+    if mode == "video":
+        return "worstvideo[height>=144][ext=mp4]/18/best[height<=360]/best"
+    return "18/best[height<=360][ext=mp4]/best[height<=360]/worst[height>=144]/best"
+
+
 def _build_ytdlp_cmd(query: str, mode: str) -> list[str]:
     target = query if query.startswith(("http://", "https://")) else f"ytsearch1:{query}"
-    # Format 18 (360p H.264+AAC muxed MP4) streams cleanly to pipe:0 with zero merging
-    if mode == "audio":
-        fmt = "bestaudio[abr<=128]/bestaudio/best"
-    elif mode == "video":
-        fmt = "worstvideo[height>=144][ext=mp4]/18/best[height<=360]/best"
-    else:
-        fmt = "18/best[height<=360][ext=mp4]/best[height<=360]/worst[height>=144]/best"
-    cmd = ["yt-dlp", "--force-ipv4", "--socket-timeout", "8", "--no-playlist", "--quiet", "--no-warnings"]
+    fmt = _select_ytdlp_format(mode)
+    cmd = ["yt-dlp", "--force-ipv4", "--no-playlist", "--no-warnings", "--socket-timeout", "8", "--quiet"]
     if shutil.which("node"):
         cmd += ["--js-runtimes", "node", "--remote-components", "ejs:github"]
     cmd += ["-f", fmt, "-o", "-", target]
     return cmd
+
+
+def _build_ytdlp_resolve_cmd(query: str, mode: str) -> list[str]:
+    target = query if query.startswith(("http://", "https://")) else f"ytsearch1:{query}"
+    fmt = _select_ytdlp_format(mode)
+    cmd = [
+        "yt-dlp",
+        "--force-ipv4",
+        "--no-playlist",
+        "--no-warnings",
+        "--socket-timeout",
+        "8",
+        "--quiet",
+    ]
+    if shutil.which("node"):
+        cmd += ["--js-runtimes", "node", "--remote-components", "ejs:github"]
+    cmd += ["-f", fmt, "--print", "%(title)s", "--get-url", target]
+    return cmd
+
+
+def resolve_media_url(
+    query: str,
+    mode: str = "sync",
+    timeout: float = 15.0,
+) -> tuple[str, str, str] | None:
+    """Resolve and cache direct (video_url, audio_url, title) via yt-dlp with a 15-min TTL."""
+    cached = get_cached_resolved_url(query, mode)
+    if cached is not None:
+        return cached
+    try:
+        proc = subprocess.run(
+            _build_ytdlp_resolve_cmd(query, mode),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return None
+        lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
+        urls = [ln for ln in lines if ln.startswith(("http://", "https://"))]
+        if not urls:
+            return None
+        non_urls = [ln for ln in lines if not ln.startswith(("http://", "https://"))]
+        title = non_urls[0] if non_urls else ""
+        video_url = urls[0]
+        audio_url = urls[1] if len(urls) > 1 else urls[0]
+        set_cached_resolved_url(query, video_url, audio_url, title, mode=mode)
+        return video_url, audio_url, title
+    except Exception:
+        return None
 
 
 def _tee_stream_to_cache(
@@ -703,6 +827,7 @@ class _LocalStreamSession:
         try:
             sock = socket.create_connection((self.robot_ip, LCD_TCP_PORT), timeout=4.0)
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
             sock.settimeout(4.0)
             with self._lcd_sock_lock:
                 self._lcd_sock = sock
@@ -772,13 +897,30 @@ class _LocalStreamSession:
                 ff_in = cached_mp4
                 ff_stdin = None
             else:
-                self._ytdlp_proc = subprocess.Popen(
-                    _build_ytdlp_cmd(self.query, self.mode),
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                )
-                ff_in = "pipe:0"
-                ff_stdin = subprocess.PIPE if tee_tmp_path else self._ytdlp_proc.stdout
+                resolved = resolve_media_url(self.query, self.mode)
+                direct_url = ""
+                if resolved is not None:
+                    v_url, a_url, _ = resolved
+                    if self.mode == "audio":
+                        direct_url = a_url
+                    elif self.mode == "video":
+                        direct_url = v_url
+                    elif v_url == a_url:
+                        direct_url = v_url
+
+                if direct_url.startswith(("http://", "https://")):
+                    # Direct CDN URL (instant <1.5s start on TTL cache hit, no yt-dlp pipe overhead)
+                    ff_in = direct_url
+                    ff_stdin = None
+                    tee_tmp_path = ""
+                else:
+                    self._ytdlp_proc = subprocess.Popen(
+                        _build_ytdlp_cmd(self.query, self.mode),
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    ff_in = "pipe:0"
+                    ff_stdin = subprocess.PIPE if tee_tmp_path else self._ytdlp_proc.stdout
 
             ff_cmd = build_ffmpeg_cmd(
                 ff_in=ff_in,

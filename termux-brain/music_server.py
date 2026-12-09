@@ -123,13 +123,25 @@ def _is_bridge_running() -> bool:
         return False
 
 
-_ROBOT_HTTP_LOCK = threading.Lock()
+_ROBOT_LOCKS_GUARD = threading.Lock()
+_ROBOT_IP_LOCKS: dict[str, threading.Lock] = {}
 _ROBOT_STATE_LOCK = threading.Lock()
 _ROBOT_EPOCH: int = 0
 _ROBOT_CONN: http.client.HTTPConnection | None = None
 _ROBOT_CONN_IP: str = ""
 _ROBOT_CACHE_DATA: dict | None = None
 _ROBOT_CACHE_TS: float = 0.0
+
+
+def _get_robot_lock(ip: str) -> threading.Lock:
+    """Return a dedicated per-IP lock so an offline robot never blocks an online robot."""
+    key = str(ip or "").strip()
+    with _ROBOT_LOCKS_GUARD:
+        lock = _ROBOT_IP_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _ROBOT_IP_LOCKS[key] = lock
+        return lock
 
 
 def _close_robot_conn() -> None:
@@ -143,16 +155,31 @@ def _close_robot_conn() -> None:
     _ROBOT_CONN_IP = ""
 
 
-def _robot_request(ip: str, method: str, path: str, body_bytes: bytes | None = None, timeout: float = 2.5) -> tuple[int, str]:
-    """Serialized short-lived HTTP client for ESP32-S3 (never holds idle httpd sockets open)."""
+def _robot_request(
+    ip: str,
+    method: str,
+    path: str,
+    body_bytes: bytes | None = None,
+    timeout: float = 2.5,
+    retries: int | None = None,
+) -> tuple[int, str]:
+    """Per-IP serialized short-lived HTTP client for ESP32-S3 (never holds idle httpd sockets open)."""
     headers = {"Connection": "close"}
     if body_bytes is not None:
         headers["Content-Type"] = "application/json"
         headers["Content-Length"] = str(len(body_bytes))
 
-    with _ROBOT_HTTP_LOCK:
+    if retries is None:
+        # Fast fail for read-only GET /api/status polls (no 0.2s retry sleep);
+        # keep retries=2 for mutating POST /api/control commands.
+        attempts = 1 if (method.upper() == "GET" and path == "/api/status") else 2
+    else:
+        attempts = max(1, int(retries))
+
+    ip_lock = _get_robot_lock(ip)
+    with ip_lock:
         last_exc: Exception | None = None
-        for attempt in range(2):
+        for attempt in range(attempts):
             conn = None
             try:
                 conn = http.client.HTTPConnection(ip, 80, timeout=timeout)
@@ -162,7 +189,7 @@ def _robot_request(ip: str, method: str, path: str, body_bytes: bytes | None = N
                 return resp.status, text
             except Exception as exc:
                 last_exc = exc
-                if attempt == 0:
+                if attempt + 1 < attempts:
                     time.sleep(0.2)
             finally:
                 if conn is not None:

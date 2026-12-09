@@ -12,6 +12,7 @@
 #include "backlight.h"
 
 #include <wifi_station.h>
+#include <esp_wifi.h>
 #include <esp_log.h>
 #include <esp_lcd_panel_vendor.h>
 #include <esp_lcd_panel_io.h>
@@ -326,6 +327,12 @@ private:
     BatteryGaugeWidget hud_bat_gauge_;
     lv_obj_t* hud_bat_pct_      = nullptr;
     lv_timer_t* hud_timer_      = nullptr;
+    int last_hud_hh_            = -1;
+    int last_hud_mm_            = -1;
+    int last_hud_mday_          = -1;
+    int last_hud_bars_          = -1;
+    int last_hud_pct_           = -1;
+    int last_hud_chg_           = -1;
 
     // Floating Notification Toast Pill (top layer)
     lv_obj_t* notif_pill_       = nullptr;
@@ -646,32 +653,43 @@ private:
         localtime_r(&now, &ti);
         if (ti.tm_year >= 120) {
             char b[32];
-            if (hud_hh_lbl_ && lv_obj_is_valid(hud_hh_lbl_)) {
+            if (ti.tm_hour != last_hud_hh_ && hud_hh_lbl_ && lv_obj_is_valid(hud_hh_lbl_)) {
                 snprintf(b, sizeof(b), "%02d", ti.tm_hour);
                 lv_label_set_text(hud_hh_lbl_, b);
+                last_hud_hh_ = ti.tm_hour;
             }
-            if (hud_mm_lbl_ && lv_obj_is_valid(hud_mm_lbl_)) {
+            if (ti.tm_min != last_hud_mm_ && hud_mm_lbl_ && lv_obj_is_valid(hud_mm_lbl_)) {
                 snprintf(b, sizeof(b), "%02d", ti.tm_min);
                 lv_label_set_text(hud_mm_lbl_, b);
+                last_hud_mm_ = ti.tm_min;
             }
-            if (hud_date_lbl_ && lv_obj_is_valid(hud_date_lbl_)) {
+            if (ti.tm_mday != last_hud_mday_ && hud_date_lbl_ && lv_obj_is_valid(hud_date_lbl_)) {
                 snprintf(b, sizeof(b), "%s %02d/%02d", VnWeekday(ti.tm_wday), ti.tm_mday, ti.tm_mon + 1);
                 lv_label_set_text(hud_date_lbl_, b);
+                last_hud_mday_ = ti.tm_mday;
             }
         }
         int bars = GetWifiBars();
-        hud_wifi_bars_.Update(bars, bars >= 3 ? lv_color_hex(0x22C55E) : lv_color_hex(0xF3F2EE));
+        if (bars != last_hud_bars_) {
+            hud_wifi_bars_.Update(bars, bars >= 3 ? lv_color_hex(0x22C55E) : lv_color_hex(0xF3F2EE));
+            last_hud_bars_ = bars;
+        }
 
         int pct = bat_pct_.load();
         bool chg = bat_chg_.load();
-        hud_bat_gauge_.Update(pct, chg);
-        if (hud_bat_pct_ && lv_obj_is_valid(hud_bat_pct_)) {
-            char pb[12];
-            snprintf(pb, sizeof(pb), "%s%d%%", chg ? "+" : "", pct);
-            lv_label_set_text(hud_bat_pct_, pb);
-            lv_color_t txt_col = chg ? lv_color_hex(0x22C55E)
-                               : (pct <= 20 ? lv_color_hex(0xEF4444) : lv_color_hex(0xF3F2EE));
-            lv_obj_set_style_text_color(hud_bat_pct_, txt_col, 0);
+        int chg_i = chg ? 1 : 0;
+        if (pct != last_hud_pct_ || chg_i != last_hud_chg_) {
+            hud_bat_gauge_.Update(pct, chg);
+            if (hud_bat_pct_ && lv_obj_is_valid(hud_bat_pct_)) {
+                char pb[12];
+                snprintf(pb, sizeof(pb), "%s%d%%", chg ? "+" : "", pct);
+                lv_label_set_text(hud_bat_pct_, pb);
+                lv_color_t txt_col = chg ? lv_color_hex(0x22C55E)
+                                   : (pct <= 20 ? lv_color_hex(0xEF4444) : lv_color_hex(0xF3F2EE));
+                lv_obj_set_style_text_color(hud_bat_pct_, txt_col, 0);
+            }
+            last_hud_pct_ = pct;
+            last_hud_chg_ = chg_i;
         }
     }
 
@@ -1814,7 +1832,10 @@ public:
             ESP_LOGI(TAG, "First MJPEG video frame rendered: %dx%d (%u bytes)", out_img.width, out_img.height, static_cast<unsigned>(jpeg_len));
         }
 
-        if (lvgl_port_lock(100)) {
+        if (lvgl_port_lock(30)) {
+            if (gif_controller_ && gif_controller_->IsPlaying()) {
+                gif_controller_->Pause();
+            }
             if (!video_backdrop_ || !lv_obj_is_valid(video_backdrop_)) {
                 video_backdrop_ = lv_obj_create(lv_layer_top());
                 lv_obj_remove_style_all(video_backdrop_);
@@ -1854,6 +1875,9 @@ public:
         video_backdrop_ = nullptr;
         video_canvas_ = nullptr;
         video_w_ = video_h_ = 0;
+        if (gif_controller_ && !gif_controller_->IsPlaying()) {
+            gif_controller_->Resume();
+        }
     }
 };
 
@@ -2117,8 +2141,10 @@ private:
                     vTaskDelay(pdMS_TO_TICKS(100));
                     continue;
                 }
-                struct timeval tv = { .tv_sec = 5, .tv_usec = 0 };
+                struct timeval tv = { .tv_sec = 2, .tv_usec = 0 };
                 setsockopt(cli, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+                int rcvbuf = 65536;
+                setsockopt(cli, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
                 int nodelay = 1;
                 setsockopt(cli, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
 
@@ -2141,7 +2167,7 @@ private:
                 disp->StopVideo();
                 close(cli);
             }
-        }, "mjpeg_rx", 8192, display_, 3, nullptr, 1);
+        }, "mjpeg_rx", 8192, display_, 4, nullptr, 1);
     }
 
 public:
@@ -2159,6 +2185,7 @@ public:
 
     virtual void StartNetwork() override {
         WifiBoard::StartNetwork();
+        esp_wifi_set_ps(WIFI_PS_NONE);
         StartVideoReceiver();
     }
 
