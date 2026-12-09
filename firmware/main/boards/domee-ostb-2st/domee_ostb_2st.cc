@@ -428,7 +428,7 @@ private:
         // Stacked HH over MM (montserrat_28: Paper White HH, Signal Orange MM)
         hud_hh_lbl_ = lv_label_create(hud_right_strip_);
         lv_label_set_text(hud_hh_lbl_, "--");
-        lv_obj_set_pos(hud_hh_lbl_, 0, 10);
+        lv_obj_set_pos(hud_hh_lbl_, 0, 8);
         lv_obj_set_width(hud_hh_lbl_, 70);
         lv_obj_set_style_text_align(hud_hh_lbl_, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_color(hud_hh_lbl_, lv_color_hex(0xF3F2EE), 0);
@@ -436,7 +436,7 @@ private:
 
         hud_mm_lbl_ = lv_label_create(hud_right_strip_);
         lv_label_set_text(hud_mm_lbl_, "--");
-        lv_obj_set_pos(hud_mm_lbl_, 0, 40);
+        lv_obj_set_pos(hud_mm_lbl_, 0, 42);
         lv_obj_set_width(hud_mm_lbl_, 70);
         lv_obj_set_style_text_align(hud_mm_lbl_, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_color(hud_mm_lbl_, lv_color_hex(0xFF4D00), 0);
@@ -1468,8 +1468,17 @@ public:
         SpiLcdDisplay::SetStatus(status);
         DisplayLockGuard lock(this);
         if (hud_status_lbl_ && lv_obj_is_valid(hud_status_lbl_) && status) {
-            lv_label_set_text(hud_status_lbl_, status);
-            std::string st(status);
+            // LvglDisplay::UpdateStatusBar() pushes "HH:MM  " into SetStatus() every 10s when idle;
+            // keep "Sẵn sàng" on Left Stage so time is NEVER duplicated next to Right Instrument Strip!
+            bool is_clock_str = (strlen(status) >= 5 &&
+                                 status[0] >= '0' && status[0] <= '9' &&
+                                 status[1] >= '0' && status[1] <= '9' &&
+                                 status[2] == ':' &&
+                                 status[3] >= '0' && status[3] <= '9' &&
+                                 status[4] >= '0' && status[4] <= '9');
+            const char* display_txt = is_clock_str ? "Sẵn sàng" : status;
+            lv_label_set_text(hud_status_lbl_, display_txt);
+            std::string st(display_txt);
             if (st.find("nghe") != std::string::npos || st.find("Listening") != std::string::npos) {
                 ApplyStateAccent(lv_color_hex(0x22C55E), "MIC"); // Emerald Listening
             } else if (st.find("nói") != std::string::npos || st.find("Speaking") != std::string::npos) {
