@@ -71,8 +71,8 @@ def test_build_ffmpeg_cmd_sync_and_invert():
 
     af_idx = cmd.index("-af")
     assert cmd[af_idx + 1] == oled_local_worker.ANTI_CRACKLE_AF
-    assert "highpass=f=160" in cmd[af_idx + 1]
-    assert "alimiter=limit=0.85" in cmd[af_idx + 1]
+    assert "highpass=f=200" in cmd[af_idx + 1]
+    assert "alimiter=limit=0.78" in cmd[af_idx + 1]
     assert "/tmp/test.mp3" in cmd
 
 

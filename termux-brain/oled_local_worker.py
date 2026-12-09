@@ -35,17 +35,17 @@ UDP_PORT = 8890
 LCD_TCP_PORT = 8891
 LCD_SIZE = 240
 LCD_FPS = 10
-LCD_WIDE_FPS = 20  # Direct-DMA + ESP32-S3 SIMD esp_new_jpeg (Domee 284x240)
+LCD_WIDE_FPS = 15  # Sweet spot for full-screen 280x240 Direct-DMA SIMD: smooth video + >30% Wi-Fi/CPU headroom for crackle-free 96k audio!
 MAGIC_FRAME = b"XZV1"
 MAGIC_STOP = b"XZV0"
 MAGIC_MJPG = b"MJPG"
 MAGIC_MJPG_STOP = b"STOP"
 
 ANTI_CRACKLE_AF = (
-    "highpass=f=160,lowpass=f=9500,equalizer=f=320:t=q:w=1.2:g=1.5,"
-    "equalizer=f=2600:t=q:w=1.4:g=1.5,volume=-2dB,alimiter=limit=0.85:attack=5:release=50"
+    "highpass=f=200,lowpass=f=10000,equalizer=f=2600:t=q:w=1.4:g=1.2,"
+    "volume=-3dB,alimiter=limit=0.78:attack=5:release=50"
 )
-PREBUFFER_BYTES = 12 * 1024  # 12 KB (~1.5s of 64kbps mono MP3 for instant startup)
+PREBUFFER_BYTES = 32 * 1024  # 32 KB (~2.6s of 96kbps mono MP3 to eliminate Wi-Fi/CPU audio underruns)
 DEFAULT_FPS = 18
 DEFAULT_CONTRAST = 1.35
 DEFAULT_PRESET = "detail"  # "detail" (Floyd-Steinberg dither) or "anime" (crisp edges)
@@ -444,11 +444,11 @@ def build_ffmpeg_cmd(
             "-af",
             ANTI_CRACKLE_AF,
             "-ar",
-            "24000",
+            "44100",
             "-ac",
             "1",
             "-b:a",
-            "64k",
+            "96k",
             "-write_xing",
             "0",
             "-id3v2_version",
