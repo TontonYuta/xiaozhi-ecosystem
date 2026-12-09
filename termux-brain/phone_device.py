@@ -363,83 +363,116 @@ def phone_utility(arguments: dict[str, Any], runner=run_termux_cmd) -> str:
     if action == "open_app":
         app_key = (target or text).strip().lower()
         if not app_key:
-            return "Chưa nói tên ứng dụng cần mở (VD: youtube, zalo, facebook, messenger, tiktok, maps, chrome, spotify, gmail, camera, settings)."
-        app_map: dict[str, tuple[str, list[list[str]]]] = {
-            "youtube": ("YouTube", [
-                ["am", "start", "--user", "0", "-n", "com.google.android.youtube/com.google.android.apps.youtube.app.WatchWhileActivity"],
-                ["am", "start", "--user", "0", "-n", "app.revanced.android.youtube/com.google.android.apps.youtube.app.WatchWhileActivity"],
-                ["am", "start", "--user", "0", "-a", "android.intent.action.VIEW", "-d", "https://www.youtube.com"],
-            ]),
-            "zalo": ("Zalo", [
-                ["am", "start", "--user", "0", "-n", "com.zing.zalo/.ui.ZaloLauncherActivity"],
-                ["am", "start", "--user", "0", "-a", "android.intent.action.VIEW", "-d", "https://zalo.me"],
-            ]),
-            "facebook": ("Facebook", [
-                ["am", "start", "--user", "0", "-a", "android.intent.action.VIEW", "-d", "https://www.facebook.com", "-p", "com.facebook.katana"],
-                ["am", "start", "--user", "0", "-a", "android.intent.action.VIEW", "-d", "https://www.facebook.com"],
-            ]),
-            "messenger": ("Messenger", [
-                ["am", "start", "--user", "0", "-n", "com.facebook.orca/.auth.StartScreenActivity"],
-                ["am", "start", "--user", "0", "-a", "android.intent.action.VIEW", "-d", "https://m.me"],
-            ]),
-            "tiktok": ("TikTok", [
-                ["am", "start", "--user", "0", "-a", "android.intent.action.VIEW", "-d", "https://www.tiktok.com", "-p", "com.ss.android.ugc.trill"],
-                ["am", "start", "--user", "0", "-a", "android.intent.action.VIEW", "-d", "https://www.tiktok.com"],
-            ]),
-            "maps": ("Google Maps", [
-                ["am", "start", "--user", "0", "-a", "android.intent.action.VIEW", "-d", "geo:0,0", "-p", "com.google.android.apps.maps"],
-                ["am", "start", "--user", "0", "-a", "android.intent.action.VIEW", "-d", "https://maps.google.com"],
-            ]),
-            "google maps": ("Google Maps", [
-                ["am", "start", "--user", "0", "-a", "android.intent.action.VIEW", "-d", "geo:0,0", "-p", "com.google.android.apps.maps"],
-                ["am", "start", "--user", "0", "-a", "android.intent.action.VIEW", "-d", "https://maps.google.com"],
-            ]),
-            "bản đồ": ("Google Maps", [
-                ["am", "start", "--user", "0", "-a", "android.intent.action.VIEW", "-d", "geo:0,0", "-p", "com.google.android.apps.maps"],
-            ]),
-            "chrome": ("Chrome", [
-                ["am", "start", "--user", "0", "-a", "android.intent.action.VIEW", "-d", "https://www.google.com", "-p", "com.android.chrome"],
-            ]),
-            "spotify": ("Spotify", [
-                ["am", "start", "--user", "0", "-a", "android.intent.action.VIEW", "-d", "https://open.spotify.com", "-p", "com.spotify.music"],
-                ["am", "start", "--user", "0", "-a", "android.intent.action.VIEW", "-d", "https://open.spotify.com"],
-            ]),
-            "gmail": ("Gmail", [
-                ["am", "start", "--user", "0", "-n", "com.google.android.gm/.ConversationListActivityGmail"],
-            ]),
-            "camera": ("Camera", [
-                ["am", "start", "--user", "0", "-a", "android.media.action.STILL_IMAGE_CAMERA"],
-            ]),
-            "máy ảnh": ("Camera", [
-                ["am", "start", "--user", "0", "-a", "android.media.action.STILL_IMAGE_CAMERA"],
-            ]),
-            "settings": ("Cài đặt", [
-                ["am", "start", "--user", "0", "-a", "android.settings.SETTINGS"],
-            ]),
-            "cài đặt": ("Cài đặt", [
-                ["am", "start", "--user", "0", "-a", "android.settings.SETTINGS"],
-            ]),
-        }
-        chosen = None
-        for k, val in app_map.items():
-            if k in app_key:
-                chosen = val
-                break
-        if not chosen:
-            return f"Chưa hỗ trợ mở nhanh ứng dụng '{app_key}'. Hỗ trợ: YouTube, Zalo, Facebook, Messenger, TikTok, Maps, Chrome, Spotify, Gmail, Camera, Cài đặt."
-        label, cmds = chosen
-        last_err = ""
-        for cmd in cmds:
-            rc, out = runner(cmd, timeout=4)
-            if rc == 0 and "Error:" not in out and "Exception" not in out:
-                return f"Đã mở {label} trên điện thoại {dev}."
-            last_err = out
-        return f"Không mở được {label} trên điện thoại: {last_err}"
+            return "Chưa nói tên ứng dụng cần mở (VD: youtube, zalo, facebook, messenger, tiktok, maps, chrome, spotify, gmail, telegram, shopee, grab, camera, settings)."
+        return _open_android_app(app_key, dev, runner=runner)
 
     return (
         "Hành động phone_utility không hợp lệ. Hỗ trợ: device_health, silent_mode, brightness, "
         "open_app, open_url, read_clipboard, copy_clipboard, wifi_info, send_notification, toast, vibrate."
     )
+
+
+_PKG_CACHE: tuple[float, list[str]] = (0.0, [])
+
+# (aliases, display_label, package_match_rules, exclude_substrs, fallback_url)
+_APP_CATALOG: list[tuple[tuple[str, ...], str, list[str], list[str], str | None]] = [
+    (("youtube music", "yt music"), "YouTube Music", ["youtube.music"], [], "https://music.youtube.com"),
+    (("youtube", "ytb"), "YouTube", ["com.google.android.youtube", "android.youtube", "youtube"], ["music"], "https://www.youtube.com"),
+    (("zalopay", "zalo pay"), "ZaloPay", ["zalopay"], [], None),
+    (("zalo",), "Zalo", ["com.zing.zalo"], ["zalopay"], "https://zalo.me"),
+    (("messenger",), "Messenger", ["com.facebook.orca"], [], "https://m.me"),
+    (("facebook", "fb"), "Facebook", ["com.facebook.katana", "com.facebook.lite"], [], "https://www.facebook.com"),
+    (("tiktok",), "TikTok", ["com.ss.android.ugc.trill", "com.zhiliaoapp.musically"], [], "https://www.tiktok.com"),
+    (("google maps", "bản đồ", "maps"), "Google Maps", ["com.google.android.apps.maps"], [], "https://maps.google.com"),
+    (("chrome", "trình duyệt"), "Chrome", ["com.android.chrome"], [], "https://www.google.com"),
+    (("gmail", "email"), "Gmail", ["com.google.android.gm"], [], None),
+    (("telegram",), "Telegram", ["org.telegram.messenger", "telegram"], [], None),
+    (("spotify",), "Spotify", ["com.spotify.music"], [], "https://open.spotify.com"),
+    (("shopee",), "Shopee", ["com.shopee.vn", "shopee"], ["spx"], None),
+    (("grab",), "Grab", ["com.grabtaxi.passenger", "grab"], [], None),
+    (("camera", "máy ảnh"), "Camera", ["com.android.camera"], ["tools", "extensions"], None),
+]
+
+
+def _list_installed_packages(runner=run_termux_cmd) -> list[str]:
+    global _PKG_CACHE
+    now = time.time()
+    if runner is run_termux_cmd and _PKG_CACHE[1] and (now - _PKG_CACHE[0]) < 60.0:
+        return _PKG_CACHE[1]
+    rc, out = runner(["/system/bin/pm", "list", "packages", "--user", "0"], timeout=4)
+    if rc != 0 or not out:
+        return []
+    pkgs = [ln.split("package:", 1)[1].strip() for ln in out.splitlines() if ln.startswith("package:")]
+    if runner is run_termux_cmd and pkgs:
+        _PKG_CACHE = (now, pkgs)
+    return pkgs
+
+
+def _resolve_launcher_activity(pkg: str, runner=run_termux_cmd) -> str | None:
+    rc, out = runner(["/system/bin/cmd", "package", "resolve-activity", "--brief", "--user", "0", pkg], timeout=4)
+    if rc != 0 or not out or "No activity found" in out:
+        return None
+    for ln in reversed(out.splitlines()):
+        s = ln.strip()
+        if "/" in s and " " not in s:
+            return s
+    return None
+
+
+def _open_android_app(app_key: str, dev: str, runner=run_termux_cmd) -> str:
+    if any(k in app_key for k in ("settings", "cài đặt")):
+        rc, out = runner(["am", "start", "--user", "0", "-a", "android.settings.SETTINGS"], timeout=4)
+        if rc == 0 and "Error:" not in out and "Exception" not in out:
+            return f"Đã mở Cài đặt trên điện thoại {dev}."
+        return f"Không mở được Cài đặt trên điện thoại: {out}"
+
+    label = app_key.title()
+    match_rules: list[str] = []
+    excludes: list[str] = []
+    fallback_url: str | None = None
+
+    for aliases, disp, rules, excl, fb_url in _APP_CATALOG:
+        if any(a in app_key for a in aliases):
+            label, match_rules, excludes, fallback_url = disp, rules, excl, fb_url
+            break
+
+    pkgs = _list_installed_packages(runner=runner)
+    candidate_pkgs: list[str] = []
+
+    if match_rules:
+        for rule in match_rules:
+            for p in pkgs:
+                if rule in p.lower() and not any(ex in p.lower() for ex in excludes):
+                    if p not in candidate_pkgs:
+                        candidate_pkgs.append(p)
+        # If pm list didn't return anything (e.g. restricted env), still try exact dotted rules
+        if not candidate_pkgs:
+            candidate_pkgs = [r for r in match_rules if "." in r]
+    else:
+        token = _strip_vi_accents(app_key).replace(" ", "")
+        if len(token) >= 2:
+            for p in pkgs:
+                if token in p.lower():
+                    candidate_pkgs.append(p)
+
+    last_err = ""
+    for pkg in candidate_pkgs:
+        comp = _resolve_launcher_activity(pkg, runner=runner)
+        if comp:
+            rc, out = runner(["am", "start", "--user", "0", "-n", comp], timeout=4)
+            if rc == 0 and "Error:" not in out and "Exception" not in out:
+                return f"Đã mở {label} ({pkg}) trên điện thoại {dev}."
+            last_err = out
+
+    if fallback_url:
+        rc, out = runner(["am", "start", "--user", "0", "-a", "android.intent.action.VIEW", "-d", fallback_url], timeout=4)
+        if rc == 0 and "Error:" not in out and "Exception" not in out:
+            return f"Đã mở {label} trên điện thoại {dev}."
+        last_err = out
+
+    if not candidate_pkgs and not fallback_url:
+        return f"Không tìm thấy ứng dụng '{app_key}' trên điện thoại {dev}."
+    return f"Không mở được {label} trên điện thoại: {last_err}"
 
 
 def _strip_vi_accents(s: str) -> str:

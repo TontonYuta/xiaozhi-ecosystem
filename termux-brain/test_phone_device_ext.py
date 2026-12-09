@@ -16,6 +16,22 @@ def test_phone_utility_brightness_open_app_clipboard_wifi():
             return 0, "Unsupported argument type: --el\nhttps://example.com/otp"
         if cmd[0] == "termux-wifi-connectioninfo":
             return 0, json.dumps({"ssid": "Mi 10S", "ip": "192.168.236.85", "link_speed_mbps": 144})
+        if cmd[:3] == ["/system/bin/pm", "list", "packages"]:
+            return 0, (
+                "package:com.zing.zalo\n"
+                "package:app.morphe.android.youtube\n"
+                "package:app.revanced.android.apps.youtube.music\n"
+                "package:com.shopee.vn\n"
+            )
+        if cmd[:3] == ["/system/bin/cmd", "package", "resolve-activity"]:
+            pkg = cmd[-1]
+            mapping = {
+                "com.zing.zalo": "priority=0\ncom.zing.zalo/.ui.SplashActivity\n",
+                "app.morphe.android.youtube": "priority=0\napp.morphe.android.youtube/.morphe_black_1\n",
+                "app.revanced.android.apps.youtube.music": "priority=0\napp.revanced.android.apps.youtube.music/.revanced_rounded_2\n",
+                "com.shopee.vn": "priority=0\ncom.shopee.vn/com.shopee.app.biz.home.ui.home.HomeActivity\n",
+            }
+            return 0, mapping.get(pkg, "No activity found")
         return 0, ""
 
     r_br = phone_device.phone_utility({"action": "brightness", "target": "50"}, runner=fake_runner)
@@ -25,7 +41,16 @@ def test_phone_utility_brightness_open_app_clipboard_wifi():
     assert "tự động" in r_auto and calls[-1] == ["termux-brightness", "auto"]
 
     r_app = phone_device.phone_utility({"action": "open_app", "target": "zalo"}, runner=fake_runner)
-    assert "Zalo" in r_app and "com.zing.zalo" in " ".join(calls[-1])
+    assert "Zalo" in r_app and calls[-1] == ["am", "start", "--user", "0", "-n", "com.zing.zalo/.ui.SplashActivity"]
+
+    r_yt = phone_device.phone_utility({"action": "open_app", "target": "youtube"}, runner=fake_runner)
+    assert "YouTube" in r_yt and calls[-1] == ["am", "start", "--user", "0", "-n", "app.morphe.android.youtube/.morphe_black_1"]
+
+    r_ytm = phone_device.phone_utility({"action": "open_app", "target": "youtube music"}, runner=fake_runner)
+    assert "YouTube Music" in r_ytm and calls[-1] == ["am", "start", "--user", "0", "-n", "app.revanced.android.apps.youtube.music/.revanced_rounded_2"]
+
+    r_sh = phone_device.phone_utility({"action": "open_app", "target": "shopee"}, runner=fake_runner)
+    assert "Shopee" in r_sh and calls[-1] == ["am", "start", "--user", "0", "-n", "com.shopee.vn/com.shopee.app.biz.home.ui.home.HomeActivity"]
 
     r_clip = phone_device.phone_utility({"action": "read_clipboard"}, runner=fake_runner)
     assert "https://example.com/otp" in r_clip
