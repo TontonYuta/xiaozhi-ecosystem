@@ -707,8 +707,48 @@ def list_reminders() -> list[dict]:
     return items
 
 
+def _parse_reminder_delay_seconds(payload: dict, now: float) -> float | None:
+    """Resolve reminder delay in seconds from in_seconds, in_minutes, minutes, time (HH:MM), or at_ts."""
+    if payload.get("in_seconds") is not None and str(payload.get("in_seconds")).strip() != "":
+        try:
+            return float(payload["in_seconds"])
+        except (TypeError, ValueError):
+            return None
+    if payload.get("in_minutes") is not None and str(payload.get("in_minutes")).strip() != "":
+        try:
+            return float(payload["in_minutes"]) * 60.0
+        except (TypeError, ValueError):
+            return None
+    if payload.get("minutes") is not None and str(payload.get("minutes")).strip() != "":
+        try:
+            return float(payload["minutes"]) * 60.0
+        except (TypeError, ValueError):
+            return None
+    raw_time = str(payload.get("time", "")).strip()
+    if raw_time:
+        m = re.match(r"^(\d{1,2}):(\d{2})(?::(\d{2}))?$", raw_time)
+        if not m:
+            return None
+        hh, mm, ss = int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)
+        if not (0 <= hh <= 23 and 0 <= mm <= 59 and 0 <= ss <= 59):
+            return None
+        lt = time.localtime(now)
+        target_struct = time.struct_time((lt.tm_year, lt.tm_mon, lt.tm_mday, hh, mm, ss, lt.tm_wday, lt.tm_yday, lt.tm_isdst))
+        target_ts = time.mktime(target_struct)
+        if target_ts <= now:
+            target_ts += 86400.0
+        return target_ts - now
+    raw_ts = payload.get("at_ts", payload.get("trigger_ts"))
+    if raw_ts is not None and str(raw_ts).strip() != "":
+        try:
+            return float(raw_ts) - now
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
 def mutate_reminders(payload: dict) -> dict:
-    action = str(payload.get("action", "")).strip()
+    action = str(payload.get("action", "")).strip().lower() or "add"
     if action == "delete":
         rid = str(payload.get("id", ""))
         with _REMINDERS_LOCK:
@@ -723,15 +763,13 @@ def mutate_reminders(payload: dict) -> dict:
         return {"ok": True, "items": list_reminders()}
 
     if action == "add":
-        message = str(payload.get("message", "")).strip()
-        try:
-            minutes = float(payload.get("minutes", 0))
-        except (TypeError, ValueError):
-            minutes = 0
-        if not message or minutes <= 0 or minutes > 1440:
-            return {"ok": False, "error": "Nội dung trống hoặc phút không hợp lệ (1-1440)"}
-        rid = hashlib.sha1(f"{time.time()}:{message}".encode()).hexdigest()[:10]
-        due_ts = time.time() + minutes * 60
+        message = str(payload.get("message") or payload.get("text") or "").strip()
+        now = time.time()
+        delay_sec = _parse_reminder_delay_seconds(payload, now)
+        if not message or delay_sec is None or delay_sec <= 0 or delay_sec > 86400:
+            return {"ok": False, "error": "Nội dung trống hoặc thời gian không hợp lệ (1 giây - 24 giờ)"}
+        rid = hashlib.sha1(f"{now}:{message}".encode()).hexdigest()[:10]
+        due_ts = now + delay_sec
         due_str = time.strftime("%H:%M", time.localtime(due_ts))
 
         def _prebuild() -> None:
@@ -773,14 +811,202 @@ def mutate_reminders(payload: dict) -> dict:
                 except Exception:
                     pass
 
-        t = threading.Timer(minutes * 60, _fire)
+        t = threading.Timer(delay_sec, _fire)
         t.daemon = True
         t.start()
         with _REMINDERS_LOCK:
             _REMINDERS[rid] = {"message": message, "due_str": due_str, "due_ts": due_ts, "timer": t}
-        return {"ok": True, "message": f"Đã hẹn nhắc lúc {due_str}: {message} (báo trên loa Robot)", "items": list_reminders()}
+        return {
+            "ok": True,
+            "id": rid,
+            "due_str": due_str,
+            "due_ts": due_ts,
+            "message": f"Đã hẹn nhắc lúc {due_str}: {message} (báo trên loa Robot)",
+            "items": list_reminders(),
+        }
 
     return {"ok": False, "error": "action không hợp lệ"}
+
+
+def handle_voice_command(text: str) -> dict:
+    """Deterministic Vietnamese voice-intent router for Robot MCP / Companion voice control."""
+    raw = str(text or "").strip()
+    if not raw:
+        return {"ok": False, "intent": "unknown", "error": "Chưa có nội dung câu lệnh"}
+    low = re.sub(r"\s+", " ", raw.lower())
+
+    # 1. Reminder intent (check first so phrases like "nhắc tôi 5 phút nữa tắt đèn" don't trigger LED)
+    rem_dur = re.search(r"(\d+(?:[.,]\d+)?)\s*(phút|giây|giờ|tiếng)\b", low)
+    if rem_dur and any(k in low for k in ("nhắc", "hẹn", "báo thức", "đếm ngược")):
+        qty = float(rem_dur.group(1).replace(",", "."))
+        unit = rem_dur.group(2)
+        if unit == "giây":
+            delay_payload = {"action": "add", "in_seconds": int(round(qty))}
+        elif unit in ("giờ", "tiếng"):
+            delay_payload = {"action": "add", "in_minutes": qty * 60.0}
+        else:
+            delay_payload = {"action": "add", "in_minutes": qty}
+
+        # Extract reminder content by stripping trigger prefix & duration clause
+        msg = raw
+        msg = re.sub(r"(?i)^\s*(?:đặt\s+)?(?:nhắc\s+nhở|nhắc\s+việc|nhắc\s+tôi|nhắc\s+mình|nhắc|hẹn\s+giờ|hẹn|báo\s+thức|đếm\s+ngược)\b\s*", "", msg)
+        msg = re.sub(r"(?i)\b(?:sau|trong|khoảng)?\s*\d+(?:[.,]\d+)?\s*(?:phút|giây|giờ|tiếng)\s*(?:nữa|sau|tới)?\b", " ", msg)
+        msg = re.sub(r"(?i)^\s*(?:là|rằng|để|đi|:|,|-)+\s*", "", msg)
+        msg = re.sub(r"\s+", " ", msg).strip(" .,:;-")
+        if not msg:
+            msg = "Đến giờ nhắc việc"
+
+        delay_payload["text"] = msg
+        res = mutate_reminders(delay_payload)
+        return {
+            "ok": bool(res.get("ok")),
+            "intent": "reminder",
+            "reminder": res,
+            "message": res.get("message") or res.get("error", ""),
+        }
+
+    # 2. Battery status query
+    if any(k in low for k in ("bao nhiêu pin", "kiểm tra pin", "xem pin", "phần trăm pin", "mức pin", "pin còn", "pin robot")):
+        st = _fetch_robot_status(force=True)
+        if not isinstance(st, dict):
+            return {"ok": False, "intent": "battery", "error": "Không kết nối được robot để kiểm tra pin"}
+        raw_lvl = st.get("battery_level", st.get("battery_percent", st.get("battery")))
+        charging = bool(st.get("battery_charging", st.get("charging", False)))
+        supported = bool(st.get("battery_supported", raw_lvl is not None))
+        if not supported or raw_lvl is None:
+            return {
+                "ok": True,
+                "intent": "battery",
+                "battery_supported": False,
+                "battery_level": None,
+                "battery_charging": False,
+                "message": "Robot hiện tại không hỗ trợ đo pin (đang dùng nguồn trực tiếp).",
+            }
+        pct = max(0, min(100, int(round(float(raw_lvl)))))
+        chg_label = "đang sạc" if charging else "không sạc"
+        return {
+            "ok": True,
+            "intent": "battery",
+            "battery_supported": True,
+            "battery_level": pct,
+            "battery_charging": charging,
+            "message": f"Pin robot hiện còn {pct}% ({chg_label}).",
+        }
+
+    # 3. Media Stop (music + OLED/LCD video)
+    if any(k in low for k in ("dừng nhạc", "tắt nhạc", "ngừng nhạc", "tắt video", "dừng video", "ngừng video", "dừng phát", "tắt phát")):
+        music_res = stop_everything()
+        video_res: dict = {"ok": True}
+        try:
+            import oled_proxy
+            _, video_res = oled_proxy.stop_oled_video_from_app()
+        except Exception as exc:
+            video_res = {"ok": False, "error": str(exc)}
+        return {
+            "ok": True,
+            "intent": "media_stop",
+            "music": music_res,
+            "video": video_res,
+            "message": "Đã dừng nhạc và video.",
+        }
+
+    # 4. Watch faces & display modes
+    watch_face_rules: list[tuple[tuple[str, ...], dict, str]] = [
+        (("đồng hồ radar", "mặt radar", "radar", "ra đa"), {"action": "set_clock_style", "style": "radar"}, "đồng hồ radar"),
+        (("đồng hồ kim", "mặt kim", "analog"), {"action": "set_clock_style", "style": "analog"}, "đồng hồ kim"),
+        (("đồng hồ số", "mặt số", "digital"), {"action": "set_clock_style", "style": "digital"}, "đồng hồ số"),
+        (("đồng hồ tối giản", "tối giản", "minimal"), {"action": "set_clock_style", "style": "minimal"}, "đồng hồ tối giản"),
+        (("đồng hồ để bàn", "để bàn", "desk"), {"action": "set_clock_style", "style": "desk"}, "đồng hồ để bàn"),
+        (("phi hành gia", "astro"), {"action": "set_clock_style", "style": "astro"}, "đồng hồ phi hành gia"),
+        (("mặt robot", "khuôn mặt robot", "mặt mắt"), {"action": "set_display_mode", "mode": "face"}, "mặt robot"),
+        (("chữ và mắt", "chữ + mắt", "wechat"), {"action": "set_display_mode", "mode": "wechat"}, "chữ và mắt"),
+    ]
+    for keywords, ctrl_payload, label in watch_face_rules:
+        if any(k in low for k in keywords):
+            code, body = proxy_robot_control(ctrl_payload)
+            ok = code == 200 and bool(body.get("ok", True))
+            return {
+                "ok": ok,
+                "intent": "watch_face",
+                "control": ctrl_payload,
+                "robot": body,
+                "message": f"Đã chuyển sang {label}." if ok else body.get("error", f"Không chuyển được sang {label}"),
+            }
+
+    # 5. LED control
+    if any(k in low for k in ("bật đèn", "mở đèn", "tắt đèn")):
+        enabled = not ("tắt đèn" in low)
+        ctrl_payload = {"action": "set_led", "enabled": enabled}
+        code, body = proxy_robot_control(ctrl_payload)
+        ok = code == 200 and bool(body.get("ok", True))
+        return {
+            "ok": ok,
+            "intent": "led",
+            "enabled": enabled,
+            "control": ctrl_payload,
+            "robot": body,
+            "message": ("Đã bật đèn LED." if enabled else "Đã tắt đèn LED.") if ok else body.get("error", "Không điều khiển được đèn LED"),
+        }
+
+    # 6. Brightness control
+    if any(k in low for k in ("độ sáng", "tăng sáng", "giảm sáng", "sáng hơn", "tối hơn", "tối đi")):
+        m_num = re.search(r"(\d{1,3})\s*%?", low)
+        if m_num:
+            pct = max(0, min(100, int(m_num.group(1))))
+        elif any(k in low for k in ("tối đa", "cao nhất", "hết cỡ")):
+            pct = 100
+        elif any(k in low for k in ("thấp nhất", "tối thiểu")):
+            pct = 10
+        else:
+            st = _fetch_robot_status()
+            cur = int(st.get("brightness", 60)) if isinstance(st, dict) and st.get("brightness") is not None else 60
+            if any(k in low for k in ("tăng", "sáng hơn", "sáng lên")):
+                pct = min(100, cur + 20)
+            else:
+                pct = max(10, cur - 20)
+        ctrl_payload = {"action": "set_brightness", "brightness": pct}
+        code, body = proxy_robot_control(ctrl_payload)
+        ok = code == 200 and bool(body.get("ok", True))
+        return {
+            "ok": ok,
+            "intent": "brightness",
+            "brightness": pct,
+            "control": ctrl_payload,
+            "robot": body,
+            "message": f"Đã đặt độ sáng {pct}%." if ok else body.get("error", "Không chỉnh được độ sáng"),
+        }
+
+    # 7. Volume control
+    if any(k in low for k in ("âm lượng", "tắt tiếng", "im tiếng", "to hơn", "to lên", "nhỏ hơn", "nhỏ đi", "nhỏ xuống")) or (
+        any(k in low for k in ("loa", "tiếng")) and any(k in low for k in ("tăng", "giảm", "to", "nhỏ", "%"))
+    ):
+        m_num = re.search(r"(\d{1,3})\s*%?", low)
+        if any(k in low for k in ("tắt tiếng", "im tiếng")):
+            vol = 0
+        elif m_num:
+            vol = max(0, min(100, int(m_num.group(1))))
+        elif any(k in low for k in ("tối đa", "to nhất", "hết cỡ")):
+            vol = 100
+        else:
+            st = _fetch_robot_status()
+            cur = int(st.get("volume", 50)) if isinstance(st, dict) and st.get("volume") is not None else 50
+            if any(k in low for k in ("tăng", "to hơn", "to lên")):
+                vol = min(100, cur + 15)
+            else:
+                vol = max(0, cur - 15)
+        ctrl_payload = {"action": "set_volume", "volume": vol}
+        code, body = proxy_robot_control(ctrl_payload)
+        ok = code == 200 and bool(body.get("ok", True))
+        return {
+            "ok": ok,
+            "intent": "volume",
+            "volume": vol,
+            "control": ctrl_payload,
+            "robot": body,
+            "message": f"Đã đặt âm lượng {vol}%." if ok else body.get("error", "Không chỉnh được âm lượng"),
+        }
+
+    return {"ok": False, "intent": "unknown", "error": f"Chưa nhận diện được lệnh giọng nói: '{raw}'"}
 
 
 def _load_favorites() -> None:
@@ -1966,6 +2192,10 @@ class MusicHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/reminders":
             self._send_json(mutate_reminders(self._read_json_body()), 200)
+            return
+        if path == "/api/voice_command":
+            body = self._read_json_body()
+            self._send_json(handle_voice_command(str(body.get("text", ""))), 200)
             return
         if path == "/api/clear_cache":
             self._send_json(clear_music_cache(), 200)

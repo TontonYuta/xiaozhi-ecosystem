@@ -224,6 +224,50 @@ private:
     }
 
     std::shared_ptr<EmojiCollection> otto_emojis_;
+    bool chat_active_ = false;
+
+    void ApplyStageLayoutLocked(bool active) {
+        chat_active_ = active;
+        if (emoji_box_ && lv_obj_is_valid(emoji_box_)) {
+            lv_obj_set_flag(emoji_box_, LV_OBJ_FLAG_HIDDEN, false);
+            lv_obj_set_flag(emoji_box_, LV_OBJ_FLAG_FLOATING, true);
+            lv_obj_set_style_bg_opa(emoji_box_, LV_OPA_TRANSP, 0);
+            lv_obj_set_style_pad_all(emoji_box_, 0, 0);
+            lv_obj_set_style_border_width(emoji_box_, 0, 0);
+            lv_obj_set_scrollbar_mode(emoji_box_, LV_SCROLLBAR_MODE_OFF);
+            lv_obj_set_flag(emoji_box_, LV_OBJ_FLAG_SCROLLABLE, false);
+            if (active) {
+                lv_obj_set_pos(emoji_box_, 37, 28);
+                lv_obj_set_size(emoji_box_, 128, 112);
+            } else {
+                lv_obj_set_pos(emoji_box_, 9, 34);
+                lv_obj_set_size(emoji_box_, 184, 184);
+            }
+        }
+        if (emoji_image_ && lv_obj_is_valid(emoji_image_)) {
+            lv_image_set_scale(emoji_image_, active ? 132 : 196);
+            lv_obj_center(emoji_image_);
+        }
+        if (chat_message_label_ && lv_obj_is_valid(chat_message_label_)) {
+            lv_obj_set_flag(chat_message_label_, LV_OBJ_FLAG_FLOATING, true);
+            lv_obj_set_pos(chat_message_label_, 6, 144);
+            lv_obj_set_size(chat_message_label_, 190, 90);
+            lv_label_set_long_mode(chat_message_label_, LV_LABEL_LONG_DOT);
+            lv_obj_set_style_text_font(chat_message_label_, GetTextFont(), 0);
+            lv_obj_set_style_text_align(chat_message_label_, LV_TEXT_ALIGN_CENTER, 0);
+            lv_obj_set_style_text_color(chat_message_label_, lv_color_hex(0xF3F2EE), 0);
+            lv_obj_set_style_bg_color(chat_message_label_, lv_color_hex(0x000000), 0);
+            lv_obj_set_style_bg_opa(chat_message_label_, LV_OPA_COVER, 0);
+            lv_obj_set_style_radius(chat_message_label_, 0, 0);
+            lv_obj_set_style_pad_hor(chat_message_label_, 4, 0);
+            lv_obj_set_style_pad_ver(chat_message_label_, 2, 0);
+            lv_obj_set_style_border_width(chat_message_label_, 0, 0);
+            lv_obj_set_flag(chat_message_label_, LV_OBJ_FLAG_HIDDEN, !active);
+            if (active) {
+                lv_obj_move_foreground(chat_message_label_);
+            }
+        }
+    }
 
     // Built-in Otto Animated Robot Eye GIFs (powered by LcdDisplay::gif_controller_)
     void InitializeOttoEyeGifs() {
@@ -456,7 +500,7 @@ private:
             lv_obj_set_flag(container_, LV_OBJ_FLAG_SCROLLABLE, false);
         }
 
-        // Left Stage (x=0..202, w=202, y=0..240, h=240): borderless pure-black glass stage for Otto eyes + natural subtitle
+        // Left Stage (x=0..202, w=202, y=0..240, h=240): strict 2-zone pure-black stage (zero scrollbars, zero border)
         if (content_) {
             lv_obj_set_flag(content_, LV_OBJ_FLAG_FLOATING, true);
             lv_obj_set_pos(content_, 0, 0);
@@ -466,51 +510,17 @@ private:
             lv_obj_set_style_bg_opa(content_, LV_OPA_COVER, 0);
             lv_obj_set_style_clip_corner(content_, false, 0);
             lv_obj_set_style_border_width(content_, 0, 0);
-            lv_obj_set_style_pad_top(content_, 24, 0);
-            lv_obj_set_style_pad_bottom(content_, 8, 0);
-            lv_obj_set_style_pad_left(content_, 4, 0);
-            lv_obj_set_style_pad_right(content_, 4, 0);
-            lv_obj_set_flex_flow(content_, LV_FLEX_FLOW_COLUMN);
-            lv_obj_set_flex_align(content_, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+            lv_obj_set_style_pad_all(content_, 0, 0);
             lv_obj_set_scrollbar_mode(content_, LV_SCROLLBAR_MODE_OFF);
             lv_obj_set_flag(content_, LV_OBJ_FLAG_SCROLLABLE, false);
         }
-        // Scale built-in 240x240 Otto animated eye GIFs to fit 184x184 seamlessly on pure black (NO scrollbars!)
-        if (emoji_box_) {
-            lv_obj_set_flag(emoji_box_, LV_OBJ_FLAG_HIDDEN, false);
-            lv_obj_set_size(emoji_box_, 184, 184);
-            lv_obj_set_style_bg_opa(emoji_box_, LV_OPA_TRANSP, 0);
-            lv_obj_set_scrollbar_mode(emoji_box_, LV_SCROLLBAR_MODE_OFF);
-            lv_obj_set_flag(emoji_box_, LV_OBJ_FLAG_SCROLLABLE, false);
-        }
-        if (emoji_image_) {
-            lv_image_set_scale(emoji_image_, 196);  // ~0.77x of 240x240 = 184x184 crisp animated eyes
-        }
+        ApplyStageLayoutLocked(false);
 
-        if (chat_message_label_) {
-            // Natural borderless Vietnamese subtitle floating cleanly at bottom of Left Stage (NO box/card!)
-            lv_obj_set_flag(chat_message_label_, LV_OBJ_FLAG_FLOATING, true);
-            lv_obj_set_width(chat_message_label_, 188);
-            lv_obj_set_style_max_height(chat_message_label_, 74, 0);
-            lv_obj_align(chat_message_label_, LV_ALIGN_BOTTOM_MID, 0, -6);
-            lv_label_set_long_mode(chat_message_label_, LV_LABEL_LONG_DOT);
-            lv_obj_set_style_text_font(chat_message_label_, GetTextFont(), 0);
-            lv_obj_set_style_text_align(chat_message_label_, LV_TEXT_ALIGN_CENTER, 0);
-            lv_obj_set_style_text_color(chat_message_label_, lv_color_hex(0xF3F2EE), 0);
-            lv_obj_set_style_bg_color(chat_message_label_, lv_color_hex(0x000000), 0);
-            lv_obj_set_style_bg_opa(chat_message_label_, LV_OPA_70, 0);
-            lv_obj_set_style_radius(chat_message_label_, 0, 0);
-            lv_obj_set_style_pad_hor(chat_message_label_, 6, 0);
-            lv_obj_set_style_pad_ver(chat_message_label_, 2, 0);
-            lv_obj_set_style_border_width(chat_message_label_, 0, 0);
-            lv_obj_set_flag(chat_message_label_, LV_OBJ_FLAG_HIDDEN, true);
-        }
-
-        // Top Header inside Left Stage (overlay at x=8, y=8, w=188, h=34)
+        // Top Header inside Left Stage (overlay at x=8, y=4, w=188, h=22 — strictly y<=26)
         hud_left_hdr_ = lv_obj_create(scr);
         lv_obj_remove_style_all(hud_left_hdr_);
-        lv_obj_set_pos(hud_left_hdr_, 8, 8);
-        lv_obj_set_size(hud_left_hdr_, 188, 34);
+        lv_obj_set_pos(hud_left_hdr_, 8, 4);
+        lv_obj_set_size(hud_left_hdr_, 188, 22);
         lv_obj_set_style_bg_opa(hud_left_hdr_, LV_OPA_TRANSP, 0);
         lv_obj_set_flag(hud_left_hdr_, LV_OBJ_FLAG_CLICKABLE, false);
         lv_obj_set_flag(hud_left_hdr_, LV_OBJ_FLAG_SCROLLABLE, false);
@@ -518,14 +528,14 @@ private:
         hud_status_dot_ = lv_obj_create(hud_left_hdr_);
         lv_obj_remove_style_all(hud_status_dot_);
         lv_obj_set_size(hud_status_dot_, 8, 8);
-        lv_obj_set_pos(hud_status_dot_, 12, 13);
+        lv_obj_set_pos(hud_status_dot_, 12, 7);
         lv_obj_set_style_radius(hud_status_dot_, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_bg_color(hud_status_dot_, lv_color_hex(0xFF4D00), 0);
         lv_obj_set_style_bg_opa(hud_status_dot_, LV_OPA_COVER, 0);
 
         hud_status_lbl_ = lv_label_create(hud_left_hdr_);
         lv_label_set_text(hud_status_lbl_, "Sẵn sàng");
-        lv_obj_set_pos(hud_status_lbl_, 26, 6);
+        lv_obj_set_pos(hud_status_lbl_, 26, 2);
         lv_obj_set_width(hud_status_lbl_, 154);
         lv_label_set_long_mode(hud_status_lbl_, LV_LABEL_LONG_SCROLL_CIRCULAR);
         lv_obj_set_style_text_color(hud_status_lbl_, lv_color_hex(0xF3F2EE), 0);
@@ -1586,15 +1596,9 @@ public:
         }
         if (content_) {
             lv_obj_set_style_bg_color(content_, lv_color_hex(0x000000), 0);
+            lv_obj_set_style_pad_all(content_, 0, 0);
         }
-        if (chat_message_label_) {
-            lv_obj_set_style_text_font(chat_message_label_, GetTextFont(), 0);
-            lv_obj_set_style_text_color(chat_message_label_, lv_color_hex(0xF3F2EE), 0);
-            lv_obj_set_style_border_width(chat_message_label_, 0, 0);
-        }
-        if (emoji_image_) {
-            lv_image_set_scale(emoji_image_, 196);
-        }
+        ApplyStageLayoutLocked(chat_active_);
     }
 
     void SetEmotion(const char* emotion) override {
@@ -1602,29 +1606,22 @@ public:
             DisplayLockGuard lock(this);
             // Guarantee Otto eye GIFs are active even after Assets::Apply() overwrote emoji_collection!
             ApplyOttoToThemesLocked();
-            if (emoji_image_) {
-                lv_image_set_scale(emoji_image_, 196);
-            }
         }
         SpiLcdDisplay::SetEmotion(emotion);
+        {
+            DisplayLockGuard lock(this);
+            if (emoji_image_ && lv_obj_is_valid(emoji_image_)) {
+                lv_image_set_scale(emoji_image_, chat_active_ ? 132 : 196);
+                lv_obj_center(emoji_image_);
+            }
+        }
     }
 
     void SetChatMessage(const char* role, const char* content) override {
         SpiLcdDisplay::SetChatMessage(role, content);
         DisplayLockGuard lock(this);
-        if (chat_message_label_ && lv_obj_is_valid(chat_message_label_)) {
-            bool empty = (content == nullptr || content[0] == '\0');
-            lv_obj_set_style_text_font(chat_message_label_, GetTextFont(), 0);
-            lv_obj_set_flag(chat_message_label_, LV_OBJ_FLAG_HIDDEN, empty);
-            if (content_ && lv_obj_is_valid(content_)) {
-                // Gently lift eyes upward when subtitle is visible so natural text breathes cleanly underneath
-                lv_obj_set_style_pad_bottom(content_, empty ? 8 : 54, 0);
-            }
-            if (!empty) {
-                lv_obj_align(chat_message_label_, LV_ALIGN_BOTTOM_MID, 0, -6);
-                lv_obj_move_foreground(chat_message_label_);
-            }
-        }
+        bool empty = (content == nullptr || content[0] == '\0');
+        ApplyStageLayoutLocked(!empty);
     }
 
     void SetStatus(const char* status) override {
