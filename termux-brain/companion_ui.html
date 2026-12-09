@@ -88,6 +88,18 @@
   }
   .brand h1 { margin: 0; font-size: 15.5px; font-weight: 700; letter-spacing: -0.015em; }
   .brand small { display: block; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 175px; }
+  .topbar-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .bat-pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    height: 32px; padding: 0 9px; border-radius: 999px;
+    background: rgba(16,185,129,0.10); border: 1px solid rgba(16,185,129,0.28);
+    color: #a7f3d0; font-size: 11.5px; font-weight: 700;
+    flex-shrink: 0; transition: border-color .15s, background .15s, color .15s;
+  }
+  .bat-pill.charging { background: rgba(14,165,233,0.14); border-color: rgba(56,189,248,0.38); color: #7dd3fc; }
+  .bat-pill.low { background: rgba(244,63,94,0.12); border-color: rgba(244,63,94,0.32); color: #fda4af; }
+  .bat-ico { flex-shrink: 0; }
+  .bat-bolt { color: #fde047; flex-shrink: 0; }
   .status-pill {
     display: inline-flex; align-items: center; gap: 6px;
     height: 32px; padding: 0 12px; border-radius: 999px;
@@ -587,9 +599,20 @@
         <small id="sub-header">Đang kết nối...</small>
       </div>
     </div>
-    <button type="button" class="status-pill" id="robot-pill" onclick="toggleRobotMenu()" title="Bấm để chuyển đổi hoặc quét Robot" aria-haspopup="menu" aria-expanded="false">
-      <span class="dot"></span><span id="robot-pill-txt">Đang quét</span><span class="chev" aria-hidden="true">▾</span>
-    </button>
+    <div class="topbar-right">
+      <div class="bat-pill" id="battery-pill" style="display:none" title="Pin Robot" aria-label="Pin Robot">
+        <svg class="bat-ico" width="16" height="12" viewBox="0 0 24 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="1" y="2" width="18" height="10" rx="2"/>
+          <line x1="22" y1="5" x2="22" y2="9"/>
+          <rect id="bat-fill-rect" x="3.5" y="4.5" width="13" height="5" rx="1" fill="currentColor" stroke="none"/>
+        </svg>
+        <span id="bat-pct">--%</span>
+        <svg class="bat-bolt" id="bat-bolt" width="10" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="none" style="display:none" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+      </div>
+      <button type="button" class="status-pill" id="robot-pill" onclick="toggleRobotMenu()" title="Bấm để chuyển đổi hoặc quét Robot" aria-haspopup="menu" aria-expanded="false">
+        <span class="dot"></span><span id="robot-pill-txt">Đang quét</span><span class="chev" aria-hidden="true">▾</span>
+      </button>
+    </div>
   </header>
 
   <div class="rb-backdrop" id="rb-backdrop" onclick="closeRobotMenu()"></div>
@@ -880,6 +903,7 @@
         <div class="kpi"><div class="kpi-k">Wi-Fi Robot</div><div class="kpi-v" id="k-wifi">—</div></div>
         <div class="kpi"><div class="kpi-k">SRAM trống</div><div class="kpi-v" id="k-ram">—</div></div>
         <div class="kpi"><div class="kpi-k">Hoạt động</div><div class="kpi-v" id="k-up">—</div></div>
+        <div class="kpi" id="kpi-battery" style="display:none"><div class="kpi-k">Pin Robot</div><div class="kpi-v" id="k-bat">—</div></div>
         <div class="kpi">
           <div class="kpi-k">Cache nhạc</div>
           <div class="kpi-v" id="s-cache-txt">0 MB</div>
@@ -1151,7 +1175,7 @@ async function refreshStatus(){
     const activeRb = knownRobots.find(r => r.active) || knownRobots.find(r => r.ip === d.last_robot_ip) || null;
     const rb = d.robot || null;
     const detectedType = rb ? (rb.screen_type || ((rb.eye_style || rb.display_mode || rb.clock_style) ? 'oled' : 'lcd')) : (activeRb && activeRb.type ? activeRb.type : 'oled');
-    applyRobotCapabilities(detectedType, rb);
+    applyRobotCapabilities(detectedType, rb, activeRb);
     const pill = $('robot-pill');
     if (rb && rb.ip) {
       pill.classList.remove('off');
@@ -1629,11 +1653,83 @@ async function clearNotes(){
 /* System & PC & MCP */
 let knownRobots = [];
 let currentRobotType = 'oled';
+let currentScreenWidth = 128;
+let currentScreenHeight = 64;
 let currentLedEnabled = true;
 
-function applyRobotCapabilities(rtype, rb){
+const WIDE_CLOCK_LABELS = {
+  digital: 'Cyber Deck',
+  analog: 'Chrono Cockpit',
+  desk: 'Retro VFD',
+  minimal: 'Swiss Minimal',
+  radar: 'Sonar HUD',
+  astro: 'Orbital Deck',
+};
+const STD_CLOCK_LABELS = {
+  digital: 'Số lớn',
+  minimal: 'Tối giản',
+  analog: 'Kim tròn',
+  desk: 'Để bàn',
+  radar: 'Radar',
+  astro: 'Phi hành',
+};
+
+function getRobotFormFactorBadge(r){
+  if (!r) return 'ESP32';
+  const t = String(r.type || r.screen_type || '').toLowerCase();
+  const w = Number(r.screen_width || 0);
+  const h = Number(r.screen_height || 0);
+  if (t === 'oled' || (w === 128 && h === 64)) return 'OLED 128×64';
+  if (t === 'lcd') {
+    if (w === 284 || (w > 0 && h > 0 && w > h)) return `Wide ${w || 284}×${h || 240}`;
+    return 'Tròn 240×240';
+  }
+  return 'ESP32';
+}
+
+function updateBatteryUI(rb){
+  const pill = $('battery-pill');
+  const kpi = $('kpi-battery');
+  const supported = !!(rb && rb.battery_supported === true);
+  if (!supported) {
+    if (pill) pill.style.display = 'none';
+    if (kpi) kpi.style.display = 'none';
+    return;
+  }
+  const rawPct = rb.battery_level != null ? rb.battery_level : (rb.battery_percent != null ? rb.battery_percent : rb.battery);
+  const pct = Math.max(0, Math.min(100, Math.round(Number(rawPct || 0))));
+  const charging = !!(rb.battery_charging != null ? rb.battery_charging : rb.charging);
+  if (pill) {
+    pill.style.display = 'inline-flex';
+    pill.classList.toggle('charging', charging);
+    pill.classList.toggle('low', !charging && pct <= 20);
+    pill.title = charging ? `Pin Robot: ${pct}% (Đang sạc)` : `Pin Robot: ${pct}%`;
+    const pctEl = $('bat-pct');
+    if (pctEl) pctEl.textContent = `${pct}%`;
+    const boltEl = $('bat-bolt');
+    if (boltEl) boltEl.style.display = charging ? 'inline-block' : 'none';
+    const fillEl = $('bat-fill-rect');
+    if (fillEl) fillEl.setAttribute('width', Math.max(1.5, (pct / 100) * 13).toFixed(1));
+  }
+  if (kpi) {
+    kpi.style.display = '';
+    const kBat = $('k-bat');
+    if (kBat) {
+      kBat.textContent = charging ? `${pct}% ⚡` : `${pct}%`;
+      kBat.className = 'kpi-v ' + (charging || pct > 40 ? 'ok' : pct > 20 ? 'warn' : 'danger');
+    }
+  }
+}
+
+function applyRobotCapabilities(rtype, rb, activeRb){
   const isLcd = rtype === 'lcd';
   currentRobotType = isLcd ? 'lcd' : 'oled';
+  const sw = Number((rb && rb.screen_width) || (activeRb && activeRb.screen_width) || (isLcd ? 240 : 128));
+  const sh = Number((rb && rb.screen_height) || (activeRb && activeRb.screen_height) || (isLcd ? 240 : 64));
+  currentScreenWidth = sw;
+  currentScreenHeight = sh;
+  const isWide = isLcd && sw === 284;
+
   const vidTitle = $('oled-video-title');
   const vpSeg = $('vp-seg');
   const vGrid = $('video-opts-grid');
@@ -1642,7 +1738,13 @@ function applyRobotCapabilities(rtype, rb){
   const ckFace = $('ck-face');
   const tabLbl = $('tab-oled-lbl');
   const hwBadge = $('disp-hw-badge');
-  if (vidTitle) vidTitle.textContent = isLcd ? 'Chiếu YouTube màu 240×240' : 'Chiếu YouTube lên OLED 128×64';
+  const btnOledGo = $('btn-oled-go');
+  if (vidTitle) {
+    vidTitle.textContent = isWide ? 'YouTube Màu 284×240' : (isLcd ? 'Chiếu YouTube màu 240×240' : 'Chiếu YouTube lên OLED 128×64');
+  }
+  if (btnOledGo) {
+    btnOledGo.title = isWide ? 'YouTube Màu 284×240' : (isLcd ? 'Chiếu YouTube màu 240×240' : 'Chiếu YouTube OLED');
+  }
   if (vpSeg) vpSeg.style.display = isLcd ? 'none' : '';
   if (vGrid) vGrid.style.gridTemplateColumns = isLcd ? '1fr' : '';
   if (oledCtrls) oledCtrls.style.display = isLcd ? 'none' : '';
@@ -1651,7 +1753,16 @@ function applyRobotCapabilities(rtype, rb){
   if ($('ck-radar')) $('ck-radar').style.display = isLcd ? '' : 'none';
   if ($('ck-astro')) $('ck-astro').style.display = isLcd ? '' : 'none';
   if (tabLbl) tabLbl.textContent = isLcd ? 'Màn hình' : 'OLED';
-  if (hwBadge) hwBadge.textContent = isLcd ? 'Màn tròn 240×240' : 'OLED 128×64';
+  if (hwBadge) hwBadge.textContent = isWide ? 'Wide 284×240' : (isLcd ? 'Tròn 240×240' : 'OLED 128×64');
+
+  const clockLabels = isWide ? WIDE_CLOCK_LABELS : STD_CLOCK_LABELS;
+  Object.keys(clockLabels).forEach(k => {
+    const el = $('ck-' + k);
+    if (el) el.textContent = clockLabels[k];
+  });
+
+  updateBatteryUI(rb);
+
   if (rb && typeof rb.led_enabled === 'boolean') {
     currentLedEnabled = rb.led_enabled;
     const sw = $('sw-rgb-led');
@@ -1693,7 +1804,7 @@ function renderRobotList(){
     return;
   }
   box.innerHTML = knownRobots.map(r => {
-    const tag = r.type === 'oled' ? 'OLED' : (r.type === 'lcd' ? 'Màn tròn' : 'ESP32');
+    const tag = getRobotFormFactorBadge(r);
     const safeName = esc(r.name || r.ip);
     const safeIp = esc(r.ip);
     return `<div class="rb-item${r.active ? ' active' : ''}${r.online ? ' online' : ''}" onclick="selectRobot('${safeIp}')" role="menuitem">
@@ -1718,7 +1829,7 @@ async function selectRobot(ip){
     renderRobotList();
     const sel = knownRobots.find(r => r.ip === ip);
     const rtype = d.robot ? (d.robot.screen_type || ((d.robot.eye_style || d.robot.display_mode || d.robot.clock_style) ? 'oled' : 'lcd')) : (sel ? sel.type : 'oled');
-    applyRobotCapabilities(rtype, d.robot || null);
+    applyRobotCapabilities(rtype, d.robot || null, sel || null);
   }
   toast(d.message || d.error || 'Đã chuyển robot');
   setTimeout(refreshStatus, 150);

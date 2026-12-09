@@ -124,6 +124,8 @@ def _is_bridge_running() -> bool:
 
 
 _ROBOT_HTTP_LOCK = threading.Lock()
+_ROBOT_STATE_LOCK = threading.Lock()
+_ROBOT_EPOCH: int = 0
 _ROBOT_CONN: http.client.HTTPConnection | None = None
 _ROBOT_CONN_IP: str = ""
 _ROBOT_CACHE_DATA: dict | None = None
@@ -182,11 +184,34 @@ def _detect_robot_type(data: dict | None) -> str:
     return "lcd"
 
 
-def _default_robot_name(ip: str, rtype: str) -> str:
+def _resolve_screen_dims(
+    rtype: str,
+    status_data: dict | None = None,
+    saved: dict | None = None,
+) -> tuple[int, int]:
+    for src in (status_data, saved):
+        if isinstance(src, dict):
+            try:
+                sw = int(src.get("screen_width") or 0)
+                sh = int(src.get("screen_height") or 0)
+                if sw > 0 and sh > 0:
+                    return sw, sh
+            except (TypeError, ValueError):
+                pass
+    if rtype == "lcd":
+        return 240, 240
+    if rtype == "oled":
+        return 128, 64
+    return 0, 0
+
+
+def _default_robot_name(ip: str, rtype: str, screen_width: int = 0, screen_height: int = 0) -> str:
     suffix = ip.rsplit(".", 1)[-1] if "." in ip else ip
     if rtype == "oled":
         return f"Robot OLED (.{suffix})"
     if rtype == "lcd":
+        if screen_width >= 280 or (screen_width > 0 and screen_height > 0 and screen_width > screen_height):
+            return f"Robot Wide (.{suffix})"
         return f"Robot Màn Tròn (.{suffix})"
     return f"Robot (.{suffix})"
 
@@ -211,10 +236,15 @@ def _load_robots() -> None:
             with _ROBOTS_LOCK:
                 for ip, info in data.items():
                     if re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", str(ip)) and isinstance(info, dict):
+                        rtype = str(info.get("type") or "unknown")
+                        sw, sh = _resolve_screen_dims(rtype, None, info)
                         _ROBOTS[ip] = {
                             "ip": ip,
-                            "name": str(info.get("name") or _default_robot_name(ip, str(info.get("type") or "unknown"))),
-                            "type": str(info.get("type") or "unknown"),
+                            "name": str(info.get("name") or _default_robot_name(ip, rtype, sw, sh)),
+                            "type": rtype,
+                            "screen_width": sw,
+                            "screen_height": sh,
+                            "battery_supported": bool(info.get("battery_supported", False)),
                             "custom_name": bool(info.get("custom_name", False)),
                             "last_seen": float(info.get("last_seen") or 0),
                         }
@@ -231,35 +261,102 @@ def _register_robot(ip: str, status_data: dict | None = None) -> dict | None:
         cur = _ROBOTS.get(ip)
         if cur is None:
             rtype = detected
+            sw, sh = _resolve_screen_dims(rtype, status_data, None)
+            bat_sup = bool(status_data.get("battery_supported", False)) if isinstance(status_data, dict) else False
             cur = {
                 "ip": ip,
-                "name": _default_robot_name(ip, rtype),
+                "name": _default_robot_name(ip, rtype, sw, sh),
                 "type": rtype,
+                "screen_width": sw,
+                "screen_height": sh,
+                "battery_supported": bat_sup,
                 "custom_name": False,
                 "last_seen": now if status_data is not None else 0.0,
             }
             _ROBOTS[ip] = cur
         else:
-            if detected != "unknown" and cur.get("type") != detected:
-                cur["type"] = detected
-                if not cur.get("custom_name"):
-                    cur["name"] = _default_robot_name(ip, detected)
+            prev_type = cur.get("type", "unknown")
+            prev_w = int(cur.get("screen_width") or 0)
+            prev_h = int(cur.get("screen_height") or 0)
+            rtype = detected if detected != "unknown" else prev_type
+            cur["type"] = rtype
+            sw, sh = _resolve_screen_dims(rtype, status_data, cur)
+            cur["screen_width"] = sw
+            cur["screen_height"] = sh
+            if isinstance(status_data, dict) and "battery_supported" in status_data:
+                cur["battery_supported"] = bool(status_data.get("battery_supported"))
+            else:
+                cur.setdefault("battery_supported", False)
+            if (rtype != prev_type or sw != prev_w or sh != prev_h) and not cur.get("custom_name"):
+                cur["name"] = _default_robot_name(ip, rtype, sw, sh)
             if status_data is not None:
                 cur["last_seen"] = now
         _save_robots()
         return dict(cur)
 
 
+def _touch_robot_seen(ip: str) -> None:
+    """Update last_seen for `ip` without hijacking a user-selected `_LAST_ROBOT_IP`."""
+    if not ip or not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", ip):
+        return
+    now = time.time()
+    with _ROBOTS_LOCK:
+        cur = _ROBOTS.get(ip)
+        if cur is None:
+            _ROBOTS[ip] = {
+                "ip": ip,
+                "name": _default_robot_name(ip, "unknown"),
+                "type": "unknown",
+                "screen_width": 0,
+                "screen_height": 0,
+                "battery_supported": False,
+                "custom_name": False,
+                "last_seen": now,
+            }
+        else:
+            cur["last_seen"] = now
+        _save_robots()
+    with _ROBOT_STATE_LOCK:
+        if not _LAST_ROBOT_IP:
+            _save_last_robot_ip(ip)
+
+
+def get_robot_stream_target(ip: str | None = None) -> tuple[str, int, int]:
+    """Return `(target_type, screen_width, screen_height)` for streaming to a robot."""
+    with _ROBOT_STATE_LOCK:
+        target_ip = ip or _LAST_ROBOT_IP
+        cache_data = _ROBOT_CACHE_DATA if (isinstance(_ROBOT_CACHE_DATA, dict) and _ROBOT_CACHE_DATA.get("ip") == target_ip) else None
+    saved = None
+    with _ROBOTS_LOCK:
+        if target_ip and target_ip in _ROBOTS:
+            saved = dict(_ROBOTS[target_ip])
+    if cache_data is not None:
+        rtype = _detect_robot_type(cache_data)
+    elif saved and saved.get("type") in ("oled", "lcd"):
+        rtype = str(saved["type"])
+    else:
+        rtype = "oled"
+    sw, sh = _resolve_screen_dims(rtype, cache_data, saved)
+    return rtype, sw, sh
+
+
 def list_robots() -> list[dict]:
     now = time.time()
+    with _ROBOT_STATE_LOCK:
+        active_ip = _LAST_ROBOT_IP
     with _ROBOTS_LOCK:
         items = []
         for ip, r in _ROBOTS.items():
+            rtype = r.get("type", "unknown")
+            sw, sh = _resolve_screen_dims(rtype, None, r)
             items.append({
                 "ip": ip,
-                "name": r.get("name") or _default_robot_name(ip, r.get("type", "unknown")),
-                "type": r.get("type", "unknown"),
-                "active": ip == _LAST_ROBOT_IP,
+                "name": r.get("name") or _default_robot_name(ip, rtype, sw, sh),
+                "type": rtype,
+                "screen_width": sw,
+                "screen_height": sh,
+                "battery_supported": bool(r.get("battery_supported", False)),
+                "active": ip == active_ip,
                 "online": (now - float(r.get("last_seen") or 0)) < 120.0,
                 "last_seen": float(r.get("last_seen") or 0),
             })
@@ -278,6 +375,17 @@ def _save_last_robot_ip(ip: str) -> None:
                 f.write(ip)
         except OSError:
             pass
+
+
+def _select_active_robot_ip(ip: str, clear_cache: bool = True) -> int:
+    global _ROBOT_EPOCH, _ROBOT_CACHE_DATA, _ROBOT_CACHE_TS
+    with _ROBOT_STATE_LOCK:
+        _ROBOT_EPOCH += 1
+        _save_last_robot_ip(ip)
+        if clear_cache:
+            _ROBOT_CACHE_DATA = None
+            _ROBOT_CACHE_TS = 0.0
+        return _ROBOT_EPOCH
 
 
 def _load_last_robot_ip() -> None:
@@ -367,21 +475,29 @@ def scan_for_robot(force: bool = False) -> dict | None:
                 if res:
                     found_all.append(res)
 
+        with _ROBOT_STATE_LOCK:
+            snap_epoch = _ROBOT_EPOCH
+            cur_selected_ip = _LAST_ROBOT_IP
+
         if found_all:
             for f_ip, f_data in found_all:
                 _register_robot(f_ip, f_data)
-            # Keep currently selected robot if it is online; otherwise pick the first found
-            chosen_ip, chosen_data = found_all[0]
+            # Keep currently selected robot if it is online; do NOT silently hijack if user selected another robot
+            chosen_ip, chosen_data = None, None
             for f_ip, f_data in found_all:
-                if f_ip == _LAST_ROBOT_IP:
+                if f_ip == cur_selected_ip:
                     chosen_ip, chosen_data = f_ip, f_data
                     break
-            _save_last_robot_ip(chosen_ip)
-            _ROBOT_CACHE_DATA = chosen_data
-            _ROBOT_CACHE_TS = time.time()
+            if chosen_ip is None and not cur_selected_ip:
+                chosen_ip, chosen_data = found_all[0]
+            with _ROBOT_STATE_LOCK:
+                if _ROBOT_EPOCH == snap_epoch and chosen_ip is not None:
+                    _save_last_robot_ip(chosen_ip)
+                    _ROBOT_CACHE_DATA = chosen_data
+                    _ROBOT_CACHE_TS = time.time()
             ips_str = ", ".join(ip for ip, _ in found_all)
             print(f"[{_ts()}] [ROBOT AUTO-DISCOVERED] {ips_str} in {time.time()-t0:.2f}s", flush=True)
-            return chosen_data
+            return chosen_data if chosen_data is not None else found_all[0][1]
         print(f"[{_ts()}] [ROBOT SCAN] Not found on {prefixes} ({time.time()-t0:.2f}s)", flush=True)
         return None
     finally:
@@ -397,29 +513,39 @@ def _trigger_bg_robot_scan() -> None:
 def _fetch_robot_status(force: bool = False) -> dict | None:
     global _ROBOT_CACHE_DATA, _ROBOT_CACHE_TS
     now = time.time()
-    if not force and _ROBOT_CACHE_DATA is not None and (now - _ROBOT_CACHE_TS) < 8.0:
-        return _ROBOT_CACHE_DATA
+    with _ROBOT_STATE_LOCK:
+        snap_epoch = _ROBOT_EPOCH
+        active_ip = _LAST_ROBOT_IP
+        cached_data = _ROBOT_CACHE_DATA
+        cached_ts = _ROBOT_CACHE_TS
+    if not force and cached_data is not None and (now - cached_ts) < 8.0:
+        return cached_data
 
     candidates = []
-    if _LAST_ROBOT_IP:
-        candidates.append(_LAST_ROBOT_IP)
-    # Also try same-subnet .169 or .43 only if matching current active prefix
-    prefixes, _ = _get_local_lan_prefixes()
-    for p in prefixes:
-        for host in (169, 43):
-            cand = f"{p}.{host}"
-            if cand not in candidates:
-                candidates.append(cand)
+    if active_ip:
+        # Never silently hijack a user-selected robot with hardcoded fallback IPs
+        candidates.append(active_ip)
+    else:
+        prefixes, _ = _get_local_lan_prefixes()
+        for p in prefixes:
+            for host in (169, 43):
+                cand = f"{p}.{host}"
+                if cand not in candidates:
+                    candidates.append(cand)
 
     for ip in candidates:
         try:
             status, text = _robot_request(ip, "GET", "/api/status", None, timeout=1.8)
             if status == 200 and text:
                 data = json.loads(text)
-                _save_last_robot_ip(ip)
                 _register_robot(ip, data)
-                _ROBOT_CACHE_DATA = data
-                _ROBOT_CACHE_TS = time.time()
+                with _ROBOT_STATE_LOCK:
+                    if _ROBOT_EPOCH != snap_epoch:
+                        return _ROBOT_CACHE_DATA
+                    if not _LAST_ROBOT_IP:
+                        _save_last_robot_ip(ip)
+                    _ROBOT_CACHE_DATA = data
+                    _ROBOT_CACHE_TS = time.time()
                 return data
         except Exception:
             continue
@@ -428,8 +554,9 @@ def _fetch_robot_status(force: bool = False) -> dict | None:
     _trigger_bg_robot_scan()
 
     # Grace period: avoid UI flickering "offline" on brief Wi-Fi/buffering hiccups
-    if _ROBOT_CACHE_DATA is not None and (now - _ROBOT_CACHE_TS) < 25.0:
-        return _ROBOT_CACHE_DATA
+    with _ROBOT_STATE_LOCK:
+        if _ROBOT_EPOCH == snap_epoch and _ROBOT_CACHE_DATA is not None and (now - _ROBOT_CACHE_TS) < 25.0:
+            return _ROBOT_CACHE_DATA
     return None
 
 
@@ -1071,7 +1198,7 @@ def handle_upload_mp3(filename: str, raw_bytes: bytes) -> dict:
 
 
 def mutate_robots(payload: dict) -> dict:
-    global _LAST_ROBOT_IP, _ROBOT_CACHE_DATA, _ROBOT_CACHE_TS
+    global _LAST_ROBOT_IP, _ROBOT_CACHE_DATA, _ROBOT_CACHE_TS, _ROBOT_EPOCH
     action = str(payload.get("action", "")).strip().lower()
     if action == "scan":
         data = scan_for_robot(force=True)
@@ -1090,16 +1217,16 @@ def mutate_robots(payload: dict) -> dict:
         ip = str(payload.get("ip", "")).strip()
         if not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", ip):
             return {"ok": False, "error": "Địa chỉ IP robot không hợp lệ"}
-        _save_last_robot_ip(ip)
-        _ROBOT_CACHE_DATA = None
-        _ROBOT_CACHE_TS = 0.0
+        sel_epoch = _select_active_robot_ip(ip, clear_cache=True)
         data = None
         try:
             st, txt = _robot_request(ip, "GET", "/api/status", None, timeout=2.0)
             if st == 200 and txt:
                 data = json.loads(txt)
-                _ROBOT_CACHE_DATA = data
-                _ROBOT_CACHE_TS = time.time()
+                with _ROBOT_STATE_LOCK:
+                    if _ROBOT_EPOCH == sel_epoch:
+                        _ROBOT_CACHE_DATA = data
+                        _ROBOT_CACHE_TS = time.time()
         except Exception:
             pass
         entry = _register_robot(ip, data)
@@ -1131,16 +1258,21 @@ def mutate_robots(payload: dict) -> dict:
         with _ROBOTS_LOCK:
             _ROBOTS.pop(ip, None)
             _save_robots()
-        if _LAST_ROBOT_IP == ip:
+        with _ROBOT_STATE_LOCK:
+            was_active = (_LAST_ROBOT_IP == ip)
+        if was_active:
             rem = list_robots()
-            _LAST_ROBOT_IP = rem[0]["ip"] if rem else ""
-            _ROBOT_CACHE_DATA = None
-            _ROBOT_CACHE_TS = 0.0
-            try:
-                with open(LAST_ROBOT_IP_PATH, "w", encoding="utf-8") as f:
-                    f.write(_LAST_ROBOT_IP)
-            except OSError:
-                pass
+            next_ip = rem[0]["ip"] if rem else ""
+            with _ROBOT_STATE_LOCK:
+                _ROBOT_EPOCH += 1
+                _LAST_ROBOT_IP = next_ip
+                _ROBOT_CACHE_DATA = None
+                _ROBOT_CACHE_TS = 0.0
+                try:
+                    with open(LAST_ROBOT_IP_PATH, "w", encoding="utf-8") as f:
+                        f.write(_LAST_ROBOT_IP)
+                except OSError:
+                    pass
         return {"ok": True, "robots": list_robots(), "message": f"Đã xóa {ip} khỏi danh sách"}
 
     return {"ok": False, "error": "action không hợp lệ"}
@@ -1784,14 +1916,13 @@ class MusicHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/oled_video":
             import oled_proxy
-            active_type = "oled"
-            with _ROBOTS_LOCK:
-                if _LAST_ROBOT_IP in _ROBOTS:
-                    active_type = str(_ROBOTS[_LAST_ROBOT_IP].get("type") or "oled")
+            active_type, active_w, active_h = get_robot_stream_target(_LAST_ROBOT_IP)
             st, body = oled_proxy.start_oled_video_from_app(
                 self._read_json_body(),
                 robot_ip=_LAST_ROBOT_IP,
                 target_type=active_type,
+                screen_width=active_w,
+                screen_height=active_h,
             )
             self._send_json(body, st)
             return
@@ -1918,8 +2049,9 @@ class MusicHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/stream_pcm":
-            if self.client_address[0] not in ("127.0.0.1", "0.0.0.0"):
-                _LAST_ROBOT_IP = self.client_address[0]
+            client_ip = self.client_address[0]
+            if client_ip not in ("127.0.0.1", "0.0.0.0"):
+                _touch_robot_seen(client_ip)
             qs = parse_qs(parsed.query)
             song = (qs.get("song") or [""])[0].strip()
             artist = (qs.get("artist") or [""])[0].strip()

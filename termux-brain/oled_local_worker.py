@@ -268,8 +268,10 @@ def build_ffmpeg_cmd(
     invert: bool = False,
     preset: str = DEFAULT_PRESET,
     target_type: str = "oled",
+    screen_width: int = 0,
+    screen_height: int = 0,
 ) -> list[str]:
-    """Construct the ffmpeg command for 1-bit OLED or 240x240 MJPEG LCD video and/or anti-crackle MP3 audio."""
+    """Construct the ffmpeg command for 1-bit OLED or adaptive MJPEG LCD video (240x240 / 284x240) and/or anti-crackle MP3 audio."""
     need_video = mode in ("video", "sync")
     need_audio = mode in ("audio", "sync")
     clamped_contrast = max(0.5, min(3.0, float(contrast)))
@@ -284,7 +286,21 @@ def build_ffmpeg_cmd(
     ]
     if need_video:
         if tt == "lcd":
-            vf_lcd = f"fps={fps},crop=min(iw\\,ih):min(iw\\,ih),scale={LCD_SIZE}:{LCD_SIZE}:flags=fast_bilinear"
+            try:
+                lcd_w = int(screen_width or 0)
+                lcd_h = int(screen_height or 0)
+            except (TypeError, ValueError):
+                lcd_w, lcd_h = 0, 0
+            if lcd_w <= 0 or lcd_h <= 0:
+                lcd_w, lcd_h = LCD_SIZE, LCD_SIZE
+            if lcd_w == lcd_h:
+                vf_lcd = f"fps={fps},crop=min(iw\\,ih):min(iw\\,ih),scale={lcd_w}:{lcd_h}:flags=fast_bilinear"
+            else:
+                vf_lcd = (
+                    f"fps={fps},"
+                    f"scale={lcd_w}:{lcd_h}:force_original_aspect_ratio=increase:flags=fast_bilinear,"
+                    f"crop={lcd_w}:{lcd_h}"
+                )
             cmd += [
                 "-map",
                 "0:v:0",
@@ -486,6 +502,8 @@ class _LocalStreamSession:
         preset: str = DEFAULT_PRESET,
         title: str = "",
         target_type: str = "oled",
+        screen_width: int = 0,
+        screen_height: int = 0,
     ):
         self.query = query
         self.title = (title or query).strip()
@@ -494,6 +512,8 @@ class _LocalStreamSession:
         self.invert = bool(invert)
         self.contrast = float(contrast)
         self.target_type = str(target_type or "oled").strip().lower()
+        self.screen_width = int(screen_width or 0)
+        self.screen_height = int(screen_height or 0)
         self.fps = int(LCD_FPS if self.target_type == "lcd" else fps)
         self.preset = str(preset or DEFAULT_PRESET).strip().lower()
         self.started_at = time.monotonic()
@@ -507,7 +527,28 @@ class _LocalStreamSession:
         self._ff_proc: subprocess.Popen | None = None
         self._audio_server: _EphemeralAudioServer | None = None
         self._audio_started = False
+        self._lcd_sock: socket.socket | None = None
+        self._lcd_sock_lock = threading.Lock()
         self._thread: threading.Thread | None = None
+
+    def _close_lcd_sock(self, send_stop: bool = False) -> None:
+        with self._lcd_sock_lock:
+            sock = self._lcd_sock
+            self._lcd_sock = None
+        if sock is not None:
+            if send_stop:
+                try:
+                    sock.sendall(MAGIC_MJPG_STOP)
+                except OSError:
+                    pass
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                sock.close()
+            except OSError:
+                pass
 
     def start(self) -> None:
         self.active = True
@@ -525,6 +566,7 @@ class _LocalStreamSession:
             self._audio_server = None
         if self.mode in ("video", "sync"):
             if self.target_type == "lcd":
+                self._close_lcd_sock(send_stop=True)
                 _send_lcd_stop(self.robot_ip)
             else:
                 _send_udp_stop(self.robot_ip)
@@ -662,6 +704,8 @@ class _LocalStreamSession:
             sock = socket.create_connection((self.robot_ip, LCD_TCP_PORT), timeout=4.0)
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             sock.settimeout(4.0)
+            with self._lcd_sock_lock:
+                self._lcd_sock = sock
         except OSError:
             self.first_frame_event.set()
             return
@@ -695,14 +739,7 @@ class _LocalStreamSession:
                     next_t = time.monotonic()
         finally:
             self.first_frame_event.set()
-            try:
-                sock.sendall(MAGIC_MJPG_STOP)
-            except OSError:
-                pass
-            try:
-                sock.close()
-            except OSError:
-                pass
+            self._close_lcd_sock(send_stop=True)
 
     def _run(self) -> None:
         os.makedirs(CACHE_DIR, exist_ok=True)
@@ -752,6 +789,8 @@ class _LocalStreamSession:
                 invert=self.invert,
                 preset=self.preset,
                 target_type=self.target_type,
+                screen_width=self.screen_width,
+                screen_height=self.screen_height,
             )
             self._ff_proc = subprocess.Popen(
                 ff_cmd,
@@ -822,6 +861,8 @@ def start_local_stream(
     preset: str = DEFAULT_PRESET,
     title: str = "",
     target_type: str = "oled",
+    screen_width: int = 0,
+    screen_height: int = 0,
 ) -> tuple[int, dict]:
     """Start a Termux-local OLED/audio stream targeting `robot_ip`."""
     global _ACTIVE_SESSION
@@ -858,6 +899,19 @@ def start_local_stream(
 
     display_title = str(title or "").strip() or q
 
+    is_lcd = str(target_type or "oled").strip().lower() == "lcd"
+    try:
+        eff_w = int(screen_width or 0)
+        eff_h = int(screen_height or 0)
+    except (TypeError, ValueError):
+        eff_w, eff_h = 0, 0
+    if is_lcd:
+        if eff_w <= 0 or eff_h <= 0:
+            eff_w, eff_h = LCD_SIZE, LCD_SIZE
+    else:
+        if eff_w <= 0 or eff_h <= 0:
+            eff_w, eff_h = OLED_W, OLED_H
+
     with _STATE_LOCK:
         if _ACTIVE_SESSION is not None:
             _ACTIVE_SESSION.stop()
@@ -871,15 +925,17 @@ def start_local_stream(
             preset=p,
             title=display_title,
             target_type=target_type,
+            screen_width=eff_w,
+            screen_height=eff_h,
         )
         _ACTIVE_SESSION = session
         session.start()
 
-    is_lcd = str(target_type or "oled").strip().lower() == "lcd"
+    dim_lbl = f"{eff_w}×{eff_h}"
     mode_label = {
-        "video": "chỉ hình màu 240×240" if is_lcd else "chỉ hình OLED",
+        "video": f"chỉ hình màu {dim_lbl}" if is_lcd else "chỉ hình OLED",
         "audio": "chỉ tiếng loa robot",
-        "sync": "hình màu 240×240 kèm tiếng" if is_lcd else "hình OLED kèm tiếng",
+        "sync": f"hình màu {dim_lbl} kèm tiếng" if is_lcd else "hình OLED kèm tiếng",
     }[m]
     return 200, {
         "ok": True,
@@ -888,6 +944,8 @@ def start_local_stream(
         "mode": m,
         "preset": p,
         "target_type": "lcd" if is_lcd else "oled",
+        "screen_width": eff_w,
+        "screen_height": eff_h,
         "fps": LCD_FPS if is_lcd else DEFAULT_FPS,
         "title": display_title,
         "robot_ip": ip,

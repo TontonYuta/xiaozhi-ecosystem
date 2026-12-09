@@ -186,8 +186,10 @@ def start_oled_video_from_app(
     body: dict,
     robot_ip: str | None = None,
     target_type: str = "oled",
+    screen_width: int = 0,
+    screen_height: int = 0,
 ) -> tuple[int, dict]:
-    """Forward dynamic YouTube/video OLED stream request from Companion App.
+    """Forward dynamic YouTube/video OLED/LCD stream request from Companion App.
 
     When PC Agent integration is disabled in Settings (default), streams directly
     from Mi 10S `oled_local_worker` with zero LAN discovery delay.
@@ -213,6 +215,12 @@ def start_oled_video_from_app(
     if effective_target_type not in ("oled", "lcd"):
         effective_target_type = "oled"
 
+    try:
+        eff_w = int(body.get("screen_width") or screen_width or 0)
+        eff_h = int(body.get("screen_height") or screen_height or 0)
+    except (TypeError, ValueError):
+        eff_w, eff_h = 0, 0
+
     if not _pc_enabled() or effective_target_type == "lcd":
         return oled_local_worker.start_local_stream(
             query=query,
@@ -223,6 +231,8 @@ def start_oled_video_from_app(
             preset=preset,
             title=title,
             target_type=effective_target_type,
+            screen_width=eff_w,
+            screen_height=eff_h,
         )
 
     payload = {

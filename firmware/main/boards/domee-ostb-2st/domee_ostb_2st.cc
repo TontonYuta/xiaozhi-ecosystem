@@ -19,6 +19,7 @@
 #include <esp_adc/adc_oneshot.h>
 #include <esp_lvgl_port.h>
 #include <esp_heap_caps.h>
+#include <esp_timer.h>
 #include <jpeg_decoder.h>
 #include <lwip/sockets.h>
 #include <lwip/netdb.h>
@@ -97,10 +98,47 @@ private:
     lv_obj_t* reticle_br_       = nullptr;
     lv_timer_t* hud_timer_      = nullptr;
 
-    // Watch Face Overlay
+    // Floating Notification Toast Pill (top layer)
+    lv_obj_t* notif_pill_       = nullptr;
+    lv_obj_t* notif_lbl_        = nullptr;
+    lv_timer_t* notif_timer_    = nullptr;
+    bool cyber_media_active_    = false;
+
+    // Watch Face Overlay (thread-safe atomic enum)
+    enum WfStyle : int {
+        kWfOff = 0,
+        kWfDigital,
+        kWfAnalog,
+        kWfDesk,
+        kWfMinimal,
+        kWfRadar,
+        kWfAstro
+    };
+    static const char* WfStyleToName(int s) {
+        switch (s) {
+            case kWfDigital: return "digital";
+            case kWfAnalog:  return "analog";
+            case kWfDesk:    return "desk";
+            case kWfMinimal: return "minimal";
+            case kWfRadar:   return "radar";
+            case kWfAstro:   return "astro";
+            default:         return "off";
+        }
+    }
+    static WfStyle ParseWfStyle(const std::string& style) {
+        if (style.empty() || style == "off" || style == "none") return kWfOff;
+        if (style == "analog")  return kWfAnalog;
+        if (style == "digital") return kWfDigital;
+        if (style == "desk")    return kWfDesk;
+        if (style == "minimal") return kWfMinimal;
+        if (style == "radar")   return kWfRadar;
+        if (style == "astro")   return kWfAstro;
+        return kWfDigital;
+    }
+
     lv_obj_t* wf_root_          = nullptr;
     lv_timer_t* wf_timer_       = nullptr;
-    std::string wf_style_       = "off";
+    std::atomic<int> wf_style_{kWfOff};
 
     // Analog (Chrono Cockpit)
     lv_obj_t* an_hr_line_       = nullptr;
@@ -145,10 +183,11 @@ private:
     std::atomic<int> bat_pct_{85};
     std::atomic<bool> bat_chg_{false};
 
-    // PSRAM MJPEG Live Video
+    // PSRAM MJPEG Live Video (double-buffered)
     lv_obj_t* video_backdrop_   = nullptr;
     lv_obj_t* video_canvas_     = nullptr;
-    uint16_t* video_buf_        = nullptr;
+    uint16_t* video_buf_[2]     = {nullptr, nullptr};
+    int video_active_buf_       = 0;
     int video_w_                = 0;
     int video_h_                = 0;
     std::atomic<bool> video_active_{false};
@@ -170,6 +209,18 @@ private:
         if (rssi >= -67) return 3;
         if (rssi >= -78) return 2;
         return 1;
+    }
+
+    void SetHudChromeHiddenLocked(bool hidden) {
+        lv_obj_t* elems[] = {
+            hud_top_bar_, hud_footer_bar_,
+            reticle_tl_, reticle_tr_, reticle_bl_, reticle_br_
+        };
+        for (auto* el : elems) {
+            if (el && lv_obj_is_valid(el)) {
+                lv_obj_set_hidden(el, hidden);
+            }
+        }
     }
 
     void ApplyReticleColor(lv_color_t col) {
@@ -195,7 +246,7 @@ private:
 
         // Hide default narrow status bar so our custom glass bar owns top 30px
         if (status_bar_) {
-            lv_obj_add_flag(status_bar_, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_hidden(status_bar_, true);
         }
         if (container_) {
             lv_obj_set_style_bg_color(container_, lv_color_hex(0x060A13), 0);
@@ -232,7 +283,7 @@ private:
             lv_obj_set_style_border_color(c, lv_color_hex(0x00E5FF), 0);
             lv_obj_set_style_border_side(c, side, 0);
             lv_obj_set_style_border_opa(c, LV_OPA_70, 0);
-            lv_obj_clear_flag(c, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_clickable(c, false);
             return c;
         };
         reticle_tl_ = make_corner(8, 36, static_cast<lv_border_side_t>(LV_BORDER_SIDE_TOP | LV_BORDER_SIDE_LEFT));
@@ -261,6 +312,19 @@ private:
         lv_obj_set_style_bg_color(hud_status_dot_, lv_color_hex(0x00E5FF), 0);
         lv_obj_set_style_bg_opa(hud_status_dot_, LV_OPA_COVER, 0);
 
+        // Subtle breathing pulse on status dot so the robot feels alive
+        lv_anim_t pulse;
+        lv_anim_init(&pulse);
+        lv_anim_set_var(&pulse, hud_status_dot_);
+        lv_anim_set_values(&pulse, LV_OPA_30, LV_OPA_COVER);
+        lv_anim_set_duration(&pulse, 1100);
+        lv_anim_set_reverse_duration(&pulse, 1100);
+        lv_anim_set_repeat_count(&pulse, LV_ANIM_REPEAT_INFINITE);
+        lv_anim_set_exec_cb(&pulse, [](void* obj, int32_t v) {
+            lv_obj_set_style_bg_opa(static_cast<lv_obj_t*>(obj), static_cast<lv_opa_t>(v), 0);
+        });
+        lv_anim_start(&pulse);
+
         hud_status_lbl_ = lv_label_create(hud_top_bar_);
         lv_label_set_text(hud_status_lbl_, "Sẵn sàng");
         lv_obj_set_pos(hud_status_lbl_, 23, 6);
@@ -272,7 +336,7 @@ private:
         // Wi-Fi Signal Indicator
         hud_wifi_lbl_ = lv_label_create(hud_top_bar_);
         lv_label_set_text(hud_wifi_lbl_, "W--");
-        lv_obj_set_pos(hud_wifi_lbl_, 162, 7);
+        lv_obj_set_pos(hud_wifi_lbl_, 158, 7);
         lv_obj_set_style_text_color(hud_wifi_lbl_, lv_color_hex(0x38BDF8), 0);
         lv_obj_set_style_text_font(hud_wifi_lbl_, &lv_font_montserrat_14, 0);
 
@@ -280,7 +344,7 @@ private:
         hud_bat_shell_ = lv_obj_create(hud_top_bar_);
         lv_obj_remove_style_all(hud_bat_shell_);
         lv_obj_set_size(hud_bat_shell_, 26, 12);
-        lv_obj_set_pos(hud_bat_shell_, 208, 9);
+        lv_obj_set_pos(hud_bat_shell_, 200, 9);
         lv_obj_set_style_radius(hud_bat_shell_, 3, 0);
         lv_obj_set_style_border_width(hud_bat_shell_, 1, 0);
         lv_obj_set_style_border_color(hud_bat_shell_, lv_color_hex(0x64748B), 0);
@@ -297,7 +361,7 @@ private:
 
         hud_bat_pct_ = lv_label_create(hud_top_bar_);
         lv_label_set_text(hud_bat_pct_, "85%");
-        lv_obj_set_pos(hud_bat_pct_, 238, 7);
+        lv_obj_set_pos(hud_bat_pct_, 230, 7);
         lv_obj_set_style_text_color(hud_bat_pct_, lv_color_hex(0xCBD5E1), 0);
         lv_obj_set_style_text_font(hud_bat_pct_, &lv_font_montserrat_14, 0);
 
@@ -352,6 +416,11 @@ private:
         }
         int pct = bat_pct_.load();
         bool chg = bat_chg_.load();
+        if (hud_bat_shell_ && lv_obj_is_valid(hud_bat_shell_)) {
+            lv_color_t border_col = chg ? lv_color_hex(0x00E5FF)
+                                  : (pct <= 20 ? lv_color_hex(0xEF4444) : lv_color_hex(0x64748B));
+            lv_obj_set_style_border_color(hud_bat_shell_, border_col, 0);
+        }
         if (hud_bat_fill_ && lv_obj_is_valid(hud_bat_fill_)) {
             int fw = (pct * 22) / 100;
             if (fw < 2) fw = 2;
@@ -365,6 +434,9 @@ private:
             char pb[12];
             snprintf(pb, sizeof(pb), "%s%d%%", chg ? "+" : "", pct);
             lv_label_set_text(hud_bat_pct_, pb);
+            lv_color_t txt_col = chg ? lv_color_hex(0x38BDF8)
+                               : (pct <= 20 ? lv_color_hex(0xEF4444) : lv_color_hex(0xCBD5E1));
+            lv_obj_set_style_text_color(hud_bat_pct_, txt_col, 0);
         }
     }
 
@@ -373,11 +445,11 @@ private:
     // ─────────────────────────────────────────────────────────────────────────
     void DestroyWatchFaceLocked() {
         if (wf_timer_) {
-            lv_timer_del(wf_timer_);
+            lv_timer_delete(wf_timer_);
             wf_timer_ = nullptr;
         }
         if (wf_root_ && lv_obj_is_valid(wf_root_)) {
-            lv_obj_del(wf_root_);
+            lv_obj_delete(wf_root_);
         }
         wf_root_ = nullptr;
         an_hr_line_ = an_min_line_ = an_sec_line_ = nullptr;
@@ -777,7 +849,8 @@ private:
             snprintf(date_buf, sizeof(date_buf), "Đang đồng bộ giờ...");
         }
 
-        if (wf_style_ == "analog") {
+        const int cur_wf = wf_style_.load();
+        if (cur_wf == kWfAnalog) {
             const float cx = 96.0f, cy = 120.0f;
             float hr_rad  = (((hh % 12) * 30.0f + mm * 0.5f) - 90.0f) * 3.1415926f / 180.0f;
             float min_rad = ((mm * 6.0f + ss * 0.1f) - 90.0f) * 3.1415926f / 180.0f;
@@ -806,7 +879,7 @@ private:
             lv_label_set_text(an_bat_lbl_, sb);
             snprintf(sb, sizeof(sb), "WIFI %d/4", bars);
             lv_label_set_text(an_wifi_lbl_, sb);
-        } else if (wf_style_ == "digital" || wf_style_ == "desk" || wf_style_ == "minimal") {
+        } else if (cur_wf == kWfDigital || cur_wf == kWfDesk || cur_wf == kWfMinimal) {
             char hb[8], mb[8], sb[12], meta[40];
             snprintf(hb, sizeof(hb), "%02d", hh);
             snprintf(mb, sizeof(mb), "%02d", mm);
@@ -816,7 +889,7 @@ private:
             if (dg_sec_lbl_) lv_label_set_text(dg_sec_lbl_, sb);
             if (dg_date_lbl_) lv_label_set_text(dg_date_lbl_, date_buf);
             if (dg_meta_lbl_) {
-                if (wf_style_ == "minimal") {
+                if (cur_wf == kWfMinimal) {
                     snprintf(meta, sizeof(meta), "%s%d%%  W%d", chg ? "+" : "", pct, bars);
                 } else {
                     snprintf(meta, sizeof(meta), "DOMEE DECK   |   BAT %s%d%%   W%d", chg ? "+" : "", pct, bars);
@@ -824,12 +897,12 @@ private:
                 lv_label_set_text(dg_meta_lbl_, meta);
             }
             if (dg_sec_bar_) {
-                int max_w = (wf_style_ == "desk") ? 232 : 252;
+                int max_w = (cur_wf == kWfDesk) ? 232 : 252;
                 int bw = (ss * max_w) / 59;
                 if (bw < 6) bw = 6;
                 lv_obj_set_width(dg_sec_bar_, bw);
             }
-        } else if (wf_style_ == "radar") {
+        } else if (cur_wf == kWfRadar) {
             rd_angle_ = (rd_angle_ + 18) % 360;
             float rad = (rd_angle_ - 90.0f) * 3.1415926f / 180.0f;
             rd_pts_[0] = {P(96.0f), P(120.0f)};
@@ -843,7 +916,7 @@ private:
             lv_label_set_text(rd_date_lbl_, bb);
             snprintf(bb, sizeof(bb), "PWR %s%d%%", chg ? "+" : "", pct);
             lv_label_set_text(rd_bat_lbl_, bb);
-        } else if (wf_style_ == "astro") {
+        } else if (cur_wf == kWfAstro) {
             as_angle_ = (as_angle_ + 12) % 360;
             float rad = as_angle_ * 3.1415926f / 180.0f;
             int sx = static_cast<int>(lroundf(86.0f + cosf(rad) * 64.0f)) - 6;
@@ -897,12 +970,67 @@ public:
         }
     }
 
+    void SetMediaOverlayActive(bool active) override {
+        SpiLcdDisplay::SetMediaOverlayActive(active);
+        DisplayLockGuard lock(this);
+        cyber_media_active_ = active;
+        SetHudChromeHiddenLocked(cyber_media_active_ || wf_root_ != nullptr);
+        if (wf_root_ && lv_obj_is_valid(wf_root_)) {
+            lv_obj_set_hidden(wf_root_, cyber_media_active_);
+        }
+    }
+
+    using SpiLcdDisplay::ShowNotification;
+    void ShowNotification(const char* notification, int duration_ms = 3000) override {
+        if (!notification) return;
+        DisplayLockGuard lock(this);
+        if (!notif_pill_ || !lv_obj_is_valid(notif_pill_)) {
+            notif_pill_ = lv_obj_create(lv_layer_top());
+            lv_obj_remove_style_all(notif_pill_);
+            lv_obj_set_size(notif_pill_, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+            lv_obj_set_style_max_width(notif_pill_, DISPLAY_WIDTH - 24, 0);
+            lv_obj_set_style_bg_color(notif_pill_, lv_color_hex(0x0F172A), 0);
+            lv_obj_set_style_bg_opa(notif_pill_, LV_OPA_90, 0);
+            lv_obj_set_style_radius(notif_pill_, 12, 0);
+            lv_obj_set_style_border_width(notif_pill_, 1, 0);
+            lv_obj_set_style_border_color(notif_pill_, lv_color_hex(0x00E5FF), 0);
+            lv_obj_set_style_pad_hor(notif_pill_, 12, 0);
+            lv_obj_set_style_pad_ver(notif_pill_, 6, 0);
+            lv_obj_set_clickable(notif_pill_, false);
+            lv_obj_set_scrollable(notif_pill_, false);
+            lv_obj_align(notif_pill_, LV_ALIGN_TOP_MID, 0, 34);
+
+            notif_lbl_ = lv_label_create(notif_pill_);
+            lv_obj_set_style_text_color(notif_lbl_, lv_color_hex(0xF8FAFC), 0);
+            lv_obj_set_style_text_font(notif_lbl_, &lv_font_montserrat_14, 0);
+            lv_obj_set_style_text_align(notif_lbl_, LV_TEXT_ALIGN_CENTER, 0);
+        }
+        lv_label_set_text(notif_lbl_, notification);
+        lv_obj_set_hidden(notif_pill_, false);
+        lv_obj_move_foreground(notif_pill_);
+
+        if (notif_timer_) {
+            lv_timer_delete(notif_timer_);
+            notif_timer_ = nullptr;
+        }
+        uint32_t ms = (duration_ms > 200) ? static_cast<uint32_t>(duration_ms) : 2000;
+        notif_timer_ = lv_timer_create([](lv_timer_t* t) {
+            auto* self = static_cast<CyberDeskDisplay*>(lv_timer_get_user_data(t));
+            if (self->notif_pill_ && lv_obj_is_valid(self->notif_pill_)) {
+                lv_obj_set_hidden(self->notif_pill_, true);
+            }
+            self->notif_timer_ = nullptr;
+        }, ms, this);
+        lv_timer_set_repeat_count(notif_timer_, 1);
+    }
+
     void SetWatchFace(const std::string& style) {
         DisplayLockGuard lock(this);
         DestroyWatchFaceLocked();
-        wf_style_ = style;
-        if (style.empty() || style == "off" || style == "none") {
-            wf_style_ = "off";
+        WfStyle parsed = ParseWfStyle(style);
+        wf_style_.store(parsed);
+        if (parsed == kWfOff) {
+            SetHudChromeHiddenLocked(cyber_media_active_);
             return;
         }
         wf_root_ = lv_obj_create(lv_screen_active());
@@ -910,28 +1038,24 @@ public:
         lv_obj_set_size(wf_root_, DISPLAY_WIDTH, DISPLAY_HEIGHT);
         lv_obj_set_pos(wf_root_, 0, 0);
         lv_obj_set_style_bg_opa(wf_root_, LV_OPA_COVER, 0);
-        lv_obj_clear_flag(wf_root_, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_scrollable(wf_root_, false);
+        SetHudChromeHiddenLocked(true);
 
         uint32_t period_ms = 1000;
-        if (style == "analog") {
-            BuildAnalogCockpit(wf_root_);
-        } else if (style == "digital") {
-            BuildDigitalCyber(wf_root_);
-        } else if (style == "desk") {
-            BuildDeskVfd(wf_root_);
-        } else if (style == "minimal") {
-            BuildMinimalSwiss(wf_root_);
-        } else if (style == "radar") {
-            BuildRadarSonar(wf_root_);
-            period_ms = 120;
-        } else if (style == "astro") {
-            BuildAstroOrbital(wf_root_);
-            period_ms = 140;
-        } else {
-            wf_style_ = "digital";
-            BuildDigitalCyber(wf_root_);
+        switch (parsed) {
+            case kWfAnalog:  BuildAnalogCockpit(wf_root_); break;
+            case kWfDigital: BuildDigitalCyber(wf_root_);  break;
+            case kWfDesk:    BuildDeskVfd(wf_root_);       break;
+            case kWfMinimal: BuildMinimalSwiss(wf_root_);  break;
+            case kWfRadar:   BuildRadarSonar(wf_root_);    period_ms = 120; break;
+            case kWfAstro:   BuildAstroOrbital(wf_root_);  period_ms = 140; break;
+            default:         BuildDigitalCyber(wf_root_);  break;
         }
 
+        lv_obj_move_foreground(wf_root_);
+        if (cyber_media_active_) {
+            lv_obj_set_hidden(wf_root_, true);
+        }
         UpdateWatchFaceTick();
         wf_timer_ = lv_timer_create([](lv_timer_t* t) {
             auto* self = static_cast<CyberDeskDisplay*>(lv_timer_get_user_data(t));
@@ -940,14 +1064,15 @@ public:
     }
 
     const char* GetDisplayMode() const override {
-        return (wf_style_ == "off") ? "eyes" : "clock";
+        return (wf_style_.load() == kWfOff) ? "face" : "clock";
     }
 
     bool SetDisplayMode(const char* mode) override {
         if (!mode) return false;
         std::string m(mode);
         if (m == "clock") {
-            SetWatchFace(wf_style_ == "off" ? "digital" : wf_style_);
+            int cur = wf_style_.load();
+            SetWatchFace(cur == kWfOff ? "digital" : WfStyleToName(cur));
             return true;
         }
         SetWatchFace("off");
@@ -955,7 +1080,7 @@ public:
     }
 
     const char* GetClockStyle() const override {
-        return wf_style_.c_str();
+        return WfStyleToName(wf_style_.load());
     }
 
     bool SetClockStyle(const char* style) override {
@@ -965,29 +1090,25 @@ public:
     }
 
     void CycleWatchFace() {
-        static const char* kCycle[] = {"off", "digital", "analog", "desk", "minimal", "radar", "astro"};
-        int next = 0;
-        for (int i = 0; i < 7; ++i) {
-            if (wf_style_ == kCycle[i]) {
-                next = (i + 1) % 7;
-                break;
-            }
-        }
-        SetWatchFace(kCycle[next]);
+        int next = (wf_style_.load() + 1) % 7;
+        SetWatchFace(WfStyleToName(next));
     }
 
     void ShowJpegFrame(const uint8_t* jpeg_data, size_t jpeg_len, uint8_t* work_buf, size_t work_len) {
-        if (!video_buf_) {
-            video_buf_ = static_cast<uint16_t*>(
-                heap_caps_malloc(DISPLAY_WIDTH * DISPLAY_HEIGHT * sizeof(uint16_t),
-                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-            if (!video_buf_) return;
+        const size_t frame_bytes = DISPLAY_WIDTH * DISPLAY_HEIGHT * sizeof(uint16_t);
+        for (int i = 0; i < 2; ++i) {
+            if (!video_buf_[i]) {
+                video_buf_[i] = static_cast<uint16_t*>(
+                    heap_caps_malloc(frame_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+                if (!video_buf_[i]) return;
+            }
         }
+        const int next_buf = 1 - video_active_buf_;
         esp_jpeg_image_cfg_t jcfg = {};
         jcfg.indata = const_cast<uint8_t*>(jpeg_data);
         jcfg.indata_size = jpeg_len;
-        jcfg.outbuf = reinterpret_cast<uint8_t*>(video_buf_);
-        jcfg.outbuf_size = DISPLAY_WIDTH * DISPLAY_HEIGHT * sizeof(uint16_t);
+        jcfg.outbuf = reinterpret_cast<uint8_t*>(video_buf_[next_buf]);
+        jcfg.outbuf_size = frame_bytes;
         jcfg.out_format = JPEG_IMAGE_FORMAT_RGB565;
         jcfg.out_scale = JPEG_IMAGE_SCALE_0;
         jcfg.flags.swap_color_bytes = 0;
@@ -1009,21 +1130,23 @@ public:
                 lv_obj_set_pos(video_backdrop_, 0, 0);
                 lv_obj_set_style_bg_color(video_backdrop_, lv_color_black(), 0);
                 lv_obj_set_style_bg_opa(video_backdrop_, LV_OPA_COVER, 0);
-                lv_obj_clear_flag(video_backdrop_, LV_OBJ_FLAG_CLICKABLE);
+                lv_obj_set_clickable(video_backdrop_, false);
             }
             if (!video_canvas_ || !lv_obj_is_valid(video_canvas_) ||
                 video_w_ != out_img.width || video_h_ != out_img.height) {
                 if (video_canvas_ && lv_obj_is_valid(video_canvas_)) {
-                    lv_obj_del(video_canvas_);
+                    lv_obj_delete(video_canvas_);
                 }
                 video_canvas_ = lv_canvas_create(video_backdrop_);
-                lv_canvas_set_buffer(video_canvas_, video_buf_, out_img.width, out_img.height, LV_COLOR_FORMAT_RGB565);
                 lv_obj_set_size(video_canvas_, out_img.width, out_img.height);
                 lv_obj_center(video_canvas_);
-                lv_obj_clear_flag(video_canvas_, LV_OBJ_FLAG_CLICKABLE);
+                lv_obj_set_clickable(video_canvas_, false);
                 video_w_ = out_img.width;
                 video_h_ = out_img.height;
             }
+            lv_canvas_set_buffer(video_canvas_, video_buf_[next_buf],
+                                 out_img.width, out_img.height, LV_COLOR_FORMAT_RGB565);
+            video_active_buf_ = next_buf;
             video_active_.store(true);
             lv_obj_invalidate(video_canvas_);
             lvgl_port_unlock();
@@ -1032,15 +1155,13 @@ public:
 
     void StopVideo() {
         video_active_.store(false);
-        if (lvgl_port_lock(200)) {
-            if (video_backdrop_ && lv_obj_is_valid(video_backdrop_)) {
-                lv_obj_del(video_backdrop_);
-            }
-            video_backdrop_ = nullptr;
-            video_canvas_ = nullptr;
-            video_w_ = video_h_ = 0;
-            lvgl_port_unlock();
+        DisplayLockGuard lock(this);
+        if (video_backdrop_ && lv_obj_is_valid(video_backdrop_)) {
+            lv_obj_delete(video_backdrop_);
         }
+        video_backdrop_ = nullptr;
+        video_canvas_ = nullptr;
+        video_w_ = video_h_ = 0;
     }
 };
 
@@ -1055,8 +1176,61 @@ private:
     Button volume_up_button_;
     Button volume_down_button_;
     CyberDeskDisplay* display_             = nullptr;
-    int last_battery_pct_                  = 85;
+    esp_timer_handle_t bat_timer_          = nullptr;
+    static constexpr int kBatSamples       = 5;
+    int bat_raw_ring_[kBatSamples]         = {};
+    int bat_raw_count_                     = 0;
+    int bat_raw_idx_                       = 0;
+    std::atomic<int> last_battery_pct_{85};
+    std::atomic<bool> last_charging_{false};
     bool battery_adc_ok_                   = false;
+
+    int PushBatteryRawSample(int raw) {
+        bat_raw_ring_[bat_raw_idx_] = raw;
+        bat_raw_idx_ = (bat_raw_idx_ + 1) % kBatSamples;
+        if (bat_raw_count_ < kBatSamples) {
+            ++bat_raw_count_;
+        }
+        int sum = 0;
+        for (int i = 0; i < bat_raw_count_; ++i) {
+            sum += bat_raw_ring_[i];
+        }
+        int avg_raw = sum / bat_raw_count_;
+        // LiPo divider typical 12-bit range: ~2050 (3.3V) to ~2620 (4.2V)
+        int pct = ((avg_raw - 2050) * 100) / (2620 - 2050);
+        if (pct < 0) pct = 0;
+        if (pct > 100) pct = 100;
+        last_battery_pct_.store(pct);
+        return pct;
+    }
+
+    // Single-owner ADC2 background sampler (runs only in esp_timer task)
+    void PollBatteryFromTimer() {
+        bool chg = (gpio_get_level(BATTERY_CHARGE_GPIO) == 0);
+        last_charging_.store(chg);
+        if (battery_adc_ok_ && adc_handle_) {
+            int raw = 0;
+            // Ignore errors when Wi-Fi holds ADC2; smooth valid readings over 5 samples
+            if (adc_oneshot_read(adc_handle_, BATTERY_ADC_CHANNEL, &raw) == ESP_OK && raw > 500) {
+                PushBatteryRawSample(raw);
+            }
+        }
+        if (display_) {
+            display_->UpdateBatteryTelemetry(last_battery_pct_.load(), chg);
+        }
+    }
+
+    void StartBatteryPollTimer() {
+        esp_timer_create_args_t t_args = {};
+        t_args.callback = [](void* arg) {
+            static_cast<DomeeOstb2st*>(arg)->PollBatteryFromTimer();
+        };
+        t_args.arg = this;
+        t_args.name = "bat_poll";
+        if (esp_timer_create(&t_args, &bat_timer_) == ESP_OK) {
+            esp_timer_start_periodic(bat_timer_, 15ULL * 1000000ULL);
+        }
+    }
 
     static gpio_num_t PrepareBootGpio() {
         rtc_gpio_deinit(BOOT_BUTTON_GPIO);
@@ -1083,14 +1257,12 @@ private:
             if (err == ESP_OK) {
                 battery_adc_ok_ = true;
                 int raw = 0;
-                if (adc_oneshot_read(adc_handle_, BATTERY_ADC_CHANNEL, &raw) == ESP_OK) {
-                    // LiPo divider typical 12-bit range: ~2100 (3.3V) to ~2650 (4.2V)
-                    int pct = ((raw - 2050) * 100) / (2620 - 2050);
-                    if (pct < 0) pct = 0;
-                    if (pct > 100) pct = 100;
-                    last_battery_pct_ = pct;
+                bool init_chg = (gpio_get_level(BATTERY_CHARGE_GPIO) == 0);
+                last_charging_.store(init_chg);
+                if (adc_oneshot_read(adc_handle_, BATTERY_ADC_CHANNEL, &raw) == ESP_OK && raw > 500) {
+                    int pct = PushBatteryRawSample(raw);
                     ESP_LOGI(TAG, "Initial Battery ADC raw=%d -> %d%%, charging=%d",
-                             raw, pct, gpio_get_level(BATTERY_CHARGE_GPIO) == 0);
+                             raw, pct, init_chg);
                 }
             } else {
                 adc_oneshot_del_unit(adc_handle_);
@@ -1163,7 +1335,7 @@ private:
             DISPLAY_WIDTH, DISPLAY_HEIGHT,
             DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y,
             DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY);
-        display_->UpdateBatteryTelemetry(last_battery_pct_, gpio_get_level(BATTERY_CHARGE_GPIO) == 0);
+        display_->UpdateBatteryTelemetry(last_battery_pct_.load(), last_charging_.load());
     }
 
     void InitializeButtons() {
@@ -1208,12 +1380,16 @@ private:
                 heap_caps_malloc(kWorkBuf, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
             if (!jpeg_buf || !work_buf) {
                 ESP_LOGE(TAG, "PSRAM alloc failed for MJPEG video receiver");
+                if (jpeg_buf) heap_caps_free(jpeg_buf);
+                if (work_buf) heap_caps_free(work_buf);
                 vTaskDelete(nullptr);
                 return;
             }
 
             int srv = socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
             if (srv < 0) {
+                heap_caps_free(jpeg_buf);
+                heap_caps_free(work_buf);
                 vTaskDelete(nullptr);
                 return;
             }
@@ -1226,6 +1402,8 @@ private:
             if (bind(srv, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 || listen(srv, 1) != 0) {
                 ESP_LOGE(TAG, "TCP MJPEG bind/listen :8891 failed");
                 close(srv);
+                heap_caps_free(jpeg_buf);
+                heap_caps_free(work_buf);
                 vTaskDelete(nullptr);
                 return;
             }
@@ -1271,7 +1449,7 @@ private:
                 disp->StopVideo();
                 close(cli);
             }
-        }, "mjpeg_rx", 4096, display_, 3, nullptr, 1);
+        }, "mjpeg_rx", 8192, display_, 3, nullptr, 1);
     }
 
 public:
@@ -1283,6 +1461,7 @@ public:
         InitializeCodecI2c();
         InitializeDisplay();
         InitializeButtons();
+        StartBatteryPollTimer();
         GetBacklight()->RestoreBrightness();
     }
 
@@ -1323,21 +1502,9 @@ public:
     }
 
     virtual bool GetBatteryLevel(int& level, bool& charging, bool& discharging) override {
-        charging = (gpio_get_level(BATTERY_CHARGE_GPIO) == 0);
+        level = last_battery_pct_.load();
+        charging = last_charging_.load();
         discharging = !charging;
-        if (battery_adc_ok_ && adc_handle_) {
-            int raw = 0;
-            if (adc_oneshot_read(adc_handle_, BATTERY_ADC_CHANNEL, &raw) == ESP_OK) {
-                int pct = ((raw - 2050) * 100) / (2620 - 2050);
-                if (pct < 0) pct = 0;
-                if (pct > 100) pct = 100;
-                last_battery_pct_ = pct;
-            }
-        }
-        level = last_battery_pct_;
-        if (display_) {
-            display_->UpdateBatteryTelemetry(level, charging);
-        }
         return true;
     }
 };
