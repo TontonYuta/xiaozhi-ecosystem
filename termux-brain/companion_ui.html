@@ -955,8 +955,9 @@
 
       <div class="grid2" id="video-opts-grid" style="margin-bottom:8px">
         <div class="seg compact">
-          <button type="button" id="vm-sync" class="active" onclick="setVideoMode('sync')">Hình + Tiếng</button>
-          <button type="button" id="vm-video" onclick="setVideoMode('video')">Chỉ hình</button>
+          <button type="button" id="vm-sync" class="active" onclick="setVideoMode('sync','robot')">Loa Robot</button>
+          <button type="button" id="vm-bt" onclick="setVideoMode('sync','phone')">BT / Tai nghe</button>
+          <button type="button" id="vm-video" onclick="setVideoMode('video','robot')">Chỉ hình</button>
         </div>
         <div class="seg compact" id="vp-seg">
           <button type="button" id="vp-detail" class="active" onclick="setVideoPreset('detail')">Chi tiết</button>
@@ -1192,6 +1193,7 @@ const $ = id => document.getElementById(id);
 let currentTab = 'music';
 let playTarget = 'robot';
 let videoMode = 'sync';
+let videoAudioOut = 'robot';
 let videoPreset = 'detail';
 let pcEnabled = false;
 let currentVolume = 40;
@@ -1357,9 +1359,11 @@ function setTarget(t){
   $('tgt-phone').classList.toggle('active', t === 'phone');
 }
 
-function setVideoMode(m){
+function setVideoMode(m, audioOut){
   videoMode = m;
-  $('vm-sync').classList.toggle('active', m === 'sync');
+  videoAudioOut = audioOut || 'robot';
+  $('vm-sync').classList.toggle('active', m === 'sync' && videoAudioOut === 'robot');
+  if ($('vm-bt')) $('vm-bt').classList.toggle('active', m === 'sync' && videoAudioOut === 'phone');
   $('vm-video').classList.toggle('active', m === 'video');
 }
 function setVideoPreset(p){
@@ -1781,7 +1785,7 @@ async function sendOledVideo(url, title, artist){
   try {
     const d = await api('/api/oled_video', {
       method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({url, query: url, title, mode: videoMode, preset: videoPreset, with_audio: videoMode === 'sync'})
+      body: JSON.stringify({url, query: url, title, mode: videoMode, audio_out: videoAudioOut, preset: videoPreset, with_audio: videoMode === 'sync'})
     });
     if (d.ok) {
       saveOledRecent({url, title: d.title || title || url, artist: artist || ''});

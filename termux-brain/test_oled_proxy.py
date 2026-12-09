@@ -493,3 +493,25 @@ def test_load_youtube_splash_jpeg_wide_and_round():
     assert rnd is not None and rnd[:2] == b"\xff\xd8" and len(rnd) > 1000
     assert wide != rnd
 
+
+def test_video_audio_out_phone_hifi_stereo_and_20fps():
+    cmd = oled_local_worker.build_ffmpeg_cmd(
+        ff_in="https://example.com/v.mp4",
+        mode="sync",
+        mp3_path="/tmp/hifi.mp3",
+        fps=20,
+        target_type="lcd",
+        screen_width=284,
+        screen_height=240,
+        audio_out="phone",
+    )
+    assert "-af" not in cmd
+    assert cmd[cmd.index("-ac") + 1] == "2"
+    assert cmd[cmd.index("-b:a") + 1] == "128k"
+    sess = oled_local_worker._LocalStreamSession(
+        query="test", robot_ip="192.168.236.127", mode="sync",
+        target_type="lcd", screen_width=284, screen_height=240, audio_out="phone",
+    )
+    assert sess.fps == 20
+
+

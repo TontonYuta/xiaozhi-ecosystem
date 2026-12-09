@@ -343,6 +343,7 @@ def build_ffmpeg_cmd(
     target_type: str = "oled",
     screen_width: int = 0,
     screen_height: int = 0,
+    audio_out: str = "robot",
 ) -> list[str]:
     """Construct the ffmpeg command for 1-bit OLED or adaptive MJPEG LCD video (240x240 / 284x240) and/or anti-crackle MP3 audio."""
     need_video = mode in ("video", "sync")
@@ -437,28 +438,51 @@ def build_ffmpeg_cmd(
             ]
 
     if need_audio:
-        cmd += [
-            "-map",
-            "0:a:0",
-            "-vn",
-            "-af",
-            ANTI_CRACKLE_AF,
-            "-ar",
-            "44100",
-            "-ac",
-            "1",
-            "-b:a",
-            "96k",
-            "-write_xing",
-            "0",
-            "-id3v2_version",
-            "0",
-            "-flush_packets",
-            "1",
-            "-f",
-            "mp3",
-            mp3_path,
-        ]
+        if str(audio_out or "robot").strip().lower() == "phone":
+            # Hi-Fi stereo 128k MP3 for Mi 10S Bluetooth / wired headphones / stereo speakers (no bass cut!)
+            cmd += [
+                "-map",
+                "0:a:0",
+                "-vn",
+                "-ar",
+                "44100",
+                "-ac",
+                "2",
+                "-b:a",
+                "128k",
+                "-write_xing",
+                "0",
+                "-id3v2_version",
+                "0",
+                "-flush_packets",
+                "1",
+                "-f",
+                "mp3",
+                mp3_path,
+            ]
+        else:
+            cmd += [
+                "-map",
+                "0:a:0",
+                "-vn",
+                "-af",
+                ANTI_CRACKLE_AF,
+                "-ar",
+                "44100",
+                "-ac",
+                "1",
+                "-b:a",
+                "96k",
+                "-write_xing",
+                "0",
+                "-id3v2_version",
+                "0",
+                "-flush_packets",
+                "1",
+                "-f",
+                "mp3",
+                mp3_path,
+            ]
     return cmd
 
 
@@ -730,6 +754,7 @@ class _LocalStreamSession:
         target_type: str = "oled",
         screen_width: int = 0,
         screen_height: int = 0,
+        audio_out: str = "robot",
     ):
         self.query = query
         self.title = (title or query).strip()
@@ -740,8 +765,13 @@ class _LocalStreamSession:
         self.target_type = str(target_type or "oled").strip().lower()
         self.screen_width = int(screen_width or 0)
         self.screen_height = int(screen_height or 0)
+        self.audio_out = "phone" if str(audio_out or "robot").strip().lower() == "phone" else "robot"
         if self.target_type == "lcd":
-            self.fps = int(LCD_WIDE_FPS if self.screen_width >= 260 else LCD_FPS)
+            # Full 20 FPS when audio goes to Mi 10S BT/wired headphones (0 audio load on ESP32-S3!)
+            if self.screen_width >= 260:
+                self.fps = 20 if (self.mode == "video" or self.audio_out == "phone") else int(LCD_WIDE_FPS)
+            else:
+                self.fps = int(LCD_FPS)
         else:
             self.fps = int(fps)
         self.preset = str(preset or DEFAULT_PRESET).strip().lower()
@@ -754,6 +784,7 @@ class _LocalStreamSession:
         self.first_frame_event = threading.Event()
         self._ytdlp_proc: subprocess.Popen | None = None
         self._ff_proc: subprocess.Popen | None = None
+        self._mpv_proc: subprocess.Popen | None = None
         self._audio_server: _EphemeralAudioServer | None = None
         self._audio_started = False
         self._lcd_sock: socket.socket | None = None
@@ -805,7 +836,7 @@ class _LocalStreamSession:
         self.active = False
 
     def _terminate_procs(self) -> None:
-        for proc in (self._ff_proc, self._ytdlp_proc):
+        for proc in (self._mpv_proc, self._ff_proc, self._ytdlp_proc):
             if proc is None:
                 continue
             try:
@@ -817,6 +848,7 @@ class _LocalStreamSession:
                         proc.kill()
             except Exception:
                 pass
+        self._mpv_proc = None
         self._ff_proc = None
         self._ytdlp_proc = None
 
@@ -835,6 +867,20 @@ class _LocalStreamSession:
         if self.stop_event.is_set():
             return
         if not os.path.exists(mp3_path) or os.path.getsize(mp3_path) == 0:
+            return
+
+        if self.audio_out == "phone":
+            # Output Hi-Fi stereo audio through Mi 10S (Bluetooth speaker/headphones, wired USB-C headphones, or phone speakers)
+            try:
+                self._mpv_proc = subprocess.Popen(
+                    ["mpv", "--no-video", "--really-quiet", mp3_path],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                self._audio_started = True
+            except Exception:
+                pass
+            self.audio_ready_event.set()
             return
 
         self._audio_server = _EphemeralAudioServer(mp3_path, self.done_event, self.stop_event)
@@ -1086,6 +1132,7 @@ class _LocalStreamSession:
                 target_type=self.target_type,
                 screen_width=self.screen_width,
                 screen_height=self.screen_height,
+                audio_out=self.audio_out,
             )
             self._ff_proc = subprocess.Popen(
                 ff_cmd,
@@ -1158,6 +1205,7 @@ def start_local_stream(
     target_type: str = "oled",
     screen_width: int = 0,
     screen_height: int = 0,
+    audio_out: str = "robot",
 ) -> tuple[int, dict]:
     """Start a Termux-local OLED/audio stream targeting `robot_ip`."""
     global _ACTIVE_SESSION
@@ -1222,6 +1270,7 @@ def start_local_stream(
             target_type=target_type,
             screen_width=eff_w,
             screen_height=eff_h,
+            audio_out=audio_out,
         )
         _ACTIVE_SESSION = session
         session.start()

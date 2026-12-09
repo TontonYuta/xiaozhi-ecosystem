@@ -227,6 +227,8 @@ def start_oled_video_from_app(
     except (TypeError, ValueError):
         eff_w, eff_h = 0, 0
 
+    audio_out = "phone" if str(body.get("audio_out") or "robot").strip().lower() == "phone" else "robot"
+
     if not _pc_enabled() or effective_target_type == "lcd":
         return oled_local_worker.start_local_stream(
             query=query,
@@ -239,6 +241,7 @@ def start_oled_video_from_app(
             target_type=effective_target_type,
             screen_width=eff_w,
             screen_height=eff_h,
+            audio_out=audio_out,
         )
 
     payload = {
