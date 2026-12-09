@@ -496,15 +496,63 @@ def _build_ytdlp_resolve_cmd(query: str, mode: str) -> list[str]:
     return cmd
 
 
+def _resolve_inprocess_android(query: str, mode: str) -> tuple[str, str, str] | None:
+    """Fast in-process Android-client yt_dlp resolution (~2.5s vs ~10s Node.js subprocess)."""
+    try:
+        import yt_dlp  # type: ignore
+    except Exception:
+        return None
+    target = query.strip()
+    if not target.startswith(("http://", "https://")):
+        target = f"ytsearch1:{target}"
+    fmt = _select_ytdlp_format(mode)
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "noplaylist": True,
+        "format": fmt,
+        "extractor_args": {"youtube": {"player_client": ["android"]}},
+        "socket_timeout": 6,
+    }
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(target, download=False)
+        if not info:
+            return None
+        if "entries" in info and info["entries"]:
+            info = info["entries"][0]
+        if not info:
+            return None
+        title = str(info.get("title") or "").strip()
+        direct = str(info.get("url") or "").strip()
+        if direct.startswith(("http://", "https://")):
+            return direct, direct, title
+        req_fmts = info.get("requested_formats") or []
+        urls = [str(f.get("url") or "").strip() for f in req_fmts if str(f.get("url") or "").startswith(("http://", "https://"))]
+        if urls:
+            return urls[0], (urls[1] if len(urls) > 1 else urls[0]), title
+    except Exception:
+        return None
+    return None
+
+
 def resolve_media_url(
     query: str,
     mode: str = "sync",
     timeout: float = 15.0,
 ) -> tuple[str, str, str] | None:
-    """Resolve and cache direct (video_url, audio_url, title) via yt-dlp with a 15-min TTL."""
+    """Resolve and cache direct (video_url, audio_url, title) with fast Android in-process path & 15-min TTL."""
     cached = get_cached_resolved_url(query, mode)
     if cached is not None:
         return cached
+
+    # Fast path (~2.5s): in-process yt_dlp Android client (no Node.js / ejs:github overhead!)
+    fast = _resolve_inprocess_android(query, mode)
+    if fast is not None:
+        set_cached_resolved_url(query, fast[0], fast[1], fast[2], mode=mode)
+        return fast
+
+    # Safe fallback: CLI yt-dlp subprocess
     try:
         proc = subprocess.run(
             _build_ytdlp_resolve_cmd(query, mode),
@@ -527,6 +575,26 @@ def resolve_media_url(
         return video_url, audio_url, title
     except Exception:
         return None
+
+
+_SPLASH_CACHE: dict[str, bytes] = {}
+
+
+def load_youtube_splash_jpeg(screen_width: int = 240, screen_height: int = 240) -> bytes | None:
+    """Load pre-rendered YouTube loading splash JPEG (280x240 for wide LCD, 240x240 for round LCD)."""
+    fname = "youtube_splash_280x240.jpg" if int(screen_width or 0) >= 260 else "youtube_splash_240x240.jpg"
+    if fname in _SPLASH_CACHE:
+        return _SPLASH_CACHE[fname]
+    fpath = os.path.join(BASE_DIR, fname)
+    try:
+        if os.path.isfile(fpath):
+            data = open(fpath, "rb").read()
+            if data[:2] == b"\xff\xd8":
+                _SPLASH_CACHE[fname] = data
+                return data
+    except OSError:
+        pass
+    return None
 
 
 def _tee_stream_to_cache(
@@ -810,13 +878,43 @@ class _LocalStreamSession:
             self.first_frame_event.set()
             sock.close()
 
+    def _lcd_splash_loop(self) -> None:
+        """Instantly display YouTube icon splash on LCD (<50ms) and keep TCP :8891 warm until frame 1."""
+        splash = load_youtube_splash_jpeg(self.screen_width, self.screen_height)
+        if not splash:
+            return
+        pkt = pack_mjpeg_packet(splash)
+        sock = None
+        try:
+            sock = socket.create_connection((self.robot_ip, LCD_TCP_PORT), timeout=2.5)
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
+            sock.settimeout(3.0)
+            with self._lcd_sock_lock:
+                self._lcd_sock = sock
+            sock.sendall(pkt)
+            # Keep splash alive every 0.9s (well under ESP32's 2s SO_RCVTIMEO) until video starts
+            while not self.stop_event.is_set() and not self.first_frame_event.is_set():
+                if self.stop_event.wait(0.9) or self.first_frame_event.is_set():
+                    break
+                with self._lcd_sock_lock:
+                    cur = self._lcd_sock
+                if cur is None or cur is not sock:
+                    break
+                try:
+                    sock.sendall(pkt)
+                except OSError:
+                    break
+        except OSError:
+            pass
+
     def _stream_lcd_frames(self, stdout) -> None:
         frame_interval = 1.0 / max(1, self.fps)
         frame_iter = _iter_mjpeg_frames(stdout, self.stop_event)
         buffered: list[bytes] = []
 
         if self.mode == "sync":
-            sync_deadline = time.monotonic() + 2.5
+            sync_deadline = time.monotonic() + 1.0
             while not self.stop_event.is_set() and not self.audio_ready_event.is_set() and time.monotonic() < sync_deadline:
                 try:
                     fr = next(frame_iter)
@@ -831,17 +929,20 @@ class _LocalStreamSession:
                 while not self.stop_event.is_set() and time.monotonic() < end_hold:
                     time.sleep(0.05)
 
-        sock = None
-        try:
-            sock = socket.create_connection((self.robot_ip, LCD_TCP_PORT), timeout=4.0)
-            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
-            sock.settimeout(4.0)
-            with self._lcd_sock_lock:
-                self._lcd_sock = sock
-        except OSError:
-            self.first_frame_event.set()
-            return
+        # Reuse the already-open splash TCP :8891 socket for seamless YouTube icon -> Frame 1 transition!
+        self.first_frame_event.set()
+        with self._lcd_sock_lock:
+            sock = self._lcd_sock
+        if sock is None:
+            try:
+                sock = socket.create_connection((self.robot_ip, LCD_TCP_PORT), timeout=4.0)
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
+                sock.settimeout(4.0)
+                with self._lcd_sock_lock:
+                    self._lcd_sock = sock
+            except OSError:
+                return
 
         self.started_at = time.monotonic()
         next_t = time.monotonic()
@@ -883,8 +984,11 @@ class _LocalStreamSession:
         cache_key = hashlib.sha1(f"{self.query}|{time.time()}".encode("utf-8")).hexdigest()[:12]
         mp3_path = os.path.join(CACHE_DIR, f"{cache_key}_live.mp3")
 
-        if need_video and self.target_type != "lcd":
-            threading.Thread(target=self._loading_spinner_loop, daemon=True).start()
+        if need_video:
+            if self.target_type == "lcd":
+                threading.Thread(target=self._lcd_splash_loop, daemon=True).start()
+            else:
+                threading.Thread(target=self._loading_spinner_loop, daemon=True).start()
 
         yt_id = _extract_yt_id(self.query)
         cached_mp4 = os.path.join(CACHE_DIR, f"vid_{yt_id}.mp4") if yt_id else ""
