@@ -363,23 +363,62 @@ def phone_utility(arguments: dict[str, Any], runner=run_termux_cmd) -> str:
     if action == "open_app":
         app_key = (target or text).strip().lower()
         if not app_key:
-            return "Chưa nói tên ứng dụng cần mở (VD: youtube, zalo, facebook, maps, chrome, tiktok, camera, settings)."
-        app_map: dict[str, tuple[str, list[str]]] = {
-            "youtube": ("YouTube", ["termux-open-url", "https://www.youtube.com"]),
-            "zalo": ("Zalo", ["termux-am", "start", "-n", "com.zing.zalo/.ui.ZaloLauncherActivity"]),
-            "facebook": ("Facebook", ["termux-open-url", "fb://feed"]),
-            "messenger": ("Messenger", ["termux-am", "start", "-p", "com.facebook.orca"]),
-            "tiktok": ("TikTok", ["termux-open-url", "https://www.tiktok.com"]),
-            "maps": ("Google Maps", ["termux-open-url", "https://maps.google.com"]),
-            "google maps": ("Google Maps", ["termux-open-url", "https://maps.google.com"]),
-            "bản đồ": ("Google Maps", ["termux-open-url", "https://maps.google.com"]),
-            "chrome": ("Chrome", ["termux-open-url", "https://www.google.com"]),
-            "spotify": ("Spotify", ["termux-open-url", "https://open.spotify.com"]),
-            "gmail": ("Gmail", ["termux-am", "start", "-p", "com.google.android.gm"]),
-            "camera": ("Camera", ["termux-am", "start", "-a", "android.media.action.STILL_IMAGE_CAMERA"]),
-            "máy ảnh": ("Camera", ["termux-am", "start", "-a", "android.media.action.STILL_IMAGE_CAMERA"]),
-            "settings": ("Cài đặt", ["termux-am", "start", "-a", "android.settings.SETTINGS"]),
-            "cài đặt": ("Cài đặt", ["termux-am", "start", "-a", "android.settings.SETTINGS"]),
+            return "Chưa nói tên ứng dụng cần mở (VD: youtube, zalo, facebook, messenger, tiktok, maps, chrome, spotify, gmail, camera, settings)."
+        app_map: dict[str, tuple[str, list[list[str]]]] = {
+            "youtube": ("YouTube", [
+                ["am", "start", "--user", "0", "-n", "com.google.android.youtube/com.google.android.apps.youtube.app.WatchWhileActivity"],
+                ["am", "start", "--user", "0", "-n", "app.revanced.android.youtube/com.google.android.apps.youtube.app.WatchWhileActivity"],
+                ["am", "start", "--user", "0", "-a", "android.intent.action.VIEW", "-d", "https://www.youtube.com"],
+            ]),
+            "zalo": ("Zalo", [
+                ["am", "start", "--user", "0", "-n", "com.zing.zalo/.ui.ZaloLauncherActivity"],
+                ["am", "start", "--user", "0", "-a", "android.intent.action.VIEW", "-d", "https://zalo.me"],
+            ]),
+            "facebook": ("Facebook", [
+                ["am", "start", "--user", "0", "-a", "android.intent.action.VIEW", "-d", "https://www.facebook.com", "-p", "com.facebook.katana"],
+                ["am", "start", "--user", "0", "-a", "android.intent.action.VIEW", "-d", "https://www.facebook.com"],
+            ]),
+            "messenger": ("Messenger", [
+                ["am", "start", "--user", "0", "-n", "com.facebook.orca/.auth.StartScreenActivity"],
+                ["am", "start", "--user", "0", "-a", "android.intent.action.VIEW", "-d", "https://m.me"],
+            ]),
+            "tiktok": ("TikTok", [
+                ["am", "start", "--user", "0", "-a", "android.intent.action.VIEW", "-d", "https://www.tiktok.com", "-p", "com.ss.android.ugc.trill"],
+                ["am", "start", "--user", "0", "-a", "android.intent.action.VIEW", "-d", "https://www.tiktok.com"],
+            ]),
+            "maps": ("Google Maps", [
+                ["am", "start", "--user", "0", "-a", "android.intent.action.VIEW", "-d", "geo:0,0", "-p", "com.google.android.apps.maps"],
+                ["am", "start", "--user", "0", "-a", "android.intent.action.VIEW", "-d", "https://maps.google.com"],
+            ]),
+            "google maps": ("Google Maps", [
+                ["am", "start", "--user", "0", "-a", "android.intent.action.VIEW", "-d", "geo:0,0", "-p", "com.google.android.apps.maps"],
+                ["am", "start", "--user", "0", "-a", "android.intent.action.VIEW", "-d", "https://maps.google.com"],
+            ]),
+            "bản đồ": ("Google Maps", [
+                ["am", "start", "--user", "0", "-a", "android.intent.action.VIEW", "-d", "geo:0,0", "-p", "com.google.android.apps.maps"],
+            ]),
+            "chrome": ("Chrome", [
+                ["am", "start", "--user", "0", "-a", "android.intent.action.VIEW", "-d", "https://www.google.com", "-p", "com.android.chrome"],
+            ]),
+            "spotify": ("Spotify", [
+                ["am", "start", "--user", "0", "-a", "android.intent.action.VIEW", "-d", "https://open.spotify.com", "-p", "com.spotify.music"],
+                ["am", "start", "--user", "0", "-a", "android.intent.action.VIEW", "-d", "https://open.spotify.com"],
+            ]),
+            "gmail": ("Gmail", [
+                ["am", "start", "--user", "0", "-n", "com.google.android.gm/.ConversationListActivityGmail"],
+            ]),
+            "camera": ("Camera", [
+                ["am", "start", "--user", "0", "-a", "android.media.action.STILL_IMAGE_CAMERA"],
+            ]),
+            "máy ảnh": ("Camera", [
+                ["am", "start", "--user", "0", "-a", "android.media.action.STILL_IMAGE_CAMERA"],
+            ]),
+            "settings": ("Cài đặt", [
+                ["am", "start", "--user", "0", "-a", "android.settings.SETTINGS"],
+            ]),
+            "cài đặt": ("Cài đặt", [
+                ["am", "start", "--user", "0", "-a", "android.settings.SETTINGS"],
+            ]),
         }
         chosen = None
         for k, val in app_map.items():
@@ -388,11 +427,14 @@ def phone_utility(arguments: dict[str, Any], runner=run_termux_cmd) -> str:
                 break
         if not chosen:
             return f"Chưa hỗ trợ mở nhanh ứng dụng '{app_key}'. Hỗ trợ: YouTube, Zalo, Facebook, Messenger, TikTok, Maps, Chrome, Spotify, Gmail, Camera, Cài đặt."
-        label, cmd = chosen
-        rc, out = runner(cmd, timeout=4)
-        if rc != 0:
-            return f"Không mở được {label} trên điện thoại: {out}"
-        return f"Đã mở {label} trên điện thoại {dev}."
+        label, cmds = chosen
+        last_err = ""
+        for cmd in cmds:
+            rc, out = runner(cmd, timeout=4)
+            if rc == 0 and "Error:" not in out and "Exception" not in out:
+                return f"Đã mở {label} trên điện thoại {dev}."
+            last_err = out
+        return f"Không mở được {label} trên điện thoại: {last_err}"
 
     return (
         "Hành động phone_utility không hợp lệ. Hỗ trợ: device_health, silent_mode, brightness, "
