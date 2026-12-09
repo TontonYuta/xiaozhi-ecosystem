@@ -57,7 +57,7 @@ class TestWidescreenMJPEGAndMetadata(unittest.TestCase):
         # 284x240 streams full-screen 280x240 (0 top/bottom letterbox bars) at 20 FPS on Direct-DMA SIMD
         self.assertIn("scale=280:240:force_original_aspect_ratio=increase:flags=fast_bilinear", vf_wide)
         self.assertIn("crop=280:240", vf_wide)
-        self.assertIn("15", cmd_wide)
+        self.assertIn("17", cmd_wide)
         self.assertEqual(oled_local_worker.LCD_FPS, 10)
 
         cmd_round = oled_local_worker.build_ffmpeg_cmd(

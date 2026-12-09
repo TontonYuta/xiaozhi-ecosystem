@@ -1193,9 +1193,9 @@
 <script>
 const $ = id => document.getElementById(id);
 let currentTab = 'music';
-let playTarget = 'robot';
+let playTarget = localStorage.getItem('xz_play_target') || 'robot';
 let videoMode = 'sync';
-let videoAudioOut = 'robot';
+let videoAudioOut = localStorage.getItem('xz_video_audio_out') || 'robot';
 let videoPreset = 'detail';
 let pcEnabled = false;
 let currentVolume = 40;
@@ -1357,6 +1357,7 @@ async function stopActivePlayback(){
 
 function setTarget(t){
   playTarget = t;
+  try { localStorage.setItem('xz_play_target', t); } catch (e) {}
   $('tgt-robot').classList.toggle('active', t === 'robot');
   $('tgt-phone').classList.toggle('active', t === 'phone');
   if ($('music-audio-hint')) $('music-audio-hint').style.display = t === 'phone' ? 'block' : 'none';
@@ -1365,6 +1366,7 @@ function setTarget(t){
 function setVideoMode(m, audioOut){
   videoMode = m;
   videoAudioOut = audioOut || 'robot';
+  try { localStorage.setItem('xz_video_audio_out', videoAudioOut); } catch (e) {}
   $('vm-sync').classList.toggle('active', m === 'sync' && videoAudioOut === 'robot');
   if ($('vm-bt')) $('vm-bt').classList.toggle('active', m === 'sync' && videoAudioOut === 'phone');
   $('vm-video').classList.toggle('active', m === 'video');

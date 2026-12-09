@@ -35,7 +35,7 @@ UDP_PORT = 8890
 LCD_TCP_PORT = 8891
 LCD_SIZE = 240
 LCD_FPS = 10
-LCD_WIDE_FPS = 15  # Sweet spot for full-screen 280x240 Direct-DMA SIMD: smooth video + >30% Wi-Fi/CPU headroom for crackle-free 96k audio!
+LCD_WIDE_FPS = 12  # Cool thermal sweet spot for 280x240 Direct-DMA + robot audio (~30% cooler ESP32-S3)
 MAGIC_FRAME = b"XZV1"
 MAGIC_STOP = b"XZV0"
 MAGIC_MJPG = b"MJPG"
@@ -392,7 +392,7 @@ def build_ffmpeg_cmd(
                 "-vcodec",
                 "mjpeg",
                 "-q:v",
-                "15",
+                "17",
                 "-pix_fmt",
                 "yuvj420p",
                 "pipe:1",
@@ -767,9 +767,9 @@ class _LocalStreamSession:
         self.screen_height = int(screen_height or 0)
         self.audio_out = "phone" if str(audio_out or "robot").strip().lower() == "phone" else "robot"
         if self.target_type == "lcd":
-            # Full 20 FPS when audio goes to Mi 10S BT/wired headphones (0 audio load on ESP32-S3!)
+            # 15 FPS when audio is offloaded to Mi 10S (cool & smooth), 12 FPS when robot also decodes MP3
             if self.screen_width >= 260:
-                self.fps = 20 if (self.mode == "video" or self.audio_out == "phone") else int(LCD_WIDE_FPS)
+                self.fps = 15 if (self.mode == "video" or self.audio_out == "phone") else int(LCD_WIDE_FPS)
             else:
                 self.fps = int(LCD_FPS)
         else:

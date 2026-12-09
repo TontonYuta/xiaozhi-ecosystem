@@ -512,6 +512,6 @@ def test_video_audio_out_phone_hifi_stereo_and_20fps():
         query="test", robot_ip="192.168.236.127", mode="sync",
         target_type="lcd", screen_width=284, screen_height=240, audio_out="phone",
     )
-    assert sess.fps == 20
+    assert sess.fps == 15
 
 
