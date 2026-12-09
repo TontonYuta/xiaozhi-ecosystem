@@ -300,12 +300,14 @@ void MusicVisualizer::BuildMusicUI(const MusicInfo& info) {
         return;
     }
 
-    // Root container (rectangular LCD path — Braun / Studio Widescreen Card)
-    music_root_ = lv_obj_create(canvas);
+    // Root container on lv_screen_active() (top 116px card zone — never overwritten by canvas!)
+    music_root_ = lv_obj_create(lv_screen_active());
     lv_obj_remove_style_all(music_root_);
-    lv_obj_set_size(music_root_, w, h);
+    lv_obj_set_size(music_root_, w, 116);
+    lv_obj_set_pos(music_root_, config_.canvas_x, config_.canvas_y);
     lv_obj_set_style_bg_opa(music_root_, LV_OPA_TRANSP, 0);
     lv_obj_set_scrollable(music_root_, false);
+    lv_obj_move_foreground(music_root_);
 
     const bool is_live = (info.source == SourceType::RADIO || info.duration_ms <= 0);
     lv_color_t studio_accent = (info.source == SourceType::SD_CARD) ? lv_color_hex(0x22C55E)
@@ -362,22 +364,25 @@ void MusicVisualizer::BuildMusicUI(const MusicInfo& info) {
     lv_obj_set_pos(src_lbl, 74, 8);
     lv_obj_set_style_text_font(src_lbl, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(src_lbl, studio_accent, 0);
+    lv_obj_set_style_text_opa(src_lbl, LV_OPA_COVER, 0);
     lv_label_set_text(src_lbl, src_txt);
 
     lv_obj_t* title = lv_label_create(card);
-    lv_obj_set_pos(title, 74, 26);
-    lv_obj_set_width(title, right_w);
+    lv_obj_set_pos(title, 74, 24);
+    lv_obj_set_size(title, right_w, 24);
     lv_obj_set_style_text_font(title, text_font, 0);
     lv_obj_set_style_text_color(title, lv_color_hex(0xF3F2EE), 0);
+    lv_obj_set_style_text_opa(title, LV_OPA_COVER, 0);
     lv_label_set_long_mode(title, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_label_set_text(title, title_str.c_str());
     music_title_label_ = title;
 
     lv_obj_t* sub = lv_label_create(card);
-    lv_obj_set_pos(sub, 74, 50);
-    lv_obj_set_width(sub, right_w);
+    lv_obj_set_pos(sub, 74, 48);
+    lv_obj_set_size(sub, right_w, 22);
     lv_obj_set_style_text_font(sub, text_font, 0);
-    lv_obj_set_style_text_color(sub, lv_color_hex(0x8E95A3), 0);
+    lv_obj_set_style_text_color(sub, lv_color_hex(0x94A3B8), 0);
+    lv_obj_set_style_text_opa(sub, LV_OPA_COVER, 0);
     lv_label_set_long_mode(sub, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_label_set_text(sub, sub_str.c_str());
     music_subinfo_label_ = sub;

@@ -1609,7 +1609,10 @@ public:
     }
 
     void ShowJpegFrame(const uint8_t* jpeg_data, size_t jpeg_len, uint8_t* work_buf, size_t work_len) {
-        const size_t frame_bytes = DISPLAY_WIDTH * DISPLAY_HEIGHT * sizeof(uint16_t);
+        // Round up to 16-pixel MCU boundary (284 -> 288) so esp_jpeg_decode never fails with INVALID_SIZE
+        constexpr int kMaxVideoW = ((DISPLAY_WIDTH + 15) & ~15);
+        constexpr int kMaxVideoH = ((DISPLAY_HEIGHT + 15) & ~15);
+        const size_t frame_bytes = kMaxVideoW * kMaxVideoH * sizeof(uint16_t);
         for (int i = 0; i < 2; ++i) {
             if (!video_buf_[i]) {
                 video_buf_[i] = static_cast<uint16_t*>(
@@ -1630,10 +1633,18 @@ public:
         jcfg.advanced.working_buffer_size = work_len;
 
         esp_jpeg_image_output_t out_img = {};
-        if (esp_jpeg_decode(&jcfg, &out_img) != ESP_OK) return;
-        if (out_img.width <= 0 || out_img.height <= 0 ||
-            out_img.width > DISPLAY_WIDTH || out_img.height > DISPLAY_HEIGHT) {
+        esp_err_t dec_err = esp_jpeg_decode(&jcfg, &out_img);
+        if (dec_err != ESP_OK) {
+            ESP_LOGW(TAG, "JPEG decode failed (%s, len=%u)", esp_err_to_name(dec_err), static_cast<unsigned>(jpeg_len));
             return;
+        }
+        if (out_img.width <= 0 || out_img.height <= 0 ||
+            out_img.width > kMaxVideoW || out_img.height > kMaxVideoH) {
+            ESP_LOGW(TAG, "JPEG dim out of bounds: %dx%d (max %dx%d)", out_img.width, out_img.height, kMaxVideoW, kMaxVideoH);
+            return;
+        }
+        if (!video_active_.load()) {
+            ESP_LOGI(TAG, "First MJPEG video frame rendered: %dx%d (%u bytes)", out_img.width, out_img.height, static_cast<unsigned>(jpeg_len));
         }
 
         if (lvgl_port_lock(100)) {
@@ -1950,7 +1961,7 @@ private:
                         disp->StopVideo();
                         break;
                     }
-                    if (memcmp(hdr, "JPEG", 4) != 0) break;
+                    if (memcmp(hdr, "MJPG", 4) != 0 && memcmp(hdr, "JPEG", 4) != 0) break;
                     if (!recv_exact(cli, hdr + 4, 4)) break;
                     uint32_t jlen = static_cast<uint32_t>(hdr[4]) |
                                     (static_cast<uint32_t>(hdr[5]) << 8) |
