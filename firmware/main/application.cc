@@ -1382,6 +1382,10 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
                         *text_font = theme->text_font()->font();
                         *icon_font = theme->large_icon_font()->font();
                     }
+#ifdef CONFIG_BOARD_TYPE_DOMEE_OSTB_2ST
+                    LV_FONT_DECLARE(font_vn_20);
+                    *text_font = &font_vn_20;
+#endif
                 });
 
                 // Compute status bar height for canvas positioning
@@ -1389,7 +1393,7 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
                 if (lvgl_port_lock(1000)) {
                     lv_obj_t* container = lv_obj_get_child(lv_screen_active(), 0);
                     lv_obj_t* sb = container ? lv_obj_get_child(container, 0) : nullptr;
-                    if (sb && !lv_obj_is_hidden(sb)) {
+                    if (sb && !lv_obj_has_flag(sb, LV_OBJ_FLAG_HIDDEN)) {
                         status_h = lv_obj_get_height(sb);
                     }
                     lvgl_port_unlock();

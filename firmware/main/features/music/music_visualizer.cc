@@ -303,10 +303,11 @@ void MusicVisualizer::BuildMusicUI(const MusicInfo& info) {
     // Root container on lv_screen_active() (top 116px card zone — never overwritten by canvas!)
     music_root_ = lv_obj_create(lv_screen_active());
     lv_obj_remove_style_all(music_root_);
+    lv_obj_set_flag(music_root_, LV_OBJ_FLAG_FLOATING, true);
     lv_obj_set_size(music_root_, w, 116);
     lv_obj_set_pos(music_root_, config_.canvas_x, config_.canvas_y);
     lv_obj_set_style_bg_opa(music_root_, LV_OPA_TRANSP, 0);
-    lv_obj_set_scrollable(music_root_, false);
+    lv_obj_set_flag(music_root_, LV_OBJ_FLAG_SCROLLABLE, false);
     lv_obj_move_foreground(music_root_);
 
     const bool is_live = (info.source == SourceType::RADIO || info.duration_ms <= 0);
@@ -325,7 +326,7 @@ void MusicVisualizer::BuildMusicUI(const MusicInfo& info) {
     lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(card, 1, 0);
     lv_obj_set_style_border_color(card, lv_color_hex(0x2A3040), 0);
-    lv_obj_set_scrollable(card, false);
+    lv_obj_set_flag(card, LV_OBJ_FLAG_SCROLLABLE, false);
 
     // Left: 56x56 Vinyl / Source Badge (x=10, y=10)
     lv_obj_t* badge = lv_obj_create(card);
