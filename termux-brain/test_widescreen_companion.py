@@ -54,9 +54,9 @@ class TestWidescreenMJPEGAndMetadata(unittest.TestCase):
         )
         vf_wide = cmd_wide[cmd_wide.index("-vf") + 1]
         self.assertIn("mjpeg", cmd_wide)
-        # 284x240 streams native 16:9 cinema letterbox (280x160, 16px MCU aligned) for 20 FPS ESP32-S3 SIMD decode
-        self.assertIn("scale=280:160:force_original_aspect_ratio=increase:flags=fast_bilinear", vf_wide)
-        self.assertIn("crop=280:160", vf_wide)
+        # 284x240 streams full-screen 280x240 (0 top/bottom letterbox bars) at 20 FPS on Direct-DMA SIMD
+        self.assertIn("scale=280:240:force_original_aspect_ratio=increase:flags=fast_bilinear", vf_wide)
+        self.assertIn("crop=280:240", vf_wide)
         self.assertIn("15", cmd_wide)
         self.assertEqual(oled_local_worker.LCD_FPS, 10)
 

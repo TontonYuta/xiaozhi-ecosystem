@@ -374,14 +374,11 @@ def build_ffmpeg_cmd(
             if lcd_w == lcd_h:
                 vf_lcd = f"fps={fps},crop=min(iw\\,ih):min(iw\\,ih),scale={lcd_w}:{lcd_h}:flags=fast_bilinear"
             else:
-                # Native 16:9 cinema letterbox (e.g. 280x160 = 44.8K px, 16px MCU aligned, zero MV crop, +50% FPS!)
-                cinema_h = max(16, min(lcd_h, (int(round(lcd_w * 9.0 / 16.0)) + 8) & ~15))
-                if cinema_h < 144:
-                    cinema_h = lcd_h
+                # Full-screen widescreen fill (280x240, 0 top/bottom black bars, 20 FPS on Direct-DMA SIMD)
                 vf_lcd = (
                     f"fps={fps},"
-                    f"scale={lcd_w}:{cinema_h}:force_original_aspect_ratio=increase:flags=fast_bilinear,"
-                    f"crop={lcd_w}:{cinema_h}"
+                    f"scale={lcd_w}:{lcd_h}:force_original_aspect_ratio=increase:flags=fast_bilinear,"
+                    f"crop={lcd_w}:{lcd_h}"
                 )
             cmd += [
                 "-map",
