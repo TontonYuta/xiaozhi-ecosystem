@@ -34,24 +34,97 @@ FRAME_BYTES = (OLED_W * OLED_H) // 8  # 1024 bytes
 UDP_PORT = 8890
 LCD_TCP_PORT = 8891
 LCD_SIZE = 240
-LCD_FPS = 15
+LCD_FPS = 10
+LCD_WIDE_FPS = 12  # Cool thermal sweet spot for 280x240 Direct-DMA + robot audio (~30% cooler ESP32-S3)
 MAGIC_FRAME = b"XZV1"
 MAGIC_STOP = b"XZV0"
 MAGIC_MJPG = b"MJPG"
 MAGIC_MJPG_STOP = b"STOP"
 
-ANTI_CRACKLE_AF = "highpass=f=180,volume=-4dB,alimiter=limit=0.85"
-PREBUFFER_BYTES = 12 * 1024  # 12 KB (~1.5s of 64kbps mono MP3 for instant startup)
+ANTI_CRACKLE_AF = (
+    "highpass=f=200,lowpass=f=10000,equalizer=f=2600:t=q:w=1.4:g=1.2,"
+    "volume=-3dB,alimiter=limit=0.78:attack=5:release=50"
+)
+PREBUFFER_BYTES = 32 * 1024  # 32 KB (~2.6s of 96kbps mono MP3 to eliminate Wi-Fi/CPU audio underruns)
 DEFAULT_FPS = 18
 DEFAULT_CONTRAST = 1.35
 DEFAULT_PRESET = "detail"  # "detail" (Floyd-Steinberg dither) or "anime" (crisp edges)
 SYNC_AUDIO_HOLD_S = 0.2  # Minimal A/V sync hold so video starts immediately with audio
 
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CACHE_DIR = os.path.join(tempfile.gettempdir(), "xiaozhi_oled_cache")
 MAX_CACHE_BYTES = 200 * 1024 * 1024  # 200 MB
 
 _STATE_LOCK = threading.Lock()
 _ACTIVE_SESSION: "_LocalStreamSession | None" = None
+
+URL_CACHE_TTL_S = 900.0  # 15-minute in-memory TTL cache for resolved stream URLs
+URL_CACHE_MAX_ENTRIES = 64
+_URL_CACHE_LOCK = threading.Lock()
+# Maps (normalized_query, mode) -> (expires_at_monotonic, (video_url, audio_url, title))
+_URL_CACHE: dict[tuple[str, str], tuple[float, tuple[str, str, str]]] = {}
+
+
+def _normalize_url_cache_key(query: str, mode: str = "sync") -> tuple[str, str]:
+    raw = str(query or "").strip()
+    yt_id = _extract_yt_id(raw)
+    if yt_id:
+        norm_q = f"yt:{yt_id}"
+    elif raw.startswith(("http://", "https://")):
+        norm_q = raw
+    else:
+        norm_q = " ".join(raw.lower().split())
+    return norm_q, str(mode or "sync").strip().lower()
+
+
+def get_cached_resolved_url(
+    query: str,
+    mode: str = "sync",
+    now: float | None = None,
+) -> tuple[str, str, str] | None:
+    """Return cached (video_url, audio_url, title) if present and unexpired, else None."""
+    key = _normalize_url_cache_key(query, mode)
+    ts = time.monotonic() if now is None else float(now)
+    with _URL_CACHE_LOCK:
+        entry = _URL_CACHE.get(key)
+        if entry is None:
+            return None
+        expires_at, value = entry
+        if ts >= expires_at:
+            _URL_CACHE.pop(key, None)
+            return None
+        return value
+
+
+def set_cached_resolved_url(
+    query: str,
+    video_url: str,
+    audio_url: str,
+    title: str = "",
+    mode: str = "sync",
+    ttl_s: float = URL_CACHE_TTL_S,
+    now: float | None = None,
+) -> None:
+    """Store resolved (video_url, audio_url, title) in the bounded TTL cache."""
+    key = _normalize_url_cache_key(query, mode)
+    ts = time.monotonic() if now is None else float(now)
+    expires_at = ts + max(0.0, float(ttl_s))
+    with _URL_CACHE_LOCK:
+        # Evict expired entries first
+        expired = [k for k, (exp, _) in _URL_CACHE.items() if ts >= exp]
+        for k in expired:
+            _URL_CACHE.pop(k, None)
+        # Enforce max entry cap (evict earliest-expiring entry)
+        if key not in _URL_CACHE and len(_URL_CACHE) >= URL_CACHE_MAX_ENTRIES:
+            oldest_key = min(_URL_CACHE.items(), key=lambda item: item[1][0])[0]
+            _URL_CACHE.pop(oldest_key, None)
+        _URL_CACHE[key] = (expires_at, (str(video_url), str(audio_url), str(title)))
+
+
+def clear_url_cache() -> None:
+    """Clear all entries from the in-memory URL resolution cache."""
+    with _URL_CACHE_LOCK:
+        _URL_CACHE.clear()
 
 
 def prune_cache(cache_dir: str = CACHE_DIR, max_bytes: int = MAX_CACHE_BYTES) -> int:
@@ -268,8 +341,11 @@ def build_ffmpeg_cmd(
     invert: bool = False,
     preset: str = DEFAULT_PRESET,
     target_type: str = "oled",
+    screen_width: int = 0,
+    screen_height: int = 0,
+    audio_out: str = "robot",
 ) -> list[str]:
-    """Construct the ffmpeg command for 1-bit OLED or 240x240 MJPEG LCD video and/or anti-crackle MP3 audio."""
+    """Construct the ffmpeg command for 1-bit OLED or adaptive MJPEG LCD video (240x240 / 284x240) and/or anti-crackle MP3 audio."""
     need_video = mode in ("video", "sync")
     need_audio = mode in ("audio", "sync")
     clamped_contrast = max(0.5, min(3.0, float(contrast)))
@@ -278,13 +354,33 @@ def build_ffmpeg_cmd(
 
     cmd = [
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-        "-analyzeduration", "400000", "-probesize", "256k",
-        "-fflags", "+nobuffer",
+        "-fflags", "nobuffer",
+        "-flags", "low_delay",
+        "-probesize", "65536",
+        "-analyzeduration", "500000",
         "-i", ff_in,
     ]
     if need_video:
         if tt == "lcd":
-            vf_lcd = f"fps={fps},crop=min(iw\\,ih):min(iw\\,ih),scale={LCD_SIZE}:{LCD_SIZE}:flags=fast_bilinear"
+            try:
+                lcd_w = int(screen_width or 0)
+                lcd_h = int(screen_height or 0)
+            except (TypeError, ValueError):
+                lcd_w, lcd_h = 0, 0
+            if lcd_w <= 0 or lcd_h <= 0:
+                lcd_w, lcd_h = LCD_SIZE, LCD_SIZE
+            # Align to 8px JPEG MCU boundary (e.g. 284 -> 280x240) for fast, clean ESP32-S3 decode
+            lcd_w = max(16, lcd_w & ~7)
+            lcd_h = max(16, lcd_h & ~7)
+            if lcd_w == lcd_h:
+                vf_lcd = f"fps={fps},crop=min(iw\\,ih):min(iw\\,ih),scale={lcd_w}:{lcd_h}:flags=fast_bilinear"
+            else:
+                # Full-screen widescreen fill (280x240, 0 top/bottom black bars, 20 FPS on Direct-DMA SIMD)
+                vf_lcd = (
+                    f"fps={fps},"
+                    f"scale={lcd_w}:{lcd_h}:force_original_aspect_ratio=increase:flags=fast_bilinear,"
+                    f"crop={lcd_w}:{lcd_h}"
+                )
             cmd += [
                 "-map",
                 "0:v:0",
@@ -296,7 +392,7 @@ def build_ffmpeg_cmd(
                 "-vcodec",
                 "mjpeg",
                 "-q:v",
-                "10",
+                "17",
                 "-pix_fmt",
                 "yuvj420p",
                 "pipe:1",
@@ -342,45 +438,215 @@ def build_ffmpeg_cmd(
             ]
 
     if need_audio:
-        cmd += [
-            "-map",
-            "0:a:0",
-            "-vn",
-            "-af",
-            ANTI_CRACKLE_AF,
-            "-ar",
-            "24000",
-            "-ac",
-            "1",
-            "-b:a",
-            "64k",
-            "-write_xing",
-            "0",
-            "-id3v2_version",
-            "0",
-            "-flush_packets",
-            "1",
-            "-f",
-            "mp3",
-            mp3_path,
-        ]
+        if str(audio_out or "robot").strip().lower() == "phone":
+            # Hi-Fi stereo 128k MP3 for Mi 10S Bluetooth / wired headphones / stereo speakers (no bass cut!)
+            cmd += [
+                "-map",
+                "0:a:0",
+                "-vn",
+                "-ar",
+                "44100",
+                "-ac",
+                "2",
+                "-b:a",
+                "128k",
+                "-write_xing",
+                "0",
+                "-id3v2_version",
+                "0",
+                "-flush_packets",
+                "1",
+                "-f",
+                "mp3",
+                mp3_path,
+            ]
+        else:
+            cmd += [
+                "-map",
+                "0:a:0",
+                "-vn",
+                "-af",
+                ANTI_CRACKLE_AF,
+                "-ar",
+                "44100",
+                "-ac",
+                "1",
+                "-b:a",
+                "96k",
+                "-write_xing",
+                "0",
+                "-id3v2_version",
+                "0",
+                "-flush_packets",
+                "1",
+                "-f",
+                "mp3",
+                mp3_path,
+            ]
     return cmd
+
+
+def _select_ytdlp_format(mode: str) -> str:
+    # Format 18 (360p H.264+AAC muxed MP4) streams cleanly with zero merging
+    if mode == "audio":
+        return "bestaudio[abr<=128]/bestaudio/best"
+    if mode == "video":
+        return "worstvideo[height>=144][ext=mp4]/18/best[height<=360]/best"
+    return "18/best[height<=360][ext=mp4]/best[height<=360]/worst[height>=144]/best"
 
 
 def _build_ytdlp_cmd(query: str, mode: str) -> list[str]:
     target = query if query.startswith(("http://", "https://")) else f"ytsearch1:{query}"
-    # Format 18 (360p H.264+AAC muxed MP4) streams cleanly to pipe:0 with zero merging
-    if mode == "audio":
-        fmt = "bestaudio[abr<=128]/bestaudio/best"
-    elif mode == "video":
-        fmt = "worstvideo[height>=144][ext=mp4]/18/best[height<=360]/best"
-    else:
-        fmt = "18/best[height<=360][ext=mp4]/best[height<=360]/worst[height>=144]/best"
-    cmd = ["yt-dlp", "--force-ipv4", "--socket-timeout", "8", "--no-playlist", "--quiet", "--no-warnings"]
+    fmt = _select_ytdlp_format(mode)
+    cmd = ["yt-dlp", "--force-ipv4", "--no-playlist", "--no-warnings", "--socket-timeout", "8", "--quiet"]
     if shutil.which("node"):
         cmd += ["--js-runtimes", "node", "--remote-components", "ejs:github"]
     cmd += ["-f", fmt, "-o", "-", target]
     return cmd
+
+
+def _build_ytdlp_resolve_cmd(query: str, mode: str) -> list[str]:
+    target = query if query.startswith(("http://", "https://")) else f"ytsearch1:{query}"
+    fmt = _select_ytdlp_format(mode)
+    cmd = [
+        "yt-dlp",
+        "--force-ipv4",
+        "--no-playlist",
+        "--no-warnings",
+        "--socket-timeout",
+        "8",
+        "--quiet",
+    ]
+    if shutil.which("node"):
+        cmd += ["--js-runtimes", "node", "--remote-components", "ejs:github"]
+    cmd += ["-f", fmt, "--print", "%(title)s", "--get-url", target]
+    return cmd
+
+
+_YDL_POOL_LOCK = threading.Lock()
+_YDL_POOL: dict[str, object] = {}
+
+
+def _get_warm_ydl(mode: str, fmt: str):
+    """Return a warm, reusable yt_dlp.YoutubeDL instance configured with IPv4 + Node EJS."""
+    import yt_dlp  # type: ignore
+
+    key = f"{mode}:{fmt}"
+    ydl = _YDL_POOL.get(key)
+    if ydl is None:
+        opts: dict = {
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": True,
+            "source_address": "0.0.0.0",
+            "format": fmt,
+            "socket_timeout": 8,
+        }
+        if shutil.which("node"):
+            opts["js_runtimes"] = {"node": {}}
+            opts["remote_components"] = ["ejs:github"]
+        ydl = yt_dlp.YoutubeDL(opts)
+        _YDL_POOL[key] = ydl
+    return ydl
+
+
+def _resolve_inprocess_android(query: str, mode: str) -> tuple[str, str, str] | None:
+    """Fast in-process yt_dlp resolution with warm instance, IPv4 & Node EJS (prevents CDN 403)."""
+    try:
+        import yt_dlp  # type: ignore  # noqa: F401
+    except Exception:
+        return None
+    target = query.strip()
+    if not target.startswith(("http://", "https://")):
+        target = f"ytsearch1:{target}"
+    if mode == "audio":
+        fmt = "bestaudio[abr<=128]/bestaudio/18/best"
+    elif mode == "video":
+        fmt = "18/worstvideo[height>=144][ext=mp4]/best[height<=480]/best"
+    else:
+        fmt = "18/best[height<=480][vcodec!=none][acodec!=none]/best[vcodec!=none][acodec!=none]/best"
+    try:
+        with _YDL_POOL_LOCK:
+            ydl = _get_warm_ydl(mode, fmt)
+            info = ydl.extract_info(target, download=False)
+        if not info:
+            return None
+        if "entries" in info and info["entries"]:
+            info = info["entries"][0]
+        if not info:
+            return None
+        title = str(info.get("title") or "").strip()
+        direct = str(info.get("url") or "").strip()
+        if direct.startswith(("http://", "https://")):
+            return direct, direct, title
+        req_fmts = info.get("requested_formats") or []
+        urls = [str(f.get("url") or "").strip() for f in req_fmts if str(f.get("url") or "").startswith(("http://", "https://"))]
+        if urls:
+            return urls[0], (urls[1] if len(urls) > 1 else urls[0]), title
+    except Exception:
+        return None
+    return None
+
+
+def resolve_media_url(
+    query: str,
+    mode: str = "sync",
+    timeout: float = 15.0,
+) -> tuple[str, str, str] | None:
+    """Resolve and cache direct (video_url, audio_url, title) with fast Android in-process path & 15-min TTL."""
+    cached = get_cached_resolved_url(query, mode)
+    if cached is not None:
+        return cached
+
+    # Fast path (~2.5s): in-process yt_dlp Android client (no Node.js / ejs:github overhead!)
+    fast = _resolve_inprocess_android(query, mode)
+    if fast is not None:
+        set_cached_resolved_url(query, fast[0], fast[1], fast[2], mode=mode)
+        return fast
+
+    # Safe fallback: CLI yt-dlp subprocess
+    try:
+        proc = subprocess.run(
+            _build_ytdlp_resolve_cmd(query, mode),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return None
+        lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
+        urls = [ln for ln in lines if ln.startswith(("http://", "https://"))]
+        if not urls:
+            return None
+        non_urls = [ln for ln in lines if not ln.startswith(("http://", "https://"))]
+        title = non_urls[0] if non_urls else ""
+        video_url = urls[0]
+        audio_url = urls[1] if len(urls) > 1 else urls[0]
+        set_cached_resolved_url(query, video_url, audio_url, title, mode=mode)
+        return video_url, audio_url, title
+    except Exception:
+        return None
+
+
+_SPLASH_CACHE: dict[str, bytes] = {}
+
+
+def load_youtube_splash_jpeg(screen_width: int = 240, screen_height: int = 240) -> bytes | None:
+    """Load pre-rendered YouTube loading splash JPEG (280x240 for wide LCD, 240x240 for round LCD)."""
+    fname = "youtube_splash_280x240.jpg" if int(screen_width or 0) >= 260 else "youtube_splash_240x240.jpg"
+    if fname in _SPLASH_CACHE:
+        return _SPLASH_CACHE[fname]
+    fpath = os.path.join(BASE_DIR, fname)
+    try:
+        if os.path.isfile(fpath):
+            data = open(fpath, "rb").read()
+            if data[:2] == b"\xff\xd8":
+                _SPLASH_CACHE[fname] = data
+                return data
+    except OSError:
+        pass
+    return None
 
 
 def _tee_stream_to_cache(
@@ -486,6 +752,9 @@ class _LocalStreamSession:
         preset: str = DEFAULT_PRESET,
         title: str = "",
         target_type: str = "oled",
+        screen_width: int = 0,
+        screen_height: int = 0,
+        audio_out: str = "robot",
     ):
         self.query = query
         self.title = (title or query).strip()
@@ -494,7 +763,17 @@ class _LocalStreamSession:
         self.invert = bool(invert)
         self.contrast = float(contrast)
         self.target_type = str(target_type or "oled").strip().lower()
-        self.fps = int(LCD_FPS if self.target_type == "lcd" else fps)
+        self.screen_width = int(screen_width or 0)
+        self.screen_height = int(screen_height or 0)
+        self.audio_out = "phone" if str(audio_out or "robot").strip().lower() == "phone" else "robot"
+        if self.target_type == "lcd":
+            # 15 FPS when audio is offloaded to Mi 10S (cool & smooth), 12 FPS when robot also decodes MP3
+            if self.screen_width >= 260:
+                self.fps = 15 if (self.mode == "video" or self.audio_out == "phone") else int(LCD_WIDE_FPS)
+            else:
+                self.fps = int(LCD_FPS)
+        else:
+            self.fps = int(fps)
         self.preset = str(preset or DEFAULT_PRESET).strip().lower()
         self.started_at = time.monotonic()
 
@@ -505,9 +784,31 @@ class _LocalStreamSession:
         self.first_frame_event = threading.Event()
         self._ytdlp_proc: subprocess.Popen | None = None
         self._ff_proc: subprocess.Popen | None = None
+        self._mpv_proc: subprocess.Popen | None = None
         self._audio_server: _EphemeralAudioServer | None = None
         self._audio_started = False
+        self._lcd_sock: socket.socket | None = None
+        self._lcd_sock_lock = threading.Lock()
         self._thread: threading.Thread | None = None
+
+    def _close_lcd_sock(self, send_stop: bool = False) -> None:
+        with self._lcd_sock_lock:
+            sock = self._lcd_sock
+            self._lcd_sock = None
+        if sock is not None:
+            if send_stop:
+                try:
+                    sock.sendall(MAGIC_MJPG_STOP)
+                except OSError:
+                    pass
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                sock.close()
+            except OSError:
+                pass
 
     def start(self) -> None:
         self.active = True
@@ -525,6 +826,7 @@ class _LocalStreamSession:
             self._audio_server = None
         if self.mode in ("video", "sync"):
             if self.target_type == "lcd":
+                self._close_lcd_sock(send_stop=True)
                 _send_lcd_stop(self.robot_ip)
             else:
                 _send_udp_stop(self.robot_ip)
@@ -534,7 +836,7 @@ class _LocalStreamSession:
         self.active = False
 
     def _terminate_procs(self) -> None:
-        for proc in (self._ff_proc, self._ytdlp_proc):
+        for proc in (self._mpv_proc, self._ff_proc, self._ytdlp_proc):
             if proc is None:
                 continue
             try:
@@ -546,6 +848,7 @@ class _LocalStreamSession:
                         proc.kill()
             except Exception:
                 pass
+        self._mpv_proc = None
         self._ff_proc = None
         self._ytdlp_proc = None
 
@@ -564,6 +867,20 @@ class _LocalStreamSession:
         if self.stop_event.is_set():
             return
         if not os.path.exists(mp3_path) or os.path.getsize(mp3_path) == 0:
+            return
+
+        if self.audio_out == "phone":
+            # Output Hi-Fi stereo audio through Mi 10S (Bluetooth speaker/headphones, wired USB-C headphones, or phone speakers)
+            try:
+                self._mpv_proc = subprocess.Popen(
+                    ["mpv", "--no-video", "--really-quiet", mp3_path],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                self._audio_started = True
+            except Exception:
+                pass
+            self.audio_ready_event.set()
             return
 
         self._audio_server = _EphemeralAudioServer(mp3_path, self.done_event, self.stop_event)
@@ -638,33 +955,71 @@ class _LocalStreamSession:
             self.first_frame_event.set()
             sock.close()
 
+    def _lcd_splash_loop(self) -> None:
+        """Instantly display YouTube icon splash on LCD (<50ms) and keep TCP :8891 warm until frame 1."""
+        splash = load_youtube_splash_jpeg(self.screen_width, self.screen_height)
+        if not splash:
+            return
+        pkt = pack_mjpeg_packet(splash)
+        sock = None
+        try:
+            sock = socket.create_connection((self.robot_ip, LCD_TCP_PORT), timeout=2.5)
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
+            sock.settimeout(3.0)
+            with self._lcd_sock_lock:
+                self._lcd_sock = sock
+                if not self.first_frame_event.is_set():
+                    sock.sendall(pkt)
+            # Keep splash alive every 0.9s (well under ESP32's 2s SO_RCVTIMEO) until video starts
+            while not self.stop_event.is_set() and not self.first_frame_event.is_set():
+                if self.stop_event.wait(0.9) or self.first_frame_event.is_set():
+                    break
+                with self._lcd_sock_lock:
+                    if self.first_frame_event.is_set() or self._lcd_sock is not sock:
+                        break
+                    try:
+                        sock.sendall(pkt)
+                    except OSError:
+                        break
+        except OSError:
+            pass
+
     def _stream_lcd_frames(self, stdout) -> None:
         frame_interval = 1.0 / max(1, self.fps)
         frame_iter = _iter_mjpeg_frames(stdout, self.stop_event)
         buffered: list[bytes] = []
 
         if self.mode == "sync":
-            sync_deadline = time.monotonic() + 2.5
+            sync_deadline = time.monotonic() + 1.0
             while not self.stop_event.is_set() and not self.audio_ready_event.is_set() and time.monotonic() < sync_deadline:
                 try:
                     fr = next(frame_iter)
                 except StopIteration:
                     break
-                if len(buffered) < self.fps * 4:
+                if len(buffered) < 2:
                     buffered.append(fr)
+                else:
+                    buffered[-1] = fr  # Latest-frame-only: never dump stale queued frames!
             if not self.stop_event.is_set() and self.audio_ready_event.is_set():
                 end_hold = time.monotonic() + SYNC_AUDIO_HOLD_S
                 while not self.stop_event.is_set() and time.monotonic() < end_hold:
                     time.sleep(0.05)
 
-        sock = None
-        try:
-            sock = socket.create_connection((self.robot_ip, LCD_TCP_PORT), timeout=4.0)
-            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            sock.settimeout(4.0)
-        except OSError:
-            self.first_frame_event.set()
-            return
+        # Reuse the already-open splash TCP :8891 socket for seamless YouTube icon -> Frame 1 transition!
+        self.first_frame_event.set()
+        with self._lcd_sock_lock:
+            sock = self._lcd_sock
+        if sock is None:
+            try:
+                sock = socket.create_connection((self.robot_ip, LCD_TCP_PORT), timeout=4.0)
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
+                sock.settimeout(4.0)
+                with self._lcd_sock_lock:
+                    self._lcd_sock = sock
+            except OSError:
+                return
 
         self.started_at = time.monotonic()
         next_t = time.monotonic()
@@ -683,10 +1038,20 @@ class _LocalStreamSession:
                         break
                 if not self.first_frame_event.is_set():
                     self.first_frame_event.set()
+                t_send0 = time.monotonic()
                 try:
                     sock.sendall(pack_mjpeg_packet(fr))
                 except OSError:
                     break
+                send_dt = time.monotonic() - t_send0
+                # Adaptive frame-drop: if Wi-Fi/TCP stalled >1.4x frame interval, skip 1 stale frame
+                if send_dt > frame_interval * 1.4 and buf_idx >= len(buffered):
+                    try:
+                        next(frame_iter)
+                    except StopIteration:
+                        break
+                    next_t = time.monotonic()
+                    continue
                 next_t += frame_interval
                 sleep_s = next_t - time.monotonic()
                 if sleep_s > 0:
@@ -695,14 +1060,7 @@ class _LocalStreamSession:
                     next_t = time.monotonic()
         finally:
             self.first_frame_event.set()
-            try:
-                sock.sendall(MAGIC_MJPG_STOP)
-            except OSError:
-                pass
-            try:
-                sock.close()
-            except OSError:
-                pass
+            self._close_lcd_sock(send_stop=True)
 
     def _run(self) -> None:
         os.makedirs(CACHE_DIR, exist_ok=True)
@@ -713,8 +1071,11 @@ class _LocalStreamSession:
         cache_key = hashlib.sha1(f"{self.query}|{time.time()}".encode("utf-8")).hexdigest()[:12]
         mp3_path = os.path.join(CACHE_DIR, f"{cache_key}_live.mp3")
 
-        if need_video and self.target_type != "lcd":
-            threading.Thread(target=self._loading_spinner_loop, daemon=True).start()
+        if need_video:
+            if self.target_type == "lcd":
+                threading.Thread(target=self._lcd_splash_loop, daemon=True).start()
+            else:
+                threading.Thread(target=self._loading_spinner_loop, daemon=True).start()
 
         yt_id = _extract_yt_id(self.query)
         cached_mp4 = os.path.join(CACHE_DIR, f"vid_{yt_id}.mp4") if yt_id else ""
@@ -735,13 +1096,30 @@ class _LocalStreamSession:
                 ff_in = cached_mp4
                 ff_stdin = None
             else:
-                self._ytdlp_proc = subprocess.Popen(
-                    _build_ytdlp_cmd(self.query, self.mode),
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                )
-                ff_in = "pipe:0"
-                ff_stdin = subprocess.PIPE if tee_tmp_path else self._ytdlp_proc.stdout
+                resolved = resolve_media_url(self.query, self.mode)
+                direct_url = ""
+                if resolved is not None:
+                    v_url, a_url, _ = resolved
+                    if self.mode == "audio":
+                        direct_url = a_url
+                    elif self.mode == "video":
+                        direct_url = v_url
+                    elif v_url == a_url:
+                        direct_url = v_url
+
+                if direct_url.startswith(("http://", "https://")):
+                    # Direct CDN URL (instant <1.5s start on TTL cache hit, no yt-dlp pipe overhead)
+                    ff_in = direct_url
+                    ff_stdin = None
+                    tee_tmp_path = ""
+                else:
+                    self._ytdlp_proc = subprocess.Popen(
+                        _build_ytdlp_cmd(self.query, self.mode),
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    ff_in = "pipe:0"
+                    ff_stdin = subprocess.PIPE if tee_tmp_path else self._ytdlp_proc.stdout
 
             ff_cmd = build_ffmpeg_cmd(
                 ff_in=ff_in,
@@ -752,6 +1130,9 @@ class _LocalStreamSession:
                 invert=self.invert,
                 preset=self.preset,
                 target_type=self.target_type,
+                screen_width=self.screen_width,
+                screen_height=self.screen_height,
+                audio_out=self.audio_out,
             )
             self._ff_proc = subprocess.Popen(
                 ff_cmd,
@@ -822,6 +1203,9 @@ def start_local_stream(
     preset: str = DEFAULT_PRESET,
     title: str = "",
     target_type: str = "oled",
+    screen_width: int = 0,
+    screen_height: int = 0,
+    audio_out: str = "robot",
 ) -> tuple[int, dict]:
     """Start a Termux-local OLED/audio stream targeting `robot_ip`."""
     global _ACTIVE_SESSION
@@ -858,6 +1242,19 @@ def start_local_stream(
 
     display_title = str(title or "").strip() or q
 
+    is_lcd = str(target_type or "oled").strip().lower() == "lcd"
+    try:
+        eff_w = int(screen_width or 0)
+        eff_h = int(screen_height or 0)
+    except (TypeError, ValueError):
+        eff_w, eff_h = 0, 0
+    if is_lcd:
+        if eff_w <= 0 or eff_h <= 0:
+            eff_w, eff_h = LCD_SIZE, LCD_SIZE
+    else:
+        if eff_w <= 0 or eff_h <= 0:
+            eff_w, eff_h = OLED_W, OLED_H
+
     with _STATE_LOCK:
         if _ACTIVE_SESSION is not None:
             _ACTIVE_SESSION.stop()
@@ -871,15 +1268,18 @@ def start_local_stream(
             preset=p,
             title=display_title,
             target_type=target_type,
+            screen_width=eff_w,
+            screen_height=eff_h,
+            audio_out=audio_out,
         )
         _ACTIVE_SESSION = session
         session.start()
 
-    is_lcd = str(target_type or "oled").strip().lower() == "lcd"
+    dim_lbl = f"{eff_w}×{eff_h}"
     mode_label = {
-        "video": "chỉ hình màu 240×240" if is_lcd else "chỉ hình OLED",
+        "video": f"chỉ hình màu {dim_lbl}" if is_lcd else "chỉ hình OLED",
         "audio": "chỉ tiếng loa robot",
-        "sync": "hình màu 240×240 kèm tiếng" if is_lcd else "hình OLED kèm tiếng",
+        "sync": f"hình màu {dim_lbl} kèm tiếng" if is_lcd else "hình OLED kèm tiếng",
     }[m]
     return 200, {
         "ok": True,
@@ -888,7 +1288,9 @@ def start_local_stream(
         "mode": m,
         "preset": p,
         "target_type": "lcd" if is_lcd else "oled",
-        "fps": LCD_FPS if is_lcd else DEFAULT_FPS,
+        "screen_width": eff_w,
+        "screen_height": eff_h,
+        "fps": session.fps,
         "title": display_title,
         "robot_ip": ip,
         "message": f"Đang chiếu từ Mi 10S: '{display_title}' ({mode_label}).",

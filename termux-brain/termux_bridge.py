@@ -52,13 +52,32 @@ _REMINDERS: list[dict[str, Any]] = []
 TOOLS = [
     {
         "name": "ask_medical_copilot",
-        "description": "Hỏi hệ thống y tế DoAn2 về thuốc, liều dùng, tương tác DDI, tồn kho, BHYT.",
+        "description": (
+            "[TRA CỨU Y TẾ NỘI BỘ - DoAn2] Dùng khi hỏi dữ liệu y tế NỘI BỘ: tồn kho thuốc, BHYT, "
+            "đơn thuốc, liều dùng, tương tác thuốc DDI và phác đồ trong hệ thống nội bộ DoAn2. "
+            "Khi trả lời hãy nói rõ là theo dữ liệu nội bộ DoAn2."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "Câu hỏi y tế."},
+                "query": {"type": "string", "description": "Câu hỏi y tế nội bộ."},
                 "user_role": {"type": "string", "description": "nurse/doctor/pharmacist."},
                 "session_id": {"type": "string", "description": "Mã phiên (tùy chọn)."},
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "medical_web_search",
+        "description": (
+            "[TRA CỨU Y KHOA WEB CÔNG KHAI] Dùng khi người dùng yêu cầu tìm trên mạng/web về y khoa, "
+            "phác đồ quốc tế (WHO, Bộ Y tế, PubMed, MSD Manuals, ESC, ADA), nghiên cứu mới, dịch bệnh mới, "
+            "hoặc khi hệ thống nội bộ DoAn2 không có dữ liệu. KHÔNG dùng cho tồn kho thuốc hay dữ liệu nội bộ."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Từ khóa y khoa cần tra cứu trên web công khai."},
             },
             "required": ["query"],
         },
@@ -223,7 +242,11 @@ TOOLS = [
     },
     {
         "name": "web_search",
-        "description": "CHỈ gọi khi cần tra cứu thông tin thời gian thực hoặc kiến thức mới (thời tiết, tin tức, giá vàng, tỷ giá, sự kiện mới). KHÔNG gọi khi hỏi thuốc/y tế (dùng ask_medical_copilot) hoặc trò chuyện bình thường.",
+        "description": (
+            "CHỈ gọi khi cần tra cứu thông tin đời sống thời gian thực NGOÀI y tế (thời tiết, tin tức, "
+            "giá vàng, tỷ giá, sự kiện mới). Với y tế: dùng ask_medical_copilot (tra cứu nội bộ DoAn2) "
+            "hoặc medical_web_search (tra cứu y khoa trên web công khai)."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -886,6 +909,71 @@ def _strip_html(raw: str) -> str:
     return re.sub(r"\s+", " ", txt).strip()
 
 
+def tool_medical_web_search(arguments: dict[str, Any]) -> str:
+    """Public medical web search (strictly separated from internal DoAn2 lookup)."""
+    query = str(arguments.get("query", "")).strip()
+    if not query:
+        return "Chưa có từ khóa y khoa cần tra cứu trên web."
+
+    snippets: list[str] = []
+    # 1) DuckDuckGo Lite biased toward trusted medical sources (WHO, Bộ Y tế, MSD Manuals, PubMed, Vinmec)
+    med_q = f"{query} (y khoa OR hướng dẫn điều trị OR WHO OR PubMed OR MSD Manuals OR Bộ Y tế)"
+    try:
+        url = "https://lite.duckduckgo.com/lite/?q=" + urllib.parse.quote(med_q)
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0",
+                "Accept-Language": "vi-VN,vi;q=0.9,en;q=0.8",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=4.5) as resp:
+            page = resp.read().decode("utf-8", "ignore")
+        for m in re.finditer(r'class=["\']result-snippet["\'][^>]*>(.*?)</td>', page, re.S | re.I):
+            s = _strip_html(m.group(1))
+            if s and len(s) > 15:
+                snippets.append(s[:160])
+            if len(snippets) >= 3:
+                break
+    except Exception:
+        pass
+
+    # 2) Fallback: PubMed E-Utilities title search (for English / international guideline queries)
+    if not snippets:
+        try:
+            esearch = (
+                "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+                "?db=pubmed&retmode=json&retmax=2&term=" + urllib.parse.quote(query)
+            )
+            req = urllib.request.Request(esearch, headers={"User-Agent": "XiaozhiMedicalWeb/1.0"})
+            with urllib.request.urlopen(req, timeout=4.0) as resp:
+                ids = (json.loads(resp.read().decode("utf-8", "ignore")).get("esearchresult") or {}).get("idlist") or []
+            if ids:
+                esum = (
+                    "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi"
+                    "?db=pubmed&retmode=json&id=" + ",".join(ids)
+                )
+                req2 = urllib.request.Request(esum, headers={"User-Agent": "XiaozhiMedicalWeb/1.0"})
+                with urllib.request.urlopen(req2, timeout=4.0) as resp2:
+                    res = json.loads(resp2.read().decode("utf-8", "ignore")).get("result") or {}
+                for pid in ids:
+                    art = res.get(pid) or {}
+                    title = str(art.get("title") or "").strip()
+                    pubdate = str(art.get("pubdate") or "").strip()
+                    if title:
+                        snippets.append(f"PubMed ({pubdate}): {title[:150]}")
+        except Exception:
+            pass
+
+    # 3) Fallback: general web_search
+    if not snippets:
+        raw = tool_web_search({"query": query})
+        return f"[Nguồn: Tra cứu Y khoa Web công khai] {raw}"
+
+    summary = " ".join(snippets)[:420]
+    return f"[Nguồn: Tra cứu Y khoa Web công khai] {summary}"
+
+
 def tool_web_search(arguments: dict[str, Any]) -> str:
     query = str(arguments.get("query", "")).strip()
     if not query:
@@ -1104,7 +1192,7 @@ def tool_pc_control(arguments: dict[str, Any]) -> str:
         return f"Không kết nối được máy tính ({base_url}): {exc}"
 
 
-async def handle_jsonrpc(msg: dict[str, Any]) -> dict[str, Any] | None:
+async def handle_jsonrpc(msg: dict[str, Any], allowed_tools: set[str] | None = None) -> dict[str, Any] | None:
     method = msg.get("method")
     msg_id = msg.get("id")
     params = msg.get("params") or {}
@@ -1119,19 +1207,20 @@ async def handle_jsonrpc(msg: dict[str, Any]) -> dict[str, Any] | None:
             "result": {
                 "protocolVersion": proto,
                 "capabilities": {"tools": {"listChanged": True}},
-                "serverInfo": {"name": "xiaozhi-termux-brain", "version": "1.0.0"},
+                "serverInfo": {"name": "xiaozhi-termux-brain", "version": "1.1.0"},
             },
         }
     if method == "ping":
         return {"jsonrpc": "2.0", "id": msg_id, "result": {}}
     if method == "tools/list":
-        active_tools = mcp_config.filter_tools(TOOLS)
+        active_tools = mcp_config.filter_tools(TOOLS, allowed_tool_names=allowed_tools)
         _emit_line(f"[{_ts()}] [tools/list] Advertising {len(active_tools)}/{len(TOOLS)} tools")
         return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": active_tools}}
     if method == "tools/call":
         name = params.get("name")
         args = params.get("arguments") or {}
-        if not mcp_config.is_tool_enabled(str(name or "")):
+        tool_name_str = str(name or "")
+        if (allowed_tools is not None and tool_name_str not in allowed_tools) or not mcp_config.is_tool_enabled(tool_name_str):
             _emit_line(f"[{_ts()}] [tools/call] Blocked disabled tool: {name}")
             return {
                 "jsonrpc": "2.0",
@@ -1144,7 +1233,10 @@ async def handle_jsonrpc(msg: dict[str, Any]) -> dict[str, Any] | None:
         _emit_line(f"\n[{_ts()}] >>> MCP CALL: {name} {json.dumps(args, ensure_ascii=False)}")
         t0 = time.time()
         if name == "ask_medical_copilot":
-            text = await asyncio.to_thread(tool_ask_medical_copilot, args)
+            raw_med = await asyncio.to_thread(tool_ask_medical_copilot, args)
+            text = raw_med if raw_med.startswith("[Nguồn:") else f"[Nguồn: Tra cứu Y tế nội bộ DoAn2] {raw_med}"
+        elif name == "medical_web_search":
+            text = await asyncio.to_thread(tool_medical_web_search, args)
         elif name == "read_more_details":
             text = tool_read_more_details()
         elif name == "get_phone_status":
@@ -1196,83 +1288,126 @@ async def handle_jsonrpc(msg: dict[str, Any]) -> dict[str, Any] | None:
     return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32601, "message": f"Method not found: {method}"}}
 
 
-async def run_bridge(endpoint: str) -> None:
+_RUNTIME_STATUS: dict[str, dict[str, Any]] = {}
+
+
+def _set_endpoints_status(endpoint_ids: list[str], connected: bool, dedicated: bool) -> None:
+    for eid in endpoint_ids:
+        _RUNTIME_STATUS[eid] = {
+            "connected": connected,
+            "mode": "dedicated" if dedicated else "shared",
+            "updated_at": time.time(),
+        }
+    mcp_config.write_runtime_status(_RUNTIME_STATUS)
+
+
+async def _run_single_session(session: dict[str, Any], stop_event: asyncio.Event) -> None:
+    """Maintain one independent WebSocket bridge for a resolved MCP endpoint session."""
+    url = str(session["url"])
+    endpoint_ids: list[str] = list(session["endpoint_ids"])
+    allowed_tools: set[str] = set(session["allowed_tools"])
+    dedicated: bool = bool(session.get("dedicated", False))
+    tag = ",".join(endpoint_ids)
     backoff = 1
-    paused_logged = False
-    while True:
-        cfg = mcp_config.load_mcp_config()
-        if not cfg.get("enabled", True):
-            if not paused_logged:
-                _emit_line(f"[{_ts()}] MCP Endpoint đang TẮT — tạm ngắt kết nối.")
-                paused_logged = True
-            await asyncio.sleep(1.5)
-            continue
-        paused_logged = False
-        last_mtime = mcp_config.get_config_mtime()
-        reconnect_for_config = False
+
+    while not stop_event.is_set():
+        _set_endpoints_status(endpoint_ids, False, dedicated)
         try:
-            _emit_line(f"[{_ts()}] Connecting to Xiaozhi MCP...")
-            async with websockets.connect(endpoint, ping_interval=20, ping_timeout=20) as ws:
+            _emit_line(f"[{_ts()}] [{tag}] Connecting to Xiaozhi MCP ({len(allowed_tools)} tools)...")
+            async with websockets.connect(url, ping_interval=20, ping_timeout=20) as ws:
                 backoff = 1
-                _emit_line(f"[{_ts()}] Connected! Termux Brain is ready for robot commands.")
+                _set_endpoints_status(endpoint_ids, True, dedicated)
+                _emit_line(f"[{_ts()}] [{tag}] Connected! Ready ({len(allowed_tools)} tools).")
 
                 async def process_one(raw: str) -> None:
                     try:
                         msg = json.loads(raw)
                     except json.JSONDecodeError:
                         return
-                    resp = await handle_jsonrpc(msg)
+                    resp = await handle_jsonrpc(msg, allowed_tools=allowed_tools)
                     if resp is not None:
                         await ws.send(json.dumps(resp, ensure_ascii=False))
 
-                async def watch_config() -> None:
-                    nonlocal last_mtime, reconnect_for_config
-                    while True:
-                        await asyncio.sleep(1.5)
-                        cur_mtime = mcp_config.get_config_mtime()
-                        if cur_mtime != last_mtime:
-                            last_mtime = cur_mtime
-                            new_cfg = mcp_config.load_mcp_config()
-                            if not new_cfg.get("enabled", True):
-                                _emit_line(f"[{_ts()}] MCP Endpoint tắt từ App -> đóng kết nối.")
-                                reconnect_for_config = True
-                                await ws.close()
-                                return
-                            _emit_line(f"[{_ts()}] Cấu hình nhóm MCP thay đổi -> làm mới danh sách tool...")
-                            try:
-                                await ws.send(json.dumps({
-                                    "jsonrpc": "2.0",
-                                    "method": "notifications/tools/list_changed",
-                                }))
-                            except Exception:
-                                pass
-                            reconnect_for_config = True
-                            await ws.close()
-                            return
+                async def wait_stop() -> None:
+                    await stop_event.wait()
+                    try:
+                        await ws.send(json.dumps({
+                            "jsonrpc": "2.0",
+                            "method": "notifications/tools/list_changed",
+                        }))
+                    except Exception:
+                        pass
+                    try:
+                        await ws.close()
+                    except Exception:
+                        pass
 
-                watcher = asyncio.create_task(watch_config())
+                stopper = asyncio.create_task(wait_stop())
                 try:
                     async for raw in ws:
                         if isinstance(raw, bytes):
                             raw = raw.decode("utf-8", "replace")
                         asyncio.create_task(process_one(raw))
                 finally:
-                    watcher.cancel()
+                    stopper.cancel()
         except asyncio.CancelledError:
+            _set_endpoints_status(endpoint_ids, False, dedicated)
             raise
         except Exception as exc:
-            if not reconnect_for_config:
-                _emit_line(f"[{_ts()}] Disconnected ({exc}). Reconnecting in {backoff}s...")
-                await asyncio.sleep(backoff)
+            _set_endpoints_status(endpoint_ids, False, dedicated)
+            if not stop_event.is_set():
+                _emit_line(f"[{_ts()}] [{tag}] Disconnected ({exc}). Reconnecting in {backoff}s...")
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=backoff)
+                except asyncio.TimeoutError:
+                    pass
                 backoff = min(30, backoff * 2)
-        if reconnect_for_config:
-            await asyncio.sleep(0.3)
+    _set_endpoints_status(endpoint_ids, False, dedicated)
+
+
+async def run_bridge(default_endpoint: str) -> None:
+    """Supervise all active modular MCP endpoint sessions and hot-reload on config changes."""
+    paused_logged = False
+    while True:
+        cfg = mcp_config.load_mcp_config()
+        sessions = mcp_config.resolve_endpoint_sessions(default_endpoint, _get_env, cfg)
+        if not sessions:
+            _set_endpoints_status([ep["id"] for ep in mcp_config.MCP_ENDPOINTS], False, False)
+            if not paused_logged:
+                _emit_line(f"[{_ts()}] Tất cả MCP Endpoint đang TẮT — tạm ngắt kết nối.")
+                paused_logged = True
+            await asyncio.sleep(1.5)
+            continue
+        paused_logged = False
+        # Mark disabled endpoints offline
+        active_ids = {eid for s in sessions for eid in s["endpoint_ids"]}
+        for ep in mcp_config.MCP_ENDPOINTS:
+            if ep["id"] not in active_ids:
+                _RUNTIME_STATUS[ep["id"]] = {"connected": False, "mode": "disabled", "updated_at": time.time()}
+        mcp_config.write_runtime_status(_RUNTIME_STATUS)
+
+        last_mtime = mcp_config.get_config_mtime()
+        stop_ev = asyncio.Event()
+        tasks = [asyncio.create_task(_run_single_session(s, stop_ev)) for s in sessions]
+        try:
+            while True:
+                await asyncio.sleep(1.5)
+                cur_mtime = mcp_config.get_config_mtime()
+                if cur_mtime != last_mtime:
+                    _emit_line(f"[{_ts()}] Cấu hình MCP Endpoints thay đổi -> tải lại {len(sessions)} phiên...")
+                    stop_ev.set()
+                    break
+        finally:
+            stop_ev.set()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.sleep(0.3)
 
 
 def main() -> None:
     endpoint = _get_env("MCP_ENDPOINT", "")
-    if not endpoint:
-        print("Error: set MCP_ENDPOINT in .env first", file=sys.stderr)
+    has_any = bool(endpoint) or any(_get_env(ep["env_key"], "") for ep in mcp_config.MCP_ENDPOINTS)
+    if not has_any:
+        print("Error: set MCP_ENDPOINT (or MCP_ENDPOINT_*) in .env first", file=sys.stderr)
         sys.exit(1)
     # Pre-authenticate DoAn2 in background so first medical query has zero login delay
     base_url = _get_env("MEDICAL_API_URL", "").rstrip("/")

@@ -35,8 +35,15 @@ CACHE_DIR = os.environ.get(
     "MUSIC_CACHE_DIR",
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "music_cache"),
 )
-BITRATE = os.environ.get("MUSIC_BITRATE", "64k")
-AUDIO_DSP_FILTER = os.environ.get("MUSIC_DSP_FILTER", "highpass=f=120,dynaudnorm=f=150:g=15:p=0.9")
+BITRATE = os.environ.get("MUSIC_BITRATE", "96k")
+# Warm, clean, zero-latency (<5ms) DSP tuned for small robot speakers (replaces 2.25s-delay dynaudnorm)
+AUDIO_DSP_FILTER = os.environ.get(
+    "MUSIC_DSP_FILTER",
+    "highpass=f=160,lowpass=f=9500,equalizer=f=320:t=q:w=1.2:g=1.5,"
+    "equalizer=f=2600:t=q:w=1.4:g=1.5,volume=-2dB,alimiter=limit=0.85:attack=5:release=50",
+)
+_DIRECT_AUDIO_CACHE: dict[str, tuple[float, str]] = {}
+_DIRECT_AUDIO_CACHE_TTL_S = 900.0
 MAX_CACHE_BYTES = int(os.environ.get("MUSIC_MAX_CACHE_MB", "500")) * 1024 * 1024
 
 os.makedirs(CACHE_DIR, exist_ok=True)
@@ -123,11 +130,25 @@ def _is_bridge_running() -> bool:
         return False
 
 
-_ROBOT_HTTP_LOCK = threading.Lock()
+_ROBOT_LOCKS_GUARD = threading.Lock()
+_ROBOT_IP_LOCKS: dict[str, threading.Lock] = {}
+_ROBOT_STATE_LOCK = threading.Lock()
+_ROBOT_EPOCH: int = 0
 _ROBOT_CONN: http.client.HTTPConnection | None = None
 _ROBOT_CONN_IP: str = ""
 _ROBOT_CACHE_DATA: dict | None = None
 _ROBOT_CACHE_TS: float = 0.0
+
+
+def _get_robot_lock(ip: str) -> threading.Lock:
+    """Return a dedicated per-IP lock so an offline robot never blocks an online robot."""
+    key = str(ip or "").strip()
+    with _ROBOT_LOCKS_GUARD:
+        lock = _ROBOT_IP_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _ROBOT_IP_LOCKS[key] = lock
+        return lock
 
 
 def _close_robot_conn() -> None:
@@ -141,16 +162,31 @@ def _close_robot_conn() -> None:
     _ROBOT_CONN_IP = ""
 
 
-def _robot_request(ip: str, method: str, path: str, body_bytes: bytes | None = None, timeout: float = 2.5) -> tuple[int, str]:
-    """Serialized short-lived HTTP client for ESP32-S3 (never holds idle httpd sockets open)."""
+def _robot_request(
+    ip: str,
+    method: str,
+    path: str,
+    body_bytes: bytes | None = None,
+    timeout: float = 2.5,
+    retries: int | None = None,
+) -> tuple[int, str]:
+    """Per-IP serialized short-lived HTTP client for ESP32-S3 (never holds idle httpd sockets open)."""
     headers = {"Connection": "close"}
     if body_bytes is not None:
         headers["Content-Type"] = "application/json"
         headers["Content-Length"] = str(len(body_bytes))
 
-    with _ROBOT_HTTP_LOCK:
+    if retries is None:
+        # Fast fail for read-only GET /api/status polls (no 0.2s retry sleep);
+        # keep retries=2 for mutating POST /api/control commands.
+        attempts = 1 if (method.upper() == "GET" and path == "/api/status") else 2
+    else:
+        attempts = max(1, int(retries))
+
+    ip_lock = _get_robot_lock(ip)
+    with ip_lock:
         last_exc: Exception | None = None
-        for attempt in range(2):
+        for attempt in range(attempts):
             conn = None
             try:
                 conn = http.client.HTTPConnection(ip, 80, timeout=timeout)
@@ -160,7 +196,7 @@ def _robot_request(ip: str, method: str, path: str, body_bytes: bytes | None = N
                 return resp.status, text
             except Exception as exc:
                 last_exc = exc
-                if attempt == 0:
+                if attempt + 1 < attempts:
                     time.sleep(0.2)
             finally:
                 if conn is not None:
@@ -182,11 +218,34 @@ def _detect_robot_type(data: dict | None) -> str:
     return "lcd"
 
 
-def _default_robot_name(ip: str, rtype: str) -> str:
+def _resolve_screen_dims(
+    rtype: str,
+    status_data: dict | None = None,
+    saved: dict | None = None,
+) -> tuple[int, int]:
+    for src in (status_data, saved):
+        if isinstance(src, dict):
+            try:
+                sw = int(src.get("screen_width") or 0)
+                sh = int(src.get("screen_height") or 0)
+                if sw > 0 and sh > 0:
+                    return sw, sh
+            except (TypeError, ValueError):
+                pass
+    if rtype == "lcd":
+        return 240, 240
+    if rtype == "oled":
+        return 128, 64
+    return 0, 0
+
+
+def _default_robot_name(ip: str, rtype: str, screen_width: int = 0, screen_height: int = 0) -> str:
     suffix = ip.rsplit(".", 1)[-1] if "." in ip else ip
     if rtype == "oled":
         return f"Robot OLED (.{suffix})"
     if rtype == "lcd":
+        if screen_width >= 280 or (screen_width > 0 and screen_height > 0 and screen_width > screen_height):
+            return f"Domee Wide (.{suffix})"
         return f"Robot Màn Tròn (.{suffix})"
     return f"Robot (.{suffix})"
 
@@ -211,10 +270,15 @@ def _load_robots() -> None:
             with _ROBOTS_LOCK:
                 for ip, info in data.items():
                     if re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", str(ip)) and isinstance(info, dict):
+                        rtype = str(info.get("type") or "unknown")
+                        sw, sh = _resolve_screen_dims(rtype, None, info)
                         _ROBOTS[ip] = {
                             "ip": ip,
-                            "name": str(info.get("name") or _default_robot_name(ip, str(info.get("type") or "unknown"))),
-                            "type": str(info.get("type") or "unknown"),
+                            "name": str(info.get("name") or _default_robot_name(ip, rtype, sw, sh)),
+                            "type": rtype,
+                            "screen_width": sw,
+                            "screen_height": sh,
+                            "battery_supported": bool(info.get("battery_supported", False)),
                             "custom_name": bool(info.get("custom_name", False)),
                             "last_seen": float(info.get("last_seen") or 0),
                         }
@@ -231,39 +295,134 @@ def _register_robot(ip: str, status_data: dict | None = None) -> dict | None:
         cur = _ROBOTS.get(ip)
         if cur is None:
             rtype = detected
+            sw, sh = _resolve_screen_dims(rtype, status_data, None)
+            bat_sup = bool(status_data.get("battery_supported", False)) if isinstance(status_data, dict) else False
+            bat_lvl = None
+            bat_chg = False
+            if isinstance(status_data, dict) and bat_sup:
+                raw_lvl = status_data.get("battery_level", status_data.get("battery_percent", status_data.get("battery")))
+                if raw_lvl is not None:
+                    try:
+                        bat_lvl = max(0, min(100, int(round(float(raw_lvl)))))
+                    except (TypeError, ValueError):
+                        bat_lvl = None
+                bat_chg = bool(status_data.get("battery_charging", status_data.get("charging", False)))
             cur = {
                 "ip": ip,
-                "name": _default_robot_name(ip, rtype),
+                "name": _default_robot_name(ip, rtype, sw, sh),
                 "type": rtype,
+                "screen_width": sw,
+                "screen_height": sh,
+                "battery_supported": bat_sup,
+                "battery_level": bat_lvl,
+                "battery_charging": bat_chg,
                 "custom_name": False,
                 "last_seen": now if status_data is not None else 0.0,
             }
             _ROBOTS[ip] = cur
         else:
-            if detected != "unknown" and cur.get("type") != detected:
-                cur["type"] = detected
-                if not cur.get("custom_name"):
-                    cur["name"] = _default_robot_name(ip, detected)
+            prev_type = cur.get("type", "unknown")
+            prev_w = int(cur.get("screen_width") or 0)
+            prev_h = int(cur.get("screen_height") or 0)
+            rtype = detected if detected != "unknown" else prev_type
+            cur["type"] = rtype
+            sw, sh = _resolve_screen_dims(rtype, status_data, cur)
+            cur["screen_width"] = sw
+            cur["screen_height"] = sh
+            if isinstance(status_data, dict) and "battery_supported" in status_data:
+                cur["battery_supported"] = bool(status_data.get("battery_supported"))
+            else:
+                cur.setdefault("battery_supported", False)
+            if isinstance(status_data, dict) and cur.get("battery_supported"):
+                raw_lvl = status_data.get("battery_level", status_data.get("battery_percent", status_data.get("battery")))
+                if raw_lvl is not None:
+                    try:
+                        cur["battery_level"] = max(0, min(100, int(round(float(raw_lvl)))))
+                    except (TypeError, ValueError):
+                        pass
+                if "battery_charging" in status_data or "charging" in status_data:
+                    cur["battery_charging"] = bool(status_data.get("battery_charging", status_data.get("charging", False)))
+            cur_name = str(cur.get("name") or "")
+            is_generic_round = cur_name.startswith("Robot Màn Tròn (") or cur_name.startswith("Robot Wide (")
+            if sw >= 280 and is_generic_round:
+                cur["name"] = _default_robot_name(ip, rtype, sw, sh)
+                cur["custom_name"] = False
+            elif (rtype != prev_type or sw != prev_w or sh != prev_h) and not cur.get("custom_name"):
+                cur["name"] = _default_robot_name(ip, rtype, sw, sh)
             if status_data is not None:
                 cur["last_seen"] = now
         _save_robots()
         return dict(cur)
 
 
+def _touch_robot_seen(ip: str) -> None:
+    """Update last_seen for `ip` without hijacking a user-selected `_LAST_ROBOT_IP`."""
+    if not ip or not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", ip):
+        return
+    now = time.time()
+    with _ROBOTS_LOCK:
+        cur = _ROBOTS.get(ip)
+        if cur is None:
+            _ROBOTS[ip] = {
+                "ip": ip,
+                "name": _default_robot_name(ip, "unknown"),
+                "type": "unknown",
+                "screen_width": 0,
+                "screen_height": 0,
+                "battery_supported": False,
+                "custom_name": False,
+                "last_seen": now,
+            }
+        else:
+            cur["last_seen"] = now
+        _save_robots()
+    with _ROBOT_STATE_LOCK:
+        if not _LAST_ROBOT_IP:
+            _save_last_robot_ip(ip)
+
+
+def get_robot_stream_target(ip: str | None = None) -> tuple[str, int, int]:
+    """Return `(target_type, screen_width, screen_height)` for streaming to a robot."""
+    with _ROBOT_STATE_LOCK:
+        target_ip = ip or _LAST_ROBOT_IP
+        cache_data = _ROBOT_CACHE_DATA if (isinstance(_ROBOT_CACHE_DATA, dict) and _ROBOT_CACHE_DATA.get("ip") == target_ip) else None
+    saved = None
+    with _ROBOTS_LOCK:
+        if target_ip and target_ip in _ROBOTS:
+            saved = dict(_ROBOTS[target_ip])
+    if cache_data is not None:
+        rtype = _detect_robot_type(cache_data)
+    elif saved and saved.get("type") in ("oled", "lcd"):
+        rtype = str(saved["type"])
+    else:
+        rtype = "oled"
+    sw, sh = _resolve_screen_dims(rtype, cache_data, saved)
+    return rtype, sw, sh
+
+
 def list_robots() -> list[dict]:
     now = time.time()
+    with _ROBOT_STATE_LOCK:
+        active_ip = _LAST_ROBOT_IP
     with _ROBOTS_LOCK:
         items = []
         for ip, r in _ROBOTS.items():
+            rtype = r.get("type", "unknown")
+            sw, sh = _resolve_screen_dims(rtype, None, r)
             items.append({
                 "ip": ip,
-                "name": r.get("name") or _default_robot_name(ip, r.get("type", "unknown")),
-                "type": r.get("type", "unknown"),
-                "active": ip == _LAST_ROBOT_IP,
+                "name": r.get("name") or _default_robot_name(ip, rtype, sw, sh),
+                "type": rtype,
+                "screen_width": sw,
+                "screen_height": sh,
+                "battery_supported": bool(r.get("battery_supported", False)),
+                "battery_level": r.get("battery_level"),
+                "battery_charging": bool(r.get("battery_charging", False)),
+                "active": ip == active_ip,
                 "online": (now - float(r.get("last_seen") or 0)) < 120.0,
                 "last_seen": float(r.get("last_seen") or 0),
             })
-    items.sort(key=lambda x: (0 if x["active"] else 1, -x["last_seen"], x["ip"]))
+    items.sort(key=lambda x: (0 if x["active"] else 1, 0 if x["online"] else 1, -x["last_seen"], x["ip"]))
     return items
 
 
@@ -278,6 +437,17 @@ def _save_last_robot_ip(ip: str) -> None:
                 f.write(ip)
         except OSError:
             pass
+
+
+def _select_active_robot_ip(ip: str, clear_cache: bool = True) -> int:
+    global _ROBOT_EPOCH, _ROBOT_CACHE_DATA, _ROBOT_CACHE_TS
+    with _ROBOT_STATE_LOCK:
+        _ROBOT_EPOCH += 1
+        _save_last_robot_ip(ip)
+        if clear_cache:
+            _ROBOT_CACHE_DATA = None
+            _ROBOT_CACHE_TS = 0.0
+        return _ROBOT_EPOCH
 
 
 def _load_last_robot_ip() -> None:
@@ -367,21 +537,29 @@ def scan_for_robot(force: bool = False) -> dict | None:
                 if res:
                     found_all.append(res)
 
+        with _ROBOT_STATE_LOCK:
+            snap_epoch = _ROBOT_EPOCH
+            cur_selected_ip = _LAST_ROBOT_IP
+
         if found_all:
             for f_ip, f_data in found_all:
                 _register_robot(f_ip, f_data)
-            # Keep currently selected robot if it is online; otherwise pick the first found
-            chosen_ip, chosen_data = found_all[0]
+            # Keep currently selected robot if it is online; do NOT silently hijack if user selected another robot
+            chosen_ip, chosen_data = None, None
             for f_ip, f_data in found_all:
-                if f_ip == _LAST_ROBOT_IP:
+                if f_ip == cur_selected_ip:
                     chosen_ip, chosen_data = f_ip, f_data
                     break
-            _save_last_robot_ip(chosen_ip)
-            _ROBOT_CACHE_DATA = chosen_data
-            _ROBOT_CACHE_TS = time.time()
+            if chosen_ip is None and not cur_selected_ip:
+                chosen_ip, chosen_data = found_all[0]
+            with _ROBOT_STATE_LOCK:
+                if _ROBOT_EPOCH == snap_epoch and chosen_ip is not None:
+                    _save_last_robot_ip(chosen_ip)
+                    _ROBOT_CACHE_DATA = chosen_data
+                    _ROBOT_CACHE_TS = time.time()
             ips_str = ", ".join(ip for ip, _ in found_all)
             print(f"[{_ts()}] [ROBOT AUTO-DISCOVERED] {ips_str} in {time.time()-t0:.2f}s", flush=True)
-            return chosen_data
+            return chosen_data if chosen_data is not None else found_all[0][1]
         print(f"[{_ts()}] [ROBOT SCAN] Not found on {prefixes} ({time.time()-t0:.2f}s)", flush=True)
         return None
     finally:
@@ -397,29 +575,39 @@ def _trigger_bg_robot_scan() -> None:
 def _fetch_robot_status(force: bool = False) -> dict | None:
     global _ROBOT_CACHE_DATA, _ROBOT_CACHE_TS
     now = time.time()
-    if not force and _ROBOT_CACHE_DATA is not None and (now - _ROBOT_CACHE_TS) < 8.0:
-        return _ROBOT_CACHE_DATA
+    with _ROBOT_STATE_LOCK:
+        snap_epoch = _ROBOT_EPOCH
+        active_ip = _LAST_ROBOT_IP
+        cached_data = _ROBOT_CACHE_DATA
+        cached_ts = _ROBOT_CACHE_TS
+    if not force and cached_data is not None and (now - cached_ts) < 15.0:
+        return cached_data
 
     candidates = []
-    if _LAST_ROBOT_IP:
-        candidates.append(_LAST_ROBOT_IP)
-    # Also try same-subnet .169 or .43 only if matching current active prefix
-    prefixes, _ = _get_local_lan_prefixes()
-    for p in prefixes:
-        for host in (169, 43):
-            cand = f"{p}.{host}"
-            if cand not in candidates:
-                candidates.append(cand)
+    if active_ip:
+        # Never silently hijack a user-selected robot with hardcoded fallback IPs
+        candidates.append(active_ip)
+    else:
+        prefixes, _ = _get_local_lan_prefixes()
+        for p in prefixes:
+            for host in (169, 43):
+                cand = f"{p}.{host}"
+                if cand not in candidates:
+                    candidates.append(cand)
 
     for ip in candidates:
         try:
             status, text = _robot_request(ip, "GET", "/api/status", None, timeout=1.8)
             if status == 200 and text:
                 data = json.loads(text)
-                _save_last_robot_ip(ip)
                 _register_robot(ip, data)
-                _ROBOT_CACHE_DATA = data
-                _ROBOT_CACHE_TS = time.time()
+                with _ROBOT_STATE_LOCK:
+                    if _ROBOT_EPOCH != snap_epoch:
+                        return _ROBOT_CACHE_DATA
+                    if not _LAST_ROBOT_IP:
+                        _save_last_robot_ip(ip)
+                    _ROBOT_CACHE_DATA = data
+                    _ROBOT_CACHE_TS = time.time()
                 return data
         except Exception:
             continue
@@ -428,8 +616,9 @@ def _fetch_robot_status(force: bool = False) -> dict | None:
     _trigger_bg_robot_scan()
 
     # Grace period: avoid UI flickering "offline" on brief Wi-Fi/buffering hiccups
-    if _ROBOT_CACHE_DATA is not None and (now - _ROBOT_CACHE_TS) < 25.0:
-        return _ROBOT_CACHE_DATA
+    with _ROBOT_STATE_LOCK:
+        if _ROBOT_EPOCH == snap_epoch and _ROBOT_CACHE_DATA is not None and (now - _ROBOT_CACHE_TS) < 25.0:
+            return _ROBOT_CACHE_DATA
     return None
 
 
@@ -552,8 +741,48 @@ def list_reminders() -> list[dict]:
     return items
 
 
+def _parse_reminder_delay_seconds(payload: dict, now: float) -> float | None:
+    """Resolve reminder delay in seconds from in_seconds, in_minutes, minutes, time (HH:MM), or at_ts."""
+    if payload.get("in_seconds") is not None and str(payload.get("in_seconds")).strip() != "":
+        try:
+            return float(payload["in_seconds"])
+        except (TypeError, ValueError):
+            return None
+    if payload.get("in_minutes") is not None and str(payload.get("in_minutes")).strip() != "":
+        try:
+            return float(payload["in_minutes"]) * 60.0
+        except (TypeError, ValueError):
+            return None
+    if payload.get("minutes") is not None and str(payload.get("minutes")).strip() != "":
+        try:
+            return float(payload["minutes"]) * 60.0
+        except (TypeError, ValueError):
+            return None
+    raw_time = str(payload.get("time", "")).strip()
+    if raw_time:
+        m = re.match(r"^(\d{1,2}):(\d{2})(?::(\d{2}))?$", raw_time)
+        if not m:
+            return None
+        hh, mm, ss = int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)
+        if not (0 <= hh <= 23 and 0 <= mm <= 59 and 0 <= ss <= 59):
+            return None
+        lt = time.localtime(now)
+        target_struct = time.struct_time((lt.tm_year, lt.tm_mon, lt.tm_mday, hh, mm, ss, lt.tm_wday, lt.tm_yday, lt.tm_isdst))
+        target_ts = time.mktime(target_struct)
+        if target_ts <= now:
+            target_ts += 86400.0
+        return target_ts - now
+    raw_ts = payload.get("at_ts", payload.get("trigger_ts"))
+    if raw_ts is not None and str(raw_ts).strip() != "":
+        try:
+            return float(raw_ts) - now
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
 def mutate_reminders(payload: dict) -> dict:
-    action = str(payload.get("action", "")).strip()
+    action = str(payload.get("action", "")).strip().lower() or "add"
     if action == "delete":
         rid = str(payload.get("id", ""))
         with _REMINDERS_LOCK:
@@ -568,15 +797,13 @@ def mutate_reminders(payload: dict) -> dict:
         return {"ok": True, "items": list_reminders()}
 
     if action == "add":
-        message = str(payload.get("message", "")).strip()
-        try:
-            minutes = float(payload.get("minutes", 0))
-        except (TypeError, ValueError):
-            minutes = 0
-        if not message or minutes <= 0 or minutes > 1440:
-            return {"ok": False, "error": "Nội dung trống hoặc phút không hợp lệ (1-1440)"}
-        rid = hashlib.sha1(f"{time.time()}:{message}".encode()).hexdigest()[:10]
-        due_ts = time.time() + minutes * 60
+        message = str(payload.get("message") or payload.get("text") or "").strip()
+        now = time.time()
+        delay_sec = _parse_reminder_delay_seconds(payload, now)
+        if not message or delay_sec is None or delay_sec <= 0 or delay_sec > 86400:
+            return {"ok": False, "error": "Nội dung trống hoặc thời gian không hợp lệ (1 giây - 24 giờ)"}
+        rid = hashlib.sha1(f"{now}:{message}".encode()).hexdigest()[:10]
+        due_ts = now + delay_sec
         due_str = time.strftime("%H:%M", time.localtime(due_ts))
 
         def _prebuild() -> None:
@@ -618,14 +845,350 @@ def mutate_reminders(payload: dict) -> dict:
                 except Exception:
                     pass
 
-        t = threading.Timer(minutes * 60, _fire)
+        t = threading.Timer(delay_sec, _fire)
         t.daemon = True
         t.start()
         with _REMINDERS_LOCK:
             _REMINDERS[rid] = {"message": message, "due_str": due_str, "due_ts": due_ts, "timer": t}
-        return {"ok": True, "message": f"Đã hẹn nhắc lúc {due_str}: {message} (báo trên loa Robot)", "items": list_reminders()}
+        return {
+            "ok": True,
+            "id": rid,
+            "due_str": due_str,
+            "due_ts": due_ts,
+            "message": f"Đã hẹn nhắc lúc {due_str}: {message} (báo trên loa Robot)",
+            "items": list_reminders(),
+        }
 
     return {"ok": False, "error": "action không hợp lệ"}
+
+
+def handle_medical_qa(payload: dict) -> dict:
+    """Medical Q&A endpoint for Companion App (strictly splits Internal DoAn2 vs Public Medical Web)."""
+    mode = str(payload.get("mode") or "internal").strip().lower()
+    query = str(payload.get("query") or "").strip()
+    speak = bool(payload.get("speak", False))
+    user_role = str(payload.get("user_role") or "nurse").strip().lower()
+
+    if mode != "details" and not query:
+        return {"ok": False, "error": "Chưa nhập câu hỏi y tế."}
+
+    import termux_bridge
+
+    t0 = time.monotonic()
+    if mode == "web":
+        answer = termux_bridge.tool_medical_web_search({"query": query})
+        source = "web"
+        source_label = "Tra cứu Y khoa Web công khai"
+    elif mode == "details":
+        answer = termux_bridge.tool_read_more_details()
+        source = "internal"
+        source_label = "Chi tiết Y tế nội bộ DoAn2"
+    else:
+        raw = termux_bridge.tool_ask_medical_copilot({"query": query, "user_role": user_role})
+        answer = raw if raw.startswith("[Nguồn:") else f"[Nguồn: Tra cứu Y tế nội bộ DoAn2] {raw}"
+        source = "internal"
+        source_label = "Hệ thống Y tế nội bộ DoAn2"
+
+    spoken = False
+    if speak and answer and _LAST_ROBOT_IP:
+        try:
+            import reminder_tts
+            rid = f"med_{int(time.time())}"
+            clean = re.sub(r"^\[Nguồn:[^\]]+\]\s*", "", answer).strip()[:320]
+            if clean:
+                threading.Thread(
+                    target=lambda: (
+                        reminder_tts.build_reminder_mp3(rid, clean, CACHE_DIR),
+                        reminder_tts.announce_reminder_on_robot(
+                            rid, _LAST_ROBOT_IP, _local_ip_for(_LAST_ROBOT_IP), PORT, CACHE_DIR
+                        ),
+                        reminder_tts.cleanup_reminder_audio(rid, CACHE_DIR, delay_sec=45.0),
+                    ),
+                    daemon=True,
+                ).start()
+                spoken = True
+        except Exception:
+            spoken = False
+
+    return {
+        "ok": True,
+        "mode": mode,
+        "source": source,
+        "source_label": source_label,
+        "query": query,
+        "answer": answer,
+        "spoken": spoken,
+        "elapsed_ms": int(round((time.monotonic() - t0) * 1000)),
+    }
+
+
+def handle_voice_command(text: str) -> dict:
+    """Deterministic Vietnamese voice-intent router for Robot MCP / Companion voice control."""
+    raw = str(text or "").strip()
+    if not raw:
+        return {"ok": False, "intent": "unknown", "error": "Chưa có nội dung câu lệnh"}
+    low = re.sub(r"\s+", " ", raw.lower())
+
+    # 1. Reminder intent (check first so phrases like "nhắc tôi 5 phút nữa tắt đèn" don't trigger LED)
+    rem_dur = re.search(r"(\d+(?:[.,]\d+)?)\s*(phút|giây|giờ|tiếng)\b", low)
+    if rem_dur and any(k in low for k in ("nhắc", "hẹn", "báo thức", "đếm ngược")):
+        qty = float(rem_dur.group(1).replace(",", "."))
+        unit = rem_dur.group(2)
+        if unit == "giây":
+            delay_payload = {"action": "add", "in_seconds": int(round(qty))}
+        elif unit in ("giờ", "tiếng"):
+            delay_payload = {"action": "add", "in_minutes": qty * 60.0}
+        else:
+            delay_payload = {"action": "add", "in_minutes": qty}
+
+        # Extract reminder content by stripping trigger prefix & duration clause
+        msg = raw
+        msg = re.sub(r"(?i)^\s*(?:đặt\s+)?(?:nhắc\s+nhở|nhắc\s+việc|nhắc\s+tôi|nhắc\s+mình|nhắc|hẹn\s+giờ|hẹn|báo\s+thức|đếm\s+ngược)\b\s*", "", msg)
+        msg = re.sub(r"(?i)\b(?:sau|trong|khoảng)?\s*\d+(?:[.,]\d+)?\s*(?:phút|giây|giờ|tiếng)\s*(?:nữa|sau|tới)?\b", " ", msg)
+        msg = re.sub(r"(?i)^\s*(?:là|rằng|để|đi|:|,|-)+\s*", "", msg)
+        msg = re.sub(r"\s+", " ", msg).strip(" .,:;-")
+        if not msg:
+            msg = "Đến giờ nhắc việc"
+
+        delay_payload["text"] = msg
+        res = mutate_reminders(delay_payload)
+        return {
+            "ok": bool(res.get("ok")),
+            "intent": "reminder",
+            "reminder": res,
+            "message": res.get("message") or res.get("error", ""),
+        }
+
+    # 2. Battery status query
+    if any(k in low for k in ("bao nhiêu pin", "kiểm tra pin", "xem pin", "phần trăm pin", "mức pin", "pin còn", "pin robot")):
+        st = _fetch_robot_status(force=True)
+        if not isinstance(st, dict):
+            return {"ok": False, "intent": "battery", "error": "Không kết nối được robot để kiểm tra pin"}
+        raw_lvl = st.get("battery_level", st.get("battery_percent", st.get("battery")))
+        charging = bool(st.get("battery_charging", st.get("charging", False)))
+        supported = bool(st.get("battery_supported", raw_lvl is not None))
+        if not supported or raw_lvl is None:
+            return {
+                "ok": True,
+                "intent": "battery",
+                "battery_supported": False,
+                "battery_level": None,
+                "battery_charging": False,
+                "message": "Robot hiện tại không hỗ trợ đo pin (đang dùng nguồn trực tiếp).",
+            }
+        pct = max(0, min(100, int(round(float(raw_lvl)))))
+        chg_label = "đang sạc" if charging else "không sạc"
+        return {
+            "ok": True,
+            "intent": "battery",
+            "battery_supported": True,
+            "battery_level": pct,
+            "battery_charging": charging,
+            "message": f"Pin robot hiện còn {pct}% ({chg_label}).",
+        }
+
+    # 2b. Google Maps Mini Navigator (Mi 10S GPS -> Robot LCD :8891)
+    if any(k in low for k in ("tắt bản đồ", "đóng bản đồ", "dừng bản đồ", "tắt google map", "tắt map")):
+        import map_navigator
+        res = map_navigator.stop_map()
+        return {"ok": True, "intent": "map_stop", **res}
+
+    if any(k in low for k in ("phóng to bản đồ", "zoom to bản đồ", "zoom bản đồ to")):
+        import map_navigator
+        res = map_navigator.set_map_zoom(delta=1)
+        return {"intent": "map_zoom", **res}
+
+    if any(k in low for k in ("thu nhỏ bản đồ", "zoom nhỏ bản đồ", "zoom bản đồ nhỏ")):
+        import map_navigator
+        res = map_navigator.set_map_zoom(delta=-1)
+        return {"intent": "map_zoom", **res}
+
+    if any(k in low for k in ("chỉ đường", "dẫn đường", "mở bản đồ", "xem bản đồ", "bật bản đồ", "mở google map", "bật google map", "xem google map")):
+        import map_navigator
+        dest = ""
+        m_dest = re.search(r"(?:chỉ đường|dẫn đường)\s+(?:tới|đến|đi|ra|về)?\s*(.+)", raw, re.IGNORECASE)
+        if m_dest:
+            dest = m_dest.group(1).strip(" .?!,")
+        _, active_w, active_h = get_robot_stream_target(_LAST_ROBOT_IP)
+        res = map_navigator.start_map(
+            robot_ip=_LAST_ROBOT_IP,
+            screen_width=active_w or 284,
+            screen_height=active_h or 240,
+            destination=dest,
+        )
+        return {"intent": "map_start", **res}
+
+    # 3. Media Stop (music + OLED/LCD video + map)
+    if any(k in low for k in ("dừng nhạc", "tắt nhạc", "ngừng nhạc", "tắt video", "dừng video", "ngừng video", "dừng phát", "tắt phát")):
+        music_res = stop_everything()
+        try:
+            import map_navigator
+            map_navigator.stop_map()
+        except Exception:
+            pass
+        video_res: dict = {"ok": True}
+        try:
+            import oled_proxy
+            _, video_res = oled_proxy.stop_oled_video_from_app()
+        except Exception as exc:
+            video_res = {"ok": False, "error": str(exc)}
+        return {
+            "ok": True,
+            "intent": "media_stop",
+            "music": music_res,
+            "video": video_res,
+            "message": "Đã dừng nhạc và video.",
+        }
+
+    # 4. Watch faces & display modes
+    watch_face_rules: list[tuple[tuple[str, ...], dict, str]] = [
+        (("đồng hồ radar", "mặt radar", "radar", "ra đa"), {"action": "set_clock_style", "style": "radar"}, "đồng hồ radar"),
+        (("đồng hồ kim", "mặt kim", "analog"), {"action": "set_clock_style", "style": "analog"}, "đồng hồ kim"),
+        (("đồng hồ số", "mặt số", "digital"), {"action": "set_clock_style", "style": "digital"}, "đồng hồ số"),
+        (("đồng hồ tối giản", "tối giản", "minimal"), {"action": "set_clock_style", "style": "minimal"}, "đồng hồ tối giản"),
+        (("đồng hồ để bàn", "để bàn", "desk"), {"action": "set_clock_style", "style": "desk"}, "đồng hồ để bàn"),
+        (("phi hành gia", "astro"), {"action": "set_clock_style", "style": "astro"}, "đồng hồ phi hành gia"),
+        (("mặt robot", "khuôn mặt robot", "mặt mắt"), {"action": "set_display_mode", "mode": "face"}, "mặt robot"),
+        (("chữ và mắt", "chữ + mắt", "wechat"), {"action": "set_display_mode", "mode": "wechat"}, "chữ và mắt"),
+    ]
+    for keywords, ctrl_payload, label in watch_face_rules:
+        if any(k in low for k in keywords):
+            code, body = proxy_robot_control(ctrl_payload)
+            ok = code == 200 and bool(body.get("ok", True))
+            return {
+                "ok": ok,
+                "intent": "watch_face",
+                "control": ctrl_payload,
+                "robot": body,
+                "message": f"Đã chuyển sang {label}." if ok else body.get("error", f"Không chuyển được sang {label}"),
+            }
+
+    # 5. LED control
+    if any(k in low for k in ("bật đèn", "mở đèn", "tắt đèn")):
+        enabled = not ("tắt đèn" in low)
+        ctrl_payload = {"action": "set_led", "enabled": enabled}
+        code, body = proxy_robot_control(ctrl_payload)
+        ok = code == 200 and bool(body.get("ok", True))
+        return {
+            "ok": ok,
+            "intent": "led",
+            "enabled": enabled,
+            "control": ctrl_payload,
+            "robot": body,
+            "message": ("Đã bật đèn LED." if enabled else "Đã tắt đèn LED.") if ok else body.get("error", "Không điều khiển được đèn LED"),
+        }
+
+    # 6. Brightness control
+    if any(k in low for k in ("độ sáng", "tăng sáng", "giảm sáng", "sáng hơn", "tối hơn", "tối đi")):
+        m_num = re.search(r"(\d{1,3})\s*%?", low)
+        if m_num:
+            pct = max(0, min(100, int(m_num.group(1))))
+        elif any(k in low for k in ("tối đa", "cao nhất", "hết cỡ")):
+            pct = 100
+        elif any(k in low for k in ("thấp nhất", "tối thiểu")):
+            pct = 10
+        else:
+            st = _fetch_robot_status()
+            cur = int(st.get("brightness", 60)) if isinstance(st, dict) and st.get("brightness") is not None else 60
+            if any(k in low for k in ("tăng", "sáng hơn", "sáng lên")):
+                pct = min(100, cur + 20)
+            else:
+                pct = max(10, cur - 20)
+        ctrl_payload = {"action": "set_brightness", "brightness": pct}
+        code, body = proxy_robot_control(ctrl_payload)
+        ok = code == 200 and bool(body.get("ok", True))
+        return {
+            "ok": ok,
+            "intent": "brightness",
+            "brightness": pct,
+            "control": ctrl_payload,
+            "robot": body,
+            "message": f"Đã đặt độ sáng {pct}%." if ok else body.get("error", "Không chỉnh được độ sáng"),
+        }
+
+    # 7. Volume control
+    if any(k in low for k in ("âm lượng", "tắt tiếng", "im tiếng", "to hơn", "to lên", "nhỏ hơn", "nhỏ đi", "nhỏ xuống")) or (
+        any(k in low for k in ("loa", "tiếng")) and any(k in low for k in ("tăng", "giảm", "to", "nhỏ", "%"))
+    ):
+        m_num = re.search(r"(\d{1,3})\s*%?", low)
+        if any(k in low for k in ("tắt tiếng", "im tiếng")):
+            vol = 0
+        elif m_num:
+            vol = max(0, min(100, int(m_num.group(1))))
+        elif any(k in low for k in ("tối đa", "to nhất", "hết cỡ")):
+            vol = 100
+        else:
+            st = _fetch_robot_status()
+            cur = int(st.get("volume", 50)) if isinstance(st, dict) and st.get("volume") is not None else 50
+            if any(k in low for k in ("tăng", "to hơn", "to lên")):
+                vol = min(100, cur + 15)
+            else:
+                vol = max(0, cur - 15)
+        ctrl_payload = {"action": "set_volume", "volume": vol}
+        code, body = proxy_robot_control(ctrl_payload)
+        ok = code == 200 and bool(body.get("ok", True))
+        return {
+            "ok": ok,
+            "intent": "volume",
+            "volume": vol,
+            "control": ctrl_payload,
+            "robot": body,
+            "message": f"Đã đặt âm lượng {vol}%." if ok else body.get("error", "Không chỉnh được âm lượng"),
+        }
+
+    # 8. YouTube video playback ("mở video ...", "chiếu video ...", "xem youtube ...")
+    m_vid = re.search(r"(?:mở|bật|chiếu|xem|phát)\s+(?:video|youtube|mv)\s+(.+)", raw, re.IGNORECASE)
+    if m_vid:
+        q = m_vid.group(1).strip(" .?!,")
+        if q:
+            try:
+                import map_navigator
+                map_navigator.stop_map()
+            except Exception:
+                pass
+            import oled_proxy
+            active_type, active_w, active_h = get_robot_stream_target(_LAST_ROBOT_IP)
+            st, body = oled_proxy.start_oled_video_from_app(
+                {"query": q, "mode": "sync"},
+                robot_ip=_LAST_ROBOT_IP,
+                target_type=active_type,
+                screen_width=active_w,
+                screen_height=active_h,
+            )
+            return {
+                "ok": st == 200 and bool(body.get("ok", True)),
+                "intent": "video_play",
+                "video": body,
+                "message": body.get("message") or body.get("error") or f"Đang mở video '{q}'",
+            }
+
+    # 9. Music playback & next track ("phát nhạc ...", "mở bài ...", "chuyển bài")
+    if any(k in low for k in ("chuyển bài", "bài tiếp theo", "bài kế tiếp", "next bài", "qua bài")):
+        res = control_playlist({"action": "next"})
+        return {"ok": bool(res.get("ok", True)), "intent": "music_next", "message": res.get("message") or "Đang chuyển bài tiếp theo."}
+
+    m_mus = re.search(r"(?:phát|mở|bật|nghe)\s+(?:nhạc|bài hát|bài)\s+(.+)", raw, re.IGNORECASE)
+    if m_mus:
+        q = m_mus.group(1).strip(" .?!,")
+        if q:
+            st, res = play_exact_item({"query": q, "target": "robot"})
+            return {
+                "ok": st == 200 and bool(res.get("ok", True)),
+                "intent": "music_play",
+                "music": res,
+                "message": res.get("message") or res.get("error") or f"Đang phát bài '{q}'",
+            }
+
+    # 10. Medical Q&A (clearly split Web Medical Search vs Internal DoAn2)
+    if any(k in low for k in ("tra web y khoa", "tìm web y khoa", "tìm trên mạng y tế", "phác đồ who", "phác đồ quốc tế", "pubmed")):
+        res = handle_medical_qa({"query": raw, "mode": "web", "speak": False})
+        return {"intent": "medical_web", **res, "message": res.get("answer") or res.get("error", "")}
+
+    if any(k in low for k in ("hỏi y tế", "tra cứu thuốc", "tồn kho", "tương tác thuốc", "liều dùng", "bhyt", "chỉ định", "chống chỉ định", "paracetamol", "warfarin", "aspirin")):
+        res = handle_medical_qa({"query": raw, "mode": "internal", "speak": False})
+        return {"intent": "medical_internal", **res, "message": res.get("answer") or res.get("error", "")}
+
+    return {"ok": False, "intent": "unknown", "error": f"Chưa nhận diện được lệnh giọng nói: '{raw}'"}
 
 
 def _load_favorites() -> None:
@@ -813,6 +1376,26 @@ def play_exact_item(payload: dict) -> tuple[int, dict]:
     url = str(payload.get("url") or "").strip()
     target = str(payload.get("target") or "robot").strip().lower()
 
+    # Stop any active map/video before starting robot music so LCD MusicVisualizer never skips/blanks
+    if target == "robot":
+        had_screen_stream = False
+        try:
+            import map_navigator
+            if map_navigator.get_map_status().get("active"):
+                map_navigator.stop_map()
+                had_screen_stream = True
+        except Exception:
+            pass
+        try:
+            import oled_proxy
+            if oled_proxy.get_oled_video_status().get("active"):
+                oled_proxy.stop_oled_video_from_app()
+                had_screen_stream = True
+        except Exception:
+            pass
+        if had_screen_stream:
+            time.sleep(0.15)
+
     meta = {
         "title": title,
         "artist": artist,
@@ -826,6 +1409,25 @@ def play_exact_item(payload: dict) -> tuple[int, dict]:
     if url:
         with _STATE_LOCK:
             _PENDING[vid] = {"video_url": url, "meta": meta, "ts": time.time()}
+    else:
+        url = f"https://www.youtube.com/watch?v={vid}"
+        with _STATE_LOCK:
+            _PENDING.setdefault(vid, {"video_url": url, "meta": meta, "ts": time.time()})
+
+    # Pre-resolve direct audio CDN URL in background while command travels to robot
+    mp3_path = os.path.join(CACHE_DIR, f"{vid}.mp3")
+    if not (os.path.isfile(mp3_path) and os.path.getsize(mp3_path) > 4096):
+        def _bg_preresolve(v: str, u: str) -> None:
+            now = time.time()
+            with _STATE_LOCK:
+                hit = _DIRECT_AUDIO_CACHE.get(v)
+                if hit and (now - hit[0]) < _DIRECT_AUDIO_CACHE_TTL_S:
+                    return
+            du = _extract_direct_audio_url(u)
+            if du:
+                with _STATE_LOCK:
+                    _DIRECT_AUDIO_CACHE[v] = (time.time(), du)
+        threading.Thread(target=_bg_preresolve, args=(vid, url), daemon=True).start()
 
     if target == "phone":
         return 200, phone_play_song(f"vid:{vid}")
@@ -910,11 +1512,21 @@ def stop_everything() -> dict:
         _PL_STATE["repeat_one"] = False
         _PL_STATE["repeat_mode"] = "off"
     phone_stop_song()
+    try:
+        import map_navigator
+        map_navigator.stop_map()
+    except Exception:
+        pass
+    try:
+        import oled_proxy
+        oled_proxy.stop_oled_video_from_app()
+    except Exception:
+        pass
     status, body = proxy_robot_control({"action": "stop_media"})
     _abort_active_streams()
     if status == 200 and body.get("ok"):
-        return {"ok": True, "message": "Đã dừng phát nhạc"}
-    return {"ok": True, "message": "Đã ngắt luồng nhạc"}
+        return {"ok": True, "message": "Đã dừng phát nhạc, video và bản đồ"}
+    return {"ok": True, "message": "Đã ngắt luồng nhạc, video và bản đồ"}
 
 
 def control_playlist(payload: dict) -> dict:
@@ -1071,7 +1683,7 @@ def handle_upload_mp3(filename: str, raw_bytes: bytes) -> dict:
 
 
 def mutate_robots(payload: dict) -> dict:
-    global _LAST_ROBOT_IP, _ROBOT_CACHE_DATA, _ROBOT_CACHE_TS
+    global _LAST_ROBOT_IP, _ROBOT_CACHE_DATA, _ROBOT_CACHE_TS, _ROBOT_EPOCH
     action = str(payload.get("action", "")).strip().lower()
     if action == "scan":
         data = scan_for_robot(force=True)
@@ -1090,16 +1702,16 @@ def mutate_robots(payload: dict) -> dict:
         ip = str(payload.get("ip", "")).strip()
         if not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", ip):
             return {"ok": False, "error": "Địa chỉ IP robot không hợp lệ"}
-        _save_last_robot_ip(ip)
-        _ROBOT_CACHE_DATA = None
-        _ROBOT_CACHE_TS = 0.0
+        sel_epoch = _select_active_robot_ip(ip, clear_cache=True)
         data = None
         try:
             st, txt = _robot_request(ip, "GET", "/api/status", None, timeout=2.0)
             if st == 200 and txt:
                 data = json.loads(txt)
-                _ROBOT_CACHE_DATA = data
-                _ROBOT_CACHE_TS = time.time()
+                with _ROBOT_STATE_LOCK:
+                    if _ROBOT_EPOCH == sel_epoch:
+                        _ROBOT_CACHE_DATA = data
+                        _ROBOT_CACHE_TS = time.time()
         except Exception:
             pass
         entry = _register_robot(ip, data)
@@ -1131,17 +1743,47 @@ def mutate_robots(payload: dict) -> dict:
         with _ROBOTS_LOCK:
             _ROBOTS.pop(ip, None)
             _save_robots()
-        if _LAST_ROBOT_IP == ip:
+        with _ROBOT_STATE_LOCK:
+            was_active = (_LAST_ROBOT_IP == ip)
+        if was_active:
             rem = list_robots()
-            _LAST_ROBOT_IP = rem[0]["ip"] if rem else ""
-            _ROBOT_CACHE_DATA = None
-            _ROBOT_CACHE_TS = 0.0
-            try:
-                with open(LAST_ROBOT_IP_PATH, "w", encoding="utf-8") as f:
-                    f.write(_LAST_ROBOT_IP)
-            except OSError:
-                pass
+            next_ip = rem[0]["ip"] if rem else ""
+            with _ROBOT_STATE_LOCK:
+                _ROBOT_EPOCH += 1
+                _LAST_ROBOT_IP = next_ip
+                _ROBOT_CACHE_DATA = None
+                _ROBOT_CACHE_TS = 0.0
+                try:
+                    with open(LAST_ROBOT_IP_PATH, "w", encoding="utf-8") as f:
+                        f.write(_LAST_ROBOT_IP)
+                except OSError:
+                    pass
         return {"ok": True, "robots": list_robots(), "message": f"Đã xóa {ip} khỏi danh sách"}
+
+    if action == "prune_offline":
+        now = time.time()
+        with _ROBOT_STATE_LOCK:
+            active_ip = _LAST_ROBOT_IP
+        removed = []
+        with _ROBOTS_LOCK:
+            for ip in list(_ROBOTS.keys()):
+                if ip == active_ip:
+                    continue
+                last_seen = float(_ROBOTS[ip].get("last_seen") or 0)
+                if (now - last_seen) >= 120.0:
+                    _ROBOTS.pop(ip, None)
+                    removed.append(ip)
+            if removed:
+                _save_robots()
+        robots = list_robots()
+        msg = f"Đã dọn {len(removed)} robot offline" if removed else "Không có robot offline nào cần dọn"
+        return {
+            "ok": True,
+            "removed": len(removed),
+            "removed_ips": removed,
+            "robots": robots,
+            "message": msg,
+        }
 
     return {"ok": False, "error": "action không hợp lệ"}
 
@@ -1403,8 +2045,15 @@ def resolve_metadata(song: str, artist: str = "") -> dict:
             if os.path.isfile(meta_path):
                 with open(meta_path, encoding="utf-8") as f:
                     meta = json.load(f)
-                if os.path.isfile(mp3_path):
+                if os.path.isfile(mp3_path) and os.path.getsize(mp3_path) > 4096:
                     _touch(mp3_path)
+                else:
+                    with _STATE_LOCK:
+                        _PENDING[vid] = {
+                            "video_url": f"https://www.youtube.com/watch?v={vid}",
+                            "meta": meta,
+                            "ts": time.time(),
+                        }
                 print(f"[{_ts()}] [MUSIC DIRECT VID] {meta.get('title')} ({vid})", flush=True)
                 return meta
 
@@ -1574,6 +2223,12 @@ class MusicHandler(BaseHTTPRequestHandler):
                 "ffmpeg",
                 "-loglevel",
                 "error",
+                "-fflags",
+                "nobuffer",
+                "-probesize",
+                "32768",
+                "-analyzeduration",
+                "300000",
                 "-i",
                 input_src,
                 "-vn",
@@ -1604,14 +2259,23 @@ class MusicHandler(BaseHTTPRequestHandler):
         ff_proc = None
         first_chunk = b""
 
-        # Fast path: in-process Android/iOS direct audio URL -> ffmpeg directly (no node subprocess)
-        direct_url = _extract_direct_audio_url(video_url)
+        # Fast path: check pre-resolved 15-min direct audio URL cache first, then in-process extract
+        direct_url = ""
+        with _STATE_LOCK:
+            cached_du = _DIRECT_AUDIO_CACHE.get(vid)
+            if cached_du and (time.time() - cached_du[0]) < _DIRECT_AUDIO_CACHE_TTL_S:
+                direct_url = cached_du[1]
+        if not direct_url:
+            direct_url = _extract_direct_audio_url(video_url)
+            if direct_url:
+                with _STATE_LOCK:
+                    _DIRECT_AUDIO_CACHE[vid] = (time.time(), direct_url)
         if direct_url:
             ff_proc = subprocess.Popen(
                 _make_ff_cmd(direct_url), stdout=subprocess.PIPE, stderr=subprocess.PIPE
             )
             assert ff_proc.stdout is not None
-            first_chunk = ff_proc.stdout.read(8192)
+            first_chunk = ff_proc.stdout.read(4096)
             if not first_chunk:
                 try:
                     ff_proc.terminate()
@@ -1775,6 +2439,15 @@ class MusicHandler(BaseHTTPRequestHandler):
         if path == "/api/reminders":
             self._send_json(mutate_reminders(self._read_json_body()), 200)
             return
+        if path == "/api/voice_command":
+            body = self._read_json_body()
+            self._send_json(handle_voice_command(str(body.get("text", ""))), 200)
+            return
+        if path == "/api/medical_qa":
+            body = self._read_json_body()
+            res = handle_medical_qa(body)
+            self._send_json(res, 200 if res.get("ok") else 400)
+            return
         if path == "/api/clear_cache":
             self._send_json(clear_music_cache(), 200)
             return
@@ -1783,15 +2456,27 @@ class MusicHandler(BaseHTTPRequestHandler):
             trigger_restart_brain()
             return
         if path == "/api/oled_video":
+            try:
+                import map_navigator
+                map_navigator.stop_map()
+            except Exception:
+                pass
             import oled_proxy
-            active_type = "oled"
-            with _ROBOTS_LOCK:
-                if _LAST_ROBOT_IP in _ROBOTS:
-                    active_type = str(_ROBOTS[_LAST_ROBOT_IP].get("type") or "oled")
+            payload = self._read_json_body()
+            caller_ip = (self.client_address[0] if self.client_address else "") or ""
+            target_ip = str(payload.get("robot_ip") or "").strip()
+            if not target_ip:
+                # If request came directly from a robot on LAN (not localhost/browser), target that robot!
+                with _ROBOTS_LOCK:
+                    known_ips = set(_ROBOTS.keys())
+                target_ip = caller_ip if (caller_ip and caller_ip != "127.0.0.1" and caller_ip in known_ips) else _LAST_ROBOT_IP
+            active_type, active_w, active_h = get_robot_stream_target(target_ip)
             st, body = oled_proxy.start_oled_video_from_app(
-                self._read_json_body(),
-                robot_ip=_LAST_ROBOT_IP,
+                payload,
+                robot_ip=target_ip,
                 target_type=active_type,
+                screen_width=active_w,
+                screen_height=active_h,
             )
             self._send_json(body, st)
             return
@@ -1799,6 +2484,53 @@ class MusicHandler(BaseHTTPRequestHandler):
             import oled_proxy
             st, body = oled_proxy.stop_oled_video_from_app()
             self._send_json(body, st)
+            return
+        if path == "/api/map/start":
+            import map_navigator
+            payload = self._read_json_body()
+            caller_ip = (self.client_address[0] if self.client_address else "") or ""
+            ip = str(payload.get("robot_ip") or "").strip()
+            if not ip:
+                with _ROBOTS_LOCK:
+                    known_ips = set(_ROBOTS.keys())
+                ip = caller_ip if (caller_ip and caller_ip != "127.0.0.1" and caller_ip in known_ips) else (_LAST_ROBOT_IP or "")
+            _, active_w, active_h = get_robot_stream_target(ip)
+            res = map_navigator.start_map(
+                robot_ip=ip,
+                screen_width=int(payload.get("screen_width") or active_w or 284),
+                screen_height=int(payload.get("screen_height") or active_h or 240),
+                zoom=int(payload.get("zoom") or map_navigator.DEFAULT_ZOOM),
+                destination=str(payload.get("destination") or ""),
+            )
+            self._send_json(res, 200 if res.get("ok") else 400)
+            return
+        if path == "/api/map/stop":
+            import map_navigator
+            self._send_json(map_navigator.stop_map(), 200)
+            return
+        if path == "/api/map/zoom":
+            import map_navigator
+            payload = self._read_json_body()
+            res = map_navigator.set_map_zoom(
+                delta=int(payload.get("delta") or 0),
+                zoom=payload.get("zoom"),
+            )
+            self._send_json(res, 200 if res.get("ok") else 400)
+            return
+        if path == "/api/map/location":
+            import map_navigator
+            payload = self._read_json_body()
+            if "lat" not in payload or "lon" not in payload:
+                self._send_json({"ok": False, "error": "Thiếu lat/lon"}, 400)
+                return
+            res = map_navigator.push_manual_location(
+                lat=float(payload["lat"]),
+                lon=float(payload["lon"]),
+                speed_kmh=float(payload.get("speed_kmh") or 0.0),
+                bearing=float(payload.get("bearing") or 0.0),
+                label=str(payload.get("label") or ""),
+            )
+            self._send_json(res, 200)
             return
         if path == "/api/pc_quick":
             import oled_proxy
@@ -1856,6 +2588,26 @@ class MusicHandler(BaseHTTPRequestHandler):
         if path == "/api/oled_status":
             import oled_proxy
             self._send_json(oled_proxy.get_oled_video_status(), 200)
+            return
+
+        if path == "/api/map/status":
+            import map_navigator
+            self._send_json(map_navigator.get_map_status(), 200)
+            return
+
+        if path == "/api/map/preview.jpg":
+            import map_navigator
+            jpg = map_navigator.get_latest_map_jpeg()
+            if not jpg:
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(jpg)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(jpg)
             return
 
         if path == "/api/pc_status":
@@ -1918,8 +2670,9 @@ class MusicHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/stream_pcm":
-            if self.client_address[0] not in ("127.0.0.1", "0.0.0.0"):
-                _LAST_ROBOT_IP = self.client_address[0]
+            client_ip = self.client_address[0]
+            if client_ip not in ("127.0.0.1", "0.0.0.0"):
+                _touch_robot_seen(client_ip)
             qs = parse_qs(parsed.query)
             song = (qs.get("song") or [""])[0].strip()
             artist = (qs.get("artist") or [""])[0].strip()
