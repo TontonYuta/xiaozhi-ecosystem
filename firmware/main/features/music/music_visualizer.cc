@@ -362,39 +362,29 @@ void MusicVisualizer::BuildMusicUI(const MusicInfo& info) {
                         : "ONLINE MUSIC";
 
     lv_obj_t* src_lbl = lv_label_create(card);
-    lv_obj_set_pos(src_lbl, 74, 6);
+    lv_obj_set_pos(src_lbl, 74, 12);
     lv_obj_set_style_text_font(src_lbl, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(src_lbl, studio_accent, 0);
     lv_obj_set_style_text_opa(src_lbl, LV_OPA_COVER, 0);
     lv_label_set_text(src_lbl, src_txt);
 
-    // Title: auto-height (LV_SIZE_CONTENT) so LV_LABEL_LONG_SCROLL_CIRCULAR scrolls HORIZONTALLY only!
+    // Title ONLY (no artist clutter): auto-height horizontal marquee centered in card
     lv_obj_t* title = lv_label_create(card);
-    lv_obj_set_pos(title, 74, 23);
+    lv_obj_set_pos(title, 74, 34);
     lv_obj_set_width(title, right_w);
     lv_obj_set_style_text_font(title, text_font, 0);
     lv_obj_set_style_text_color(title, lv_color_hex(0xF3F2EE), 0);
     lv_obj_set_style_text_opa(title, LV_OPA_COVER, 0);
     lv_label_set_long_mode(title, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_label_set_text(title, title_str.c_str());
-    music_title_label_ = title;
+    music_title_label_   = title;
+    music_subinfo_label_ = nullptr;
 
-    // Sub-info (artist/bitrate): static clean ellipsis so only title scrolls
-    lv_obj_t* sub = lv_label_create(card);
-    lv_obj_set_pos(sub, 74, 48);
-    lv_obj_set_width(sub, right_w);
-    lv_obj_set_style_text_font(sub, text_font, 0);
-    lv_obj_set_style_text_color(sub, lv_color_hex(0x94A3B8), 0);
-    lv_obj_set_style_text_opa(sub, LV_OPA_COVER, 0);
-    lv_label_set_long_mode(sub, LV_LABEL_LONG_DOT);
-    lv_label_set_text(sub, sub_str.c_str());
-    music_subinfo_label_ = sub;
-
-    // Card bottom: Full-width 5px progress bar (x=10, y=77, w=card_w-20 [248px])
+    // Card bottom: Full-width 5px progress bar (x=10, y=75, w=card_w-20 [248px])
     const int bar_w = card_w - 20;
     lv_obj_t* bar = lv_bar_create(card);
     lv_obj_set_size(bar, bar_w, 5);
-    lv_obj_set_pos(bar, 10, 77);
+    lv_obj_set_pos(bar, 10, 75);
     lv_obj_set_style_bg_color(bar, lv_color_hex(0x262B38), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_style_radius(bar, 3, LV_PART_MAIN);
