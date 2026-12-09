@@ -1902,7 +1902,16 @@ public:
             return;
         }
 
-        // First frame: globally freeze LVGL via lvgl_port_stop() (strictly 1:1 paired with StopVideo)
+        // Decode JPEG with ESP32-S3 SIMD PIE FIRST — never blank LCD to black unless we have a valid frame!
+        jpeg_error_t jerr = jpeg_dec_process(jpeg_dec_, &io);
+        if (jerr != JPEG_ERR_OK) {
+            ESP_LOGW(TAG, "esp_new_jpeg decode err=%d (%ux%u, len=%u)",
+                     static_cast<int>(jerr), hdr_info.width, hdr_info.height, static_cast<unsigned>(jpeg_len));
+            ReopenJpegDecoder();
+            return;
+        }
+
+        // First valid frame: globally freeze LVGL via lvgl_port_stop() (strictly 1:1 paired with StopVideo)
         if (first_frame) {
             if (lvgl_port_lock(500)) {
                 if (gif_controller_ && gif_controller_->IsPlaying()) {
@@ -1913,7 +1922,7 @@ public:
                 }
                 lvgl_port_unlock();
             }
-            vTaskDelay(pdMS_TO_TICKS(30));
+            vTaskDelay(pdMS_TO_TICKS(25));
             ClearLcdToBlackDirect();
             video_active_.store(true);
             video_w_ = 0;
@@ -1922,15 +1931,6 @@ public:
             video_fps_t0_us_ = esp_timer_get_time();
             ESP_LOGI(TAG, "Direct-DMA SIMD MJPEG started: %ux%u (%u bytes)",
                      hdr_info.width, hdr_info.height, static_cast<unsigned>(jpeg_len));
-        }
-
-        // ESP32-S3 SIMD PIE hardware-accelerated software JPEG decode (no LVGL lock held!)
-        jpeg_error_t jerr = jpeg_dec_process(jpeg_dec_, &io);
-        if (jerr != JPEG_ERR_OK) {
-            ESP_LOGW(TAG, "esp_new_jpeg decode err=%d (%ux%u, len=%u)",
-                     static_cast<int>(jerr), hdr_info.width, hdr_info.height, static_cast<unsigned>(jpeg_len));
-            ReopenJpegDecoder();
-            return;
         }
 
         if (dim_changed) {
@@ -1947,7 +1947,7 @@ public:
         int draw_w = (x0 + video_w_ > DISPLAY_WIDTH) ? (DISPLAY_WIDTH - x0) : video_w_;
         int draw_h = (y0 + video_h_ > DISPLAY_HEIGHT) ? (DISPLAY_HEIGHT - y0) : video_h_;
 
-        // Ping-pong 12-line Internal DMA stripe push straight to NV3023 (with panel DISPLAY_OFFSET_X/Y!)
+        // Ping-pong 8-line Internal DMA stripe push straight to NV3023 (with panel DISPLAY_OFFSET_X/Y!)
         BlitFrameStripedDma(DISPLAY_OFFSET_X + x0, DISPLAY_OFFSET_Y + y0, draw_w, draw_h, video_buf_);
 
         // Telemetry: log real rendered FPS every 5 seconds
@@ -1974,7 +1974,9 @@ public:
                 dma_stripe_buf_[i] = nullptr;
             }
         }
-        if (!video_active_.exchange(false)) return;
+        bool was_active = video_active_.exchange(false);
+        bool was_stopped = lvgl_stopped_.load();
+        if (!was_active && !was_stopped) return;
         video_w_ = video_h_ = 0;
         if (lvgl_port_lock(1000)) {
             if (lvgl_stopped_.exchange(false)) {
@@ -1982,6 +1984,8 @@ public:
             }
             if (display_) {
                 lv_obj_invalidate(lv_screen_active());
+                lv_obj_invalidate(lv_layer_top());
+                lv_refr_now(display_);
             }
             if (gif_controller_ && !gif_controller_->IsPlaying()) {
                 gif_controller_->Resume();

@@ -1376,6 +1376,26 @@ def play_exact_item(payload: dict) -> tuple[int, dict]:
     url = str(payload.get("url") or "").strip()
     target = str(payload.get("target") or "robot").strip().lower()
 
+    # Stop any active map/video before starting robot music so LCD MusicVisualizer never skips/blanks
+    if target == "robot":
+        had_screen_stream = False
+        try:
+            import map_navigator
+            if map_navigator.get_map_status().get("active"):
+                map_navigator.stop_map()
+                had_screen_stream = True
+        except Exception:
+            pass
+        try:
+            import oled_proxy
+            if oled_proxy.get_oled_video_status().get("active"):
+                oled_proxy.stop_oled_video_from_app()
+                had_screen_stream = True
+        except Exception:
+            pass
+        if had_screen_stream:
+            time.sleep(0.15)
+
     meta = {
         "title": title,
         "artist": artist,
