@@ -97,12 +97,17 @@ bool MusicVisualizer::Start(const VisualizerConfig& cfg, const MusicInfo& initia
 }
 
 void MusicVisualizer::Stop() {
+    // Destroy Music UI BEFORE SpectrumManager deletes its parent canvas!
+    if (lvgl_port_lock(3000)) {
+        DestroyMusicUI();
+        lvgl_port_unlock();
+    }
+
     if (spectrum_mgr_) {
         spectrum_mgr_->Stop();
     }
 
     if (lvgl_port_lock(3000)) {
-        DestroyMusicUI();
         if (overlay_cb_) overlay_cb_(false);  // restore main UI
         lvgl_port_unlock();
     }

@@ -1588,8 +1588,15 @@ def resolve_metadata(song: str, artist: str = "") -> dict:
             if os.path.isfile(meta_path):
                 with open(meta_path, encoding="utf-8") as f:
                     meta = json.load(f)
-                if os.path.isfile(mp3_path):
+                if os.path.isfile(mp3_path) and os.path.getsize(mp3_path) > 4096:
                     _touch(mp3_path)
+                else:
+                    with _STATE_LOCK:
+                        _PENDING[vid] = {
+                            "video_url": f"https://www.youtube.com/watch?v={vid}",
+                            "meta": meta,
+                            "ts": time.time(),
+                        }
                 print(f"[{_ts()}] [MUSIC DIRECT VID] {meta.get('title')} ({vid})", flush=True)
                 return meta
 
