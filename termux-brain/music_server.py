@@ -1375,7 +1375,6 @@ def play_exact_item(payload: dict) -> tuple[int, dict]:
     duration = int(payload.get("duration") or 0)
     url = str(payload.get("url") or "").strip()
     target = str(payload.get("target") or "robot").strip().lower()
-    _mark_robot_active(restore_screen=(target == "robot"))
 
     # Stop any active map/video before starting robot music so LCD MusicVisualizer never skips/blanks
     if target == "robot":
@@ -2457,7 +2456,6 @@ class MusicHandler(BaseHTTPRequestHandler):
             trigger_restart_brain()
             return
         if path == "/api/oled_video":
-            _mark_robot_active(restore_screen=True)
             try:
                 import map_navigator
                 map_navigator.stop_map()
@@ -2488,7 +2486,6 @@ class MusicHandler(BaseHTTPRequestHandler):
             self._send_json(body, st)
             return
         if path == "/api/map/start":
-            _mark_robot_active(restore_screen=True)
             import map_navigator
             payload = self._read_json_body()
             caller_ip = (self.client_address[0] if self.client_address else "") or ""
@@ -2785,71 +2782,10 @@ def _auto_maintenance_loop() -> None:
             _trim_large_logs()
 
 
-_THERMAL_IDLE_DIM_SEC = 120.0
-_THERMAL_COOL_BRIGHTNESS = 35
-_THERMAL_LAST_ACTIVE_TS = time.time()
-_THERMAL_DIMMED = False
-_THERMAL_SAVED_BRIGHTNESS = 70
-
-
-def _mark_robot_active(restore_screen: bool = True) -> None:
-    global _THERMAL_LAST_ACTIVE_TS, _THERMAL_DIMMED
-    _THERMAL_LAST_ACTIVE_TS = time.time()
-    if restore_screen and _THERMAL_DIMMED and _LAST_ROBOT_IP:
-        _THERMAL_DIMMED = False
-        target_b = max(40, min(100, _THERMAL_SAVED_BRIGHTNESS))
-        threading.Thread(
-            target=lambda: proxy_robot_control({"action": "set_brightness", "brightness": target_b}),
-            daemon=True,
-        ).start()
-
-
-def _thermal_cool_loop() -> None:
-    """Offload idle thermal management to Mi 10S: gently dim Domee LCD to 35% after 2 min idle."""
-    global _THERMAL_DIMMED, _THERMAL_SAVED_BRIGHTNESS
-    while True:
-        time.sleep(20.0)
-        try:
-            if not _LAST_ROBOT_IP or _THERMAL_DIMMED:
-                continue
-            if (time.time() - _THERMAL_LAST_ACTIVE_TS) < _THERMAL_IDLE_DIM_SEC:
-                continue
-            try:
-                import map_navigator
-                if map_navigator.get_map_status().get("active"):
-                    _THERMAL_LAST_ACTIVE_TS = time.time()
-                    continue
-            except Exception:
-                pass
-            try:
-                import oled_proxy
-                if oled_proxy.get_oled_video_status().get("active"):
-                    _THERMAL_LAST_ACTIVE_TS = time.time()
-                    continue
-            except Exception:
-                pass
-            st = _fetch_robot_status(force=False)
-            if not isinstance(st, dict):
-                continue
-            if st.get("is_playing") or st.get("state") not in (3, None):
-                _THERMAL_LAST_ACTIVE_TS = time.time()
-                continue
-            cur_b = int(st.get("brightness") or 70)
-            if cur_b > _THERMAL_COOL_BRIGHTNESS + 5:
-                _THERMAL_SAVED_BRIGHTNESS = cur_b
-                code, _ = proxy_robot_control({"action": "set_brightness", "brightness": _THERMAL_COOL_BRIGHTNESS})
-                if code == 200:
-                    _THERMAL_DIMMED = True
-                    print(f"[{_ts()}] [COOL] Idle >2m -> dimmed robot LCD {cur_b}% -> {_THERMAL_COOL_BRIGHTNESS}%", flush=True)
-        except Exception:
-            pass
-
-
 if __name__ == "__main__":
     _startup_cleanup()
     threading.Thread(target=_udp_discovery_loop, daemon=True).start()
     threading.Thread(target=_auto_maintenance_loop, daemon=True).start()
-    threading.Thread(target=_thermal_cool_loop, daemon=True).start()
     print(
         f"Termux Music Server listening on http://{HOST}:{PORT} ({BITRATE}, live-pipe, max {MAX_CACHE_BYTES//(1024*1024)}MB)",
         flush=True,
