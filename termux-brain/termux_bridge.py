@@ -202,6 +202,27 @@ TOOLS = [
         },
     },
     {
+        "name": "ir_remote",
+        "description": (
+            "Điều khiển TV và Điều hòa (máy lạnh) qua mắt hồng ngoại IR Blaster của Mi 10S. "
+            "TV hỗ trợ Samsung, LG, Sony, TCL, Xiaomi, Panasonic (bật/tắt power, tăng/giảm tiếng vol_up/vol_down, mute, ch_up/ch_down, home, back, ok, source). "
+            "Điều hòa hỗ trợ Daikin, Panasonic, LG, Gree, Casper, Midea, Funiki, Samsung (bật on, tắt off, chỉnh nhiệt độ 16-30 độ, chế độ cool/dry/fan/auto/heat, quạt auto/low/med/high)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "device": {"type": "string", "description": "'tv' (TV) hoặc 'ac' (điều hòa / máy lạnh)."},
+                "action": {"type": "string", "description": "TV: power/vol_up/vol_down/mute/ch_up/ch_down/home/back/ok/source. Điều hòa: on/off/set/temp_up/temp_down. Hoặc set_brand / list_brands."},
+                "brand": {"type": "string", "description": "Hãng (tùy chọn, bỏ trống sẽ dùng hãng mặc định đã lưu)."},
+                "temp": {"type": "integer", "description": "Nhiệt độ điều hòa từ 16 đến 30°C."},
+                "mode": {"type": "string", "description": "Chế độ điều hòa: cool, dry, fan, auto, heat."},
+                "fan": {"type": "string", "description": "Tốc độ quạt điều hòa: auto, low, med, high."},
+                "repeat": {"type": "integer", "description": "Số lần bấm lặp (1-5, VD tăng tiếng 3 nấc)."},
+            },
+            "required": ["action"],
+        },
+    },
+    {
         "name": "note_manage",
         "description": "Ghi chú nhanh trên điện thoại: add (thêm ghi chú), list (đọc ghi chú), clear (xóa hết).",
         "inputSchema": {
@@ -734,6 +755,12 @@ def tool_phone_utility(arguments: dict[str, Any]) -> str:
 
 def tool_phone_comms(arguments: dict[str, Any]) -> str:
     return phone_device.phone_comms(arguments, runner=_run_termux_cmd)
+
+
+def tool_ir_remote(arguments: dict[str, Any]) -> str:
+    import ir_remote
+    res = ir_remote.ir_control(arguments, runner=_run_termux_cmd)
+    return str(res.get("message") or "Đã phát lệnh IR.")
 
 
 def _load_notes() -> list[dict[str, str]]:
@@ -1318,6 +1345,8 @@ async def handle_jsonrpc(msg: dict[str, Any], allowed_tools: set[str] | None = N
             text = await asyncio.to_thread(tool_phone_utility, args)
         elif name == "phone_comms":
             text = await asyncio.to_thread(tool_phone_comms, args)
+        elif name == "ir_remote":
+            text = await asyncio.to_thread(tool_ir_remote, args)
         elif name == "note_manage":
             text = tool_note_manage(args)
         elif name == "reminder_set":

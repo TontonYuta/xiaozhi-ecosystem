@@ -2581,6 +2581,11 @@ class MusicHandler(BaseHTTPRequestHandler):
             ok, msg = oled_proxy.select_pc(str(body.get("id") or body.get("pc_id") or ""))
             self._send_json({"ok": ok, "message": msg, "pcs": oled_proxy.list_pcs()}, 200 if ok else 404)
             return
+        if path == "/api/ir_control":
+            import ir_remote
+            res = ir_remote.ir_control(self._read_json_body())
+            self._send_json(res, 200 if res.get("ok") else 400)
+            return
         if path == "/api/mcp_config":
             import mcp_config
             payload = self._read_json_body()
@@ -2657,6 +2662,11 @@ class MusicHandler(BaseHTTPRequestHandler):
         if path == "/api/pc_status":
             import oled_proxy
             self._send_json(oled_proxy.get_pc_status(), 200)
+            return
+
+        if path == "/api/ir_status":
+            import ir_remote
+            self._send_json(ir_remote.get_ir_status(), 200)
             return
 
         if path == "/api/pc_pair_info":
