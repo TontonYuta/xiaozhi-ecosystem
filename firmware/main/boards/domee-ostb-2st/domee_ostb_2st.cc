@@ -1822,7 +1822,10 @@ public:
         memset(dma_stripe_buf_[0], 0, DISPLAY_WIDTH * kStripeLines * sizeof(uint16_t));
         for (int y = 0; y < DISPLAY_HEIGHT; y += kStripeLines) {
             int h = (y + kStripeLines <= DISPLAY_HEIGHT) ? kStripeLines : (DISPLAY_HEIGHT - y);
-            esp_lcd_panel_draw_bitmap(panel_, 0, y, DISPLAY_WIDTH, y + h, dma_stripe_buf_[0]);
+            esp_lcd_panel_draw_bitmap(panel_,
+                                      DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y + y,
+                                      DISPLAY_OFFSET_X + DISPLAY_WIDTH, DISPLAY_OFFSET_Y + y + h,
+                                      dma_stripe_buf_[0]);
         }
     }
 
@@ -1942,8 +1945,8 @@ public:
         int draw_w = (x0 + video_w_ > DISPLAY_WIDTH) ? (DISPLAY_WIDTH - x0) : video_w_;
         int draw_h = (y0 + video_h_ > DISPLAY_HEIGHT) ? (DISPLAY_HEIGHT - y0) : video_h_;
 
-        // Ping-pong 12-line Internal DMA stripe push straight to NV3023 (40 MHz SPI, zero PSRAM bounce!)
-        BlitFrameStripedDma(x0, y0, draw_w, draw_h, video_buf_);
+        // Ping-pong 12-line Internal DMA stripe push straight to NV3023 (with panel DISPLAY_OFFSET_X/Y!)
+        BlitFrameStripedDma(DISPLAY_OFFSET_X + x0, DISPLAY_OFFSET_Y + y0, draw_w, draw_h, video_buf_);
 
         // Telemetry: log real rendered FPS every 5 seconds
         video_frames_++;
