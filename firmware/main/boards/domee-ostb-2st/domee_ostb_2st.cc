@@ -220,16 +220,25 @@ private:
         return &font_vn_16;
     }
 
-    // Living Animated Robot Face inside Braun Left Stage
-    lv_obj_t* face_box_         = nullptr;
-    lv_obj_t* face_eye_l_       = nullptr;
-    lv_obj_t* face_eye_r_       = nullptr;
-    lv_obj_t* face_mouth_       = nullptr;
-    lv_timer_t* face_timer_     = nullptr;
-    int face_eye_h_             = 50;
-    int face_gaze_step_         = 0;
-    bool face_speaking_         = false;
-    bool face_listening_        = false;
+    // Living Expressive Robot Face inside Braun Left Stage (168x132)
+    lv_obj_t* face_box_           = nullptr;
+    lv_obj_t* face_eye_l_         = nullptr;
+    lv_obj_t* face_eye_r_         = nullptr;
+    lv_obj_t* face_glint_l_       = nullptr;
+    lv_obj_t* face_glint_r_       = nullptr;
+    lv_obj_t* face_top_lid_l_     = nullptr;
+    lv_obj_t* face_top_lid_r_     = nullptr;
+    lv_obj_t* face_bot_lid_l_     = nullptr;
+    lv_obj_t* face_bot_lid_r_     = nullptr;
+    lv_obj_t* face_blush_l_       = nullptr;
+    lv_obj_t* face_blush_r_       = nullptr;
+    lv_obj_t* face_mouth_bars_[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
+    lv_timer_t* face_timer_       = nullptr;
+    int face_eye_h_               = 58;
+    int face_gaze_step_           = 0;
+    bool face_speaking_           = false;
+    bool face_listening_          = false;
+    bool face_happy_              = false;
 
     // Braun / TE HUD Chrome Elements
     lv_obj_t* hud_left_hdr_     = nullptr;
@@ -435,50 +444,108 @@ private:
             lv_obj_set_flag(emoji_box_, LV_OBJ_FLAG_HIDDEN, true);  // Replaced by living animated Robot Face
         }
 
-        // Living Animated Robot Face inside Left Stage (136x84, centered above subtitle)
+        // Living Expressive Robot Face inside Left Stage (168x132, dynamic eyelids + moving pupils + blush + 5-bar mouth)
         if (content_) {
             face_box_ = lv_obj_create(content_);
             lv_obj_remove_style_all(face_box_);
-            lv_obj_set_size(face_box_, 136, 84);
+            lv_obj_set_size(face_box_, 168, 126);
             lv_obj_set_style_bg_opa(face_box_, LV_OPA_TRANSP, 0);
             lv_obj_set_flag(face_box_, LV_OBJ_FLAG_CLICKABLE, false);
             lv_obj_set_flag(face_box_, LV_OBJ_FLAG_SCROLLABLE, false);
             lv_obj_move_to_index(face_box_, 0);  // Always sit above chat_message_label_
 
-            auto make_eye = [&](int x) {
+            auto make_eye = [&](int x, lv_obj_t** glint_out, lv_obj_t** top_lid_out, lv_obj_t** bot_lid_out) {
                 lv_obj_t* eye = lv_obj_create(face_box_);
                 lv_obj_remove_style_all(eye);
-                lv_obj_set_size(eye, 42, 50);
-                lv_obj_set_pos(eye, x, 6);
-                lv_obj_set_style_radius(eye, 15, 0);
+                lv_obj_set_size(eye, 50, 58);
+                lv_obj_set_pos(eye, x, 14);
+                lv_obj_set_style_radius(eye, 18, 0);
                 lv_obj_set_style_bg_color(eye, lv_color_hex(0xF3F2EE), 0);
                 lv_obj_set_style_bg_opa(eye, LV_OPA_COVER, 0);
-                // Specular highlight dot
-                lv_obj_t* glint = lv_obj_create(eye);
-                lv_obj_remove_style_all(glint);
-                lv_obj_set_size(glint, 9, 9);
-                lv_obj_set_pos(glint, 9, 9);
-                lv_obj_set_style_radius(glint, LV_RADIUS_CIRCLE, 0);
-                lv_obj_set_style_bg_color(glint, lv_color_hex(0x1C1E24), 0);
-                lv_obj_set_style_bg_opa(glint, LV_OPA_30, 0);
+                lv_obj_set_style_clip_corner(eye, true, 0);
+
+                // Moving pupil + twin specular catchlights
+                lv_obj_t* pupil = lv_obj_create(eye);
+                lv_obj_remove_style_all(pupil);
+                lv_obj_set_size(pupil, 22, 26);
+                lv_obj_set_pos(pupil, 14, 16);
+                lv_obj_set_style_radius(pupil, 10, 0);
+                lv_obj_set_style_bg_color(pupil, lv_color_hex(0x161820), 0);
+                lv_obj_set_style_bg_opa(pupil, LV_OPA_COVER, 0);
+
+                lv_obj_t* c1 = lv_obj_create(pupil);
+                lv_obj_remove_style_all(c1);
+                lv_obj_set_size(c1, 8, 8);
+                lv_obj_set_pos(c1, 4, 4);
+                lv_obj_set_style_radius(c1, LV_RADIUS_CIRCLE, 0);
+                lv_obj_set_style_bg_color(c1, lv_color_hex(0xFFFFFF), 0);
+                lv_obj_set_style_bg_opa(c1, LV_OPA_COVER, 0);
+
+                lv_obj_t* c2 = lv_obj_create(pupil);
+                lv_obj_remove_style_all(c2);
+                lv_obj_set_size(c2, 4, 4);
+                lv_obj_set_pos(c2, 14, 15);
+                lv_obj_set_style_radius(c2, LV_RADIUS_CIRCLE, 0);
+                lv_obj_set_style_bg_color(c2, lv_color_hex(0xFFFFFF), 0);
+                lv_obj_set_style_bg_opa(c2, LV_OPA_70, 0);
+                *glint_out = pupil;
+
+                // Upper eyelid mask (slides down for blink / sleepy / sad / angry)
+                lv_obj_t* tlid = lv_obj_create(eye);
+                lv_obj_remove_style_all(tlid);
+                lv_obj_set_size(tlid, 54, 0);
+                lv_obj_set_pos(tlid, -2, 0);
+                lv_obj_set_style_bg_color(tlid, lv_color_hex(0x1C1E24), 0);
+                lv_obj_set_style_bg_opa(tlid, LV_OPA_COVER, 0);
+                *top_lid_out = tlid;
+
+                // Lower curved eyelid mask (slides up for happy smiling ^ ^ eyes!)
+                lv_obj_t* blid = lv_obj_create(eye);
+                lv_obj_remove_style_all(blid);
+                lv_obj_set_size(blid, 54, 34);
+                lv_obj_set_pos(blid, -2, 58);
+                lv_obj_set_style_radius(blid, 24, 0);
+                lv_obj_set_style_bg_color(blid, lv_color_hex(0x1C1E24), 0);
+                lv_obj_set_style_bg_opa(blid, LV_OPA_COVER, 0);
+                *bot_lid_out = blid;
                 return eye;
             };
-            face_eye_l_ = make_eye(14);
-            face_eye_r_ = make_eye(80);
+            face_eye_l_ = make_eye(18, &face_glint_l_, &face_top_lid_l_, &face_bot_lid_l_);
+            face_eye_r_ = make_eye(100, &face_glint_r_, &face_top_lid_r_, &face_bot_lid_r_);
 
-            face_mouth_ = lv_obj_create(face_box_);
-            lv_obj_remove_style_all(face_mouth_);
-            lv_obj_set_size(face_mouth_, 34, 6);
-            lv_obj_set_pos(face_mouth_, 51, 68);
-            lv_obj_set_style_radius(face_mouth_, 3, 0);
-            lv_obj_set_style_bg_color(face_mouth_, lv_color_hex(0xFF4D00), 0);
-            lv_obj_set_style_bg_opa(face_mouth_, LV_OPA_90, 0);
+            // Soft rosy cheek blush pills (shown when happy / charging)
+            auto make_blush = [&](int x) {
+                lv_obj_t* b = lv_obj_create(face_box_);
+                lv_obj_remove_style_all(b);
+                lv_obj_set_size(b, 18, 8);
+                lv_obj_set_pos(b, x, 78);
+                lv_obj_set_style_radius(b, 4, 0);
+                lv_obj_set_style_bg_color(b, lv_color_hex(0xFB7185), 0);
+                lv_obj_set_style_bg_opa(b, LV_OPA_60, 0);
+                lv_obj_set_flag(b, LV_OBJ_FLAG_HIDDEN, true);
+                return b;
+            };
+            face_blush_l_ = make_blush(12);
+            face_blush_r_ = make_blush(138);
 
-            // Periodic blink + gaze + speaking/listening mouth animation (350ms tick)
+            // 5-Bar Expressive Voice Equalizer Mouth (centered at x=54..114, y=98)
+            static const int kIdleH[5] = {5, 8, 10, 8, 5};
+            for (int i = 0; i < 5; ++i) {
+                lv_obj_t* mb = lv_obj_create(face_box_);
+                lv_obj_remove_style_all(mb);
+                lv_obj_set_size(mb, 8, kIdleH[i]);
+                lv_obj_set_pos(mb, 54 + i * 13, 102 - kIdleH[i] / 2);
+                lv_obj_set_style_radius(mb, 4, 0);
+                lv_obj_set_style_bg_color(mb, lv_color_hex(0xFF4D00), 0);
+                lv_obj_set_style_bg_opa(mb, LV_OPA_90, 0);
+                face_mouth_bars_[i] = mb;
+            }
+
+            // 220ms organic micro-behavior tick (blinks, double-blinks, clock-glance, voice wave)
             face_timer_ = lv_timer_create([](lv_timer_t* t) {
                 auto* self = static_cast<CyberDeskDisplay*>(lv_timer_get_user_data(t));
                 self->UpdateRobotFaceTick();
-            }, 350, this);
+            }, 220, this);
         }
 
         if (chat_message_label_) {
@@ -1575,78 +1642,104 @@ public:
         }
     }
 
+    void TriggerBlinkLocked() {
+        auto blink_lid = [](lv_obj_t* lid) {
+            if (!lid || !lv_obj_is_valid(lid)) return;
+            lv_anim_t a;
+            lv_anim_init(&a);
+            lv_anim_set_var(&a, lid);
+            lv_anim_set_values(&a, 0, 58);
+            lv_anim_set_duration(&a, 85);
+            lv_anim_set_playback_duration(&a, 105);
+            lv_anim_set_exec_cb(&a, [](void* var, int32_t v) {
+                lv_obj_set_height(static_cast<lv_obj_t*>(var), v);
+            });
+            lv_anim_start(&a);
+        };
+        blink_lid(face_top_lid_l_);
+        blink_lid(face_top_lid_r_);
+    }
+
     void UpdateRobotFaceTick() {
         if (video_active_.load() || cyber_media_active_ || wf_root_ != nullptr) return;
         if (!face_eye_l_ || !face_eye_r_ || !lv_obj_is_valid(face_eye_l_)) return;
 
-        face_gaze_step_ = (face_gaze_step_ + 1) % 24;
+        face_gaze_step_ = (face_gaze_step_ + 1) % 48;
 
-        // Natural blink every ~3.5s (step 10)
-        if (face_gaze_step_ == 10) {
-            auto blink = [&](lv_obj_t* eye) {
-                lv_anim_t a;
-                lv_anim_init(&a);
-                lv_anim_set_var(&a, eye);
-                lv_anim_set_values(&a, face_eye_h_, 6);
-                lv_anim_set_duration(&a, 90);
-                lv_anim_set_playback_duration(&a, 110);
-                lv_anim_set_exec_cb(&a, [](void* var, int32_t v) {
-                    auto* o = static_cast<lv_obj_t*>(var);
-                    lv_obj_set_height(o, v);
-                    lv_obj_set_y(o, 6 + (50 - v) / 2);
-                });
-                lv_anim_start(&a);
-            };
-            blink(face_eye_l_);
-            blink(face_eye_r_);
+        // Organic single blink (step 14) + occasional double-blink (steps 34 & 36)
+        if (!face_happy_ && (face_gaze_step_ == 14 || face_gaze_step_ == 34 || face_gaze_step_ == 36)) {
+            TriggerBlinkLocked();
         }
 
-        // Gentle horizontal gaze drift when idle
+        // Organic pupil gaze tracking (glances right toward Braun clock, left, up, then center)
+        int px = 14, py = 16;
         if (!face_listening_ && !face_speaking_) {
-            int dx = (face_gaze_step_ >= 16 && face_gaze_step_ <= 19) ? 4
-                   : (face_gaze_step_ >= 4 && face_gaze_step_ <= 7)   ? -4 : 0;
-            lv_obj_set_x(face_eye_l_, 14 + dx);
-            lv_obj_set_x(face_eye_r_, 80 + dx);
-        } else {
-            lv_obj_set_x(face_eye_l_, 14);
-            lv_obj_set_x(face_eye_r_, 80);
-        }
-
-        // Animated mouth / voice wave bar
-        if (face_mouth_ && lv_obj_is_valid(face_mouth_)) {
-            if (face_speaking_) {
-                static const int kWaveW[] = {24, 52, 34, 62, 28, 48};
-                static const int kWaveH[] = {6, 12, 8, 14, 7, 10};
-                int idx = face_gaze_step_ % 6;
-                lv_obj_set_size(face_mouth_, kWaveW[idx], kWaveH[idx]);
-                lv_obj_set_pos(face_mouth_, (136 - kWaveW[idx]) / 2, 71 - kWaveH[idx] / 2);
-            } else if (face_listening_) {
-                int w = (face_gaze_step_ % 2 == 0) ? 46 : 30;
-                lv_obj_set_size(face_mouth_, w, 7);
-                lv_obj_set_pos(face_mouth_, (136 - w) / 2, 68);
-            } else {
-                lv_obj_set_size(face_mouth_, 34, 6);
-                lv_obj_set_pos(face_mouth_, 51, 68);
+            if (face_gaze_step_ >= 20 && face_gaze_step_ <= 27) {
+                px = 22; py = 13;  // Curious glance right toward the clock
+            } else if (face_gaze_step_ >= 4 && face_gaze_step_ <= 9) {
+                px = 6;  py = 16;  // Gentle glance left
+            } else if (face_gaze_step_ >= 40 && face_gaze_step_ <= 43) {
+                px = 14; py = 10;  // Look slightly up
             }
+        }
+        if (face_glint_l_ && lv_obj_is_valid(face_glint_l_)) lv_obj_set_pos(face_glint_l_, px, py);
+        if (face_glint_r_ && lv_obj_is_valid(face_glint_r_)) lv_obj_set_pos(face_glint_r_, px, py);
+
+        // Show subtle rosy blush when happy OR charging
+        bool show_blush = face_happy_ || bat_chg_.load();
+        if (face_blush_l_ && lv_obj_is_valid(face_blush_l_)) lv_obj_set_flag(face_blush_l_, LV_OBJ_FLAG_HIDDEN, !show_blush);
+        if (face_blush_r_ && lv_obj_is_valid(face_blush_r_)) lv_obj_set_flag(face_blush_r_, LV_OBJ_FLAG_HIDDEN, !show_blush);
+
+        // 5-Bar Expressive Mouth Equalizer
+        static const int kSpeakFrames[6][5] = {
+            {6, 16, 24, 14, 6},
+            {10, 22, 12, 20, 8},
+            {6, 12, 28, 16, 8},
+            {12, 18, 14, 24, 10},
+            {8, 14, 20, 12, 6},
+            {6, 20, 26, 18, 6},
+        };
+        static const int kListenFrames[4][5] = {
+            {6, 10, 16, 10, 6},
+            {10, 16, 10, 16, 10},
+            {6, 12, 20, 12, 6},
+            {8, 10, 12, 10, 8},
+        };
+        static const int kIdleSmile[5] = {5, 8, 10, 8, 5};
+        for (int i = 0; i < 5; ++i) {
+            if (!face_mouth_bars_[i] || !lv_obj_is_valid(face_mouth_bars_[i])) continue;
+            int bh = face_speaking_  ? kSpeakFrames[face_gaze_step_ % 6][i]
+                   : face_listening_ ? kListenFrames[face_gaze_step_ % 4][i]
+                   : (face_happy_ ? (kIdleSmile[i] + 3) : kIdleSmile[i]);
+            lv_obj_set_height(face_mouth_bars_[i], bh);
+            lv_obj_set_y(face_mouth_bars_[i], 102 - bh / 2);
         }
     }
 
-    void ApplyFaceStyleLocked(lv_color_t eye_col, lv_color_t mouth_col, int eye_h, int radius) {
-        face_eye_h_ = eye_h;
-        if (face_eye_l_ && lv_obj_is_valid(face_eye_l_)) {
-            lv_obj_set_style_bg_color(face_eye_l_, eye_col, 0);
-            lv_obj_set_style_radius(face_eye_l_, radius, 0);
-            lv_obj_set_height(face_eye_l_, eye_h);
-            lv_obj_set_y(face_eye_l_, 6 + (50 - eye_h) / 2);
-        }
-        if (face_eye_r_ && lv_obj_is_valid(face_eye_r_)) {
-            lv_obj_set_style_bg_color(face_eye_r_, eye_col, 0);
-            lv_obj_set_style_radius(face_eye_r_, radius, 0);
-            lv_obj_set_height(face_eye_r_, eye_h);
-            lv_obj_set_y(face_eye_r_, 6 + (50 - eye_h) / 2);
-        }
-        if (face_mouth_ && lv_obj_is_valid(face_mouth_)) {
-            lv_obj_set_style_bg_color(face_mouth_, mouth_col, 0);
+    void ApplyFaceStyleLocked(lv_color_t eye_col, lv_color_t mouth_col,
+                              int top_lid_h, int bot_lid_y, bool happy_blush, bool asym = false) {
+        face_happy_ = happy_blush;
+        auto style_eye = [&](lv_obj_t* eye, lv_obj_t* tlid, lv_obj_t* blid, int h_override, int lid_h) {
+            if (eye && lv_obj_is_valid(eye)) {
+                lv_obj_set_style_bg_color(eye, eye_col, 0);
+                lv_obj_set_height(eye, h_override);
+                lv_obj_set_y(eye, 14 + (58 - h_override) / 2);
+            }
+            if (tlid && lv_obj_is_valid(tlid)) {
+                lv_anim_delete(tlid, nullptr);
+                lv_obj_set_height(tlid, lid_h);
+            }
+            if (blid && lv_obj_is_valid(blid)) {
+                lv_obj_set_y(blid, bot_lid_y);
+            }
+        };
+        style_eye(face_eye_l_, face_top_lid_l_, face_bot_lid_l_, 58, top_lid_h);
+        style_eye(face_eye_r_, face_top_lid_r_, face_bot_lid_r_, asym ? 48 : 58, asym ? (top_lid_h + 6) : top_lid_h);
+
+        for (int i = 0; i < 5; ++i) {
+            if (face_mouth_bars_[i] && lv_obj_is_valid(face_mouth_bars_[i])) {
+                lv_obj_set_style_bg_color(face_mouth_bars_[i], mouth_col, 0);
+            }
         }
     }
 
@@ -1656,17 +1749,19 @@ public:
         DisplayLockGuard lock(this);
         std::string em(emotion);
         if (em == "happy" || em == "laughing" || em == "funny" || em == "loving") {
-            ApplyFaceStyleLocked(lv_color_hex(0xFDE047), lv_color_hex(0x22C55E), 32, 16);
+            // Curved smiling ^ ^ eyes (bottom lid pushed up to y=30) + rosy blush
+            ApplyFaceStyleLocked(lv_color_hex(0xFDE047), lv_color_hex(0x22C55E), 0, 30, true);
         } else if (em == "sad" || em == "crying") {
-            ApplyFaceStyleLocked(lv_color_hex(0x38BDF8), lv_color_hex(0x38BDF8), 34, 14);
+            ApplyFaceStyleLocked(lv_color_hex(0x38BDF8), lv_color_hex(0x38BDF8), 20, 58, false);
         } else if (em == "angry") {
-            ApplyFaceStyleLocked(lv_color_hex(0xEF4444), lv_color_hex(0xEF4444), 30, 8);
+            ApplyFaceStyleLocked(lv_color_hex(0xEF4444), lv_color_hex(0xEF4444), 24, 58, false);
         } else if (em == "sleepy") {
-            ApplyFaceStyleLocked(lv_color_hex(0x94A3B8), lv_color_hex(0x64748B), 16, 8);
+            ApplyFaceStyleLocked(lv_color_hex(0x94A3B8), lv_color_hex(0x64748B), 34, 58, false);
         } else if (em == "thinking" || em == "confused" || em == "surprised") {
-            ApplyFaceStyleLocked(lv_color_hex(0xF59E0B), lv_color_hex(0xF59E0B), 52, 18);
+            // Asymmetric curious eyes
+            ApplyFaceStyleLocked(lv_color_hex(0xF59E0B), lv_color_hex(0xF59E0B), 0, 58, false, true);
         } else {
-            ApplyFaceStyleLocked(lv_color_hex(0xF3F2EE), lv_color_hex(0xFF4D00), 50, 15);
+            ApplyFaceStyleLocked(lv_color_hex(0xF3F2EE), lv_color_hex(0xFF4D00), 0, 58, false);
         }
     }
 
@@ -1690,20 +1785,20 @@ public:
             if (st.find("nghe") != std::string::npos || st.find("Listening") != std::string::npos) {
                 face_listening_ = true;
                 ApplyStateAccent(lv_color_hex(0x22C55E), "MIC"); // Emerald Listening
-                ApplyFaceStyleLocked(lv_color_hex(0x22C55E), lv_color_hex(0x22C55E), 52, 16);
+                ApplyFaceStyleLocked(lv_color_hex(0x22C55E), lv_color_hex(0x22C55E), 0, 58, false);
             } else if (st.find("nói") != std::string::npos || st.find("Speaking") != std::string::npos) {
                 face_speaking_ = true;
                 ApplyStateAccent(lv_color_hex(0xA855F7), "SPK"); // Violet Speaking
-                ApplyFaceStyleLocked(lv_color_hex(0xF3F2EE), lv_color_hex(0xA855F7), 44, 16);
+                ApplyFaceStyleLocked(lv_color_hex(0xF3F2EE), lv_color_hex(0xA855F7), 0, 44, true);
             } else if (st.find("kết nối") != std::string::npos || st.find("Connecting") != std::string::npos) {
                 ApplyStateAccent(lv_color_hex(0xF59E0B), "NET"); // Amber Connecting
-                ApplyFaceStyleLocked(lv_color_hex(0xF59E0B), lv_color_hex(0xF59E0B), 42, 15);
+                ApplyFaceStyleLocked(lv_color_hex(0xF59E0B), lv_color_hex(0xF59E0B), 10, 58, false);
             } else if (st.find("Lỗi") != std::string::npos || st.find("Error") != std::string::npos) {
                 ApplyStateAccent(lv_color_hex(0xEF4444), "ERR"); // Red Error
-                ApplyFaceStyleLocked(lv_color_hex(0xEF4444), lv_color_hex(0xEF4444), 30, 8);
+                ApplyFaceStyleLocked(lv_color_hex(0xEF4444), lv_color_hex(0xEF4444), 24, 58, false);
             } else {
                 ApplyStateAccent(lv_color_hex(0xFF4D00), "IDLE"); // Signal Orange Idle
-                ApplyFaceStyleLocked(lv_color_hex(0xF3F2EE), lv_color_hex(0xFF4D00), 50, 15);
+                ApplyFaceStyleLocked(lv_color_hex(0xF3F2EE), lv_color_hex(0xFF4D00), 0, 58, false);
             }
         }
     }

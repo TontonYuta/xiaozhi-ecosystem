@@ -1383,8 +1383,8 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
                         *icon_font = theme->large_icon_font()->font();
                     }
 #ifdef CONFIG_BOARD_TYPE_DOMEE_OSTB_2ST
-                    LV_FONT_DECLARE(font_vn_20);
-                    *text_font = &font_vn_20;
+                    LV_FONT_DECLARE(font_vn_16);
+                    *text_font = &font_vn_16;
 #endif
                 });
 
