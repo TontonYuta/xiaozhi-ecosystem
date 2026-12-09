@@ -128,3 +128,38 @@ def test_handle_medical_qa_internal_and_web(monkeypatch):
     r_det = music_server.handle_medical_qa({"mode": "details"})
     assert r_det["ok"] is True and "Chi tiết" in r_det["answer"]
 
+
+def test_voice_command_video_music_medical_and_stop_all(monkeypatch):
+    import oled_proxy
+    import termux_bridge
+
+    stopped = {"map": False, "video": False}
+    monkeypatch.setattr(music_server, "_LAST_ROBOT_IP", "192.168.236.127")
+    monkeypatch.setattr(music_server, "get_robot_stream_target", lambda ip: ("lcd", 284, 240))
+    monkeypatch.setattr(music_server, "phone_stop_song", lambda: None)
+    monkeypatch.setattr(music_server, "proxy_robot_control", lambda payload: (200, {"ok": True}))
+    monkeypatch.setattr(music_server, "_abort_active_streams", lambda: None)
+    monkeypatch.setattr(map_navigator, "stop_map", lambda: (stopped.__setitem__("map", True) or {"ok": True}))
+    monkeypatch.setattr(oled_proxy, "stop_oled_video_from_app", lambda: (stopped.__setitem__("video", True) or (200, {"ok": True})))
+    monkeypatch.setattr(oled_proxy, "start_oled_video_from_app", lambda *a, **kw: (200, {"ok": True, "message": "Đang chiếu video"}))
+    monkeypatch.setattr(music_server, "play_exact_item", lambda payload: (200, {"ok": True, "message": f"Đang phát {payload['query']}"}))
+    monkeypatch.setattr(termux_bridge, "tool_ask_medical_copilot", lambda args: "Tồn kho 50 hộp.")
+    monkeypatch.setattr(termux_bridge, "tool_medical_web_search", lambda args: "[Nguồn: Tra cứu Y khoa Web công khai] WHO 2024.")
+
+    rv = music_server.handle_voice_command("Mở video Lạc Trôi")
+    assert rv["ok"] is True and rv["intent"] == "video_play"
+
+    rm = music_server.handle_voice_command("Phát nhạc Sơn Tùng MTP")
+    assert rm["ok"] is True and rm["intent"] == "music_play"
+
+    ri = music_server.handle_voice_command("Kiểm tra tồn kho Paracetamol")
+    assert ri["ok"] is True and ri["intent"] == "medical_internal" and "nội bộ DoAn2" in ri["message"]
+
+    rw = music_server.handle_voice_command("Tra web y khoa phác đồ WHO tăng huyết áp")
+    assert rw["ok"] is True and rw["intent"] == "medical_web" and "Web công khai" in rw["message"]
+
+    res_stop = music_server.stop_everything()
+    assert res_stop["ok"] is True
+    assert stopped["map"] is True and stopped["video"] is True
+
+

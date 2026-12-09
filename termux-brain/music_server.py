@@ -1136,6 +1136,58 @@ def handle_voice_command(text: str) -> dict:
             "message": f"Đã đặt âm lượng {vol}%." if ok else body.get("error", "Không chỉnh được âm lượng"),
         }
 
+    # 8. YouTube video playback ("mở video ...", "chiếu video ...", "xem youtube ...")
+    m_vid = re.search(r"(?:mở|bật|chiếu|xem|phát)\s+(?:video|youtube|mv)\s+(.+)", raw, re.IGNORECASE)
+    if m_vid:
+        q = m_vid.group(1).strip(" .?!,")
+        if q:
+            try:
+                import map_navigator
+                map_navigator.stop_map()
+            except Exception:
+                pass
+            import oled_proxy
+            active_type, active_w, active_h = get_robot_stream_target(_LAST_ROBOT_IP)
+            st, body = oled_proxy.start_oled_video_from_app(
+                {"query": q, "mode": "sync"},
+                robot_ip=_LAST_ROBOT_IP,
+                target_type=active_type,
+                screen_width=active_w,
+                screen_height=active_h,
+            )
+            return {
+                "ok": st == 200 and bool(body.get("ok", True)),
+                "intent": "video_play",
+                "video": body,
+                "message": body.get("message") or body.get("error") or f"Đang mở video '{q}'",
+            }
+
+    # 9. Music playback & next track ("phát nhạc ...", "mở bài ...", "chuyển bài")
+    if any(k in low for k in ("chuyển bài", "bài tiếp theo", "bài kế tiếp", "next bài", "qua bài")):
+        res = control_playlist({"action": "next"})
+        return {"ok": bool(res.get("ok", True)), "intent": "music_next", "message": res.get("message") or "Đang chuyển bài tiếp theo."}
+
+    m_mus = re.search(r"(?:phát|mở|bật|nghe)\s+(?:nhạc|bài hát|bài)\s+(.+)", raw, re.IGNORECASE)
+    if m_mus:
+        q = m_mus.group(1).strip(" .?!,")
+        if q:
+            st, res = play_exact_item({"query": q, "target": "robot"})
+            return {
+                "ok": st == 200 and bool(res.get("ok", True)),
+                "intent": "music_play",
+                "music": res,
+                "message": res.get("message") or res.get("error") or f"Đang phát bài '{q}'",
+            }
+
+    # 10. Medical Q&A (clearly split Web Medical Search vs Internal DoAn2)
+    if any(k in low for k in ("tra web y khoa", "tìm web y khoa", "tìm trên mạng y tế", "phác đồ who", "phác đồ quốc tế", "pubmed")):
+        res = handle_medical_qa({"query": raw, "mode": "web", "speak": False})
+        return {"intent": "medical_web", **res, "message": res.get("answer") or res.get("error", "")}
+
+    if any(k in low for k in ("hỏi y tế", "tra cứu thuốc", "tồn kho", "tương tác thuốc", "liều dùng", "bhyt", "chỉ định", "chống chỉ định", "paracetamol", "warfarin", "aspirin")):
+        res = handle_medical_qa({"query": raw, "mode": "internal", "speak": False})
+        return {"intent": "medical_internal", **res, "message": res.get("answer") or res.get("error", "")}
+
     return {"ok": False, "intent": "unknown", "error": f"Chưa nhận diện được lệnh giọng nói: '{raw}'"}
 
 
@@ -1440,11 +1492,21 @@ def stop_everything() -> dict:
         _PL_STATE["repeat_one"] = False
         _PL_STATE["repeat_mode"] = "off"
     phone_stop_song()
+    try:
+        import map_navigator
+        map_navigator.stop_map()
+    except Exception:
+        pass
+    try:
+        import oled_proxy
+        oled_proxy.stop_oled_video_from_app()
+    except Exception:
+        pass
     status, body = proxy_robot_control({"action": "stop_media"})
     _abort_active_streams()
     if status == 200 and body.get("ok"):
-        return {"ok": True, "message": "Đã dừng phát nhạc"}
-    return {"ok": True, "message": "Đã ngắt luồng nhạc"}
+        return {"ok": True, "message": "Đã dừng phát nhạc, video và bản đồ"}
+    return {"ok": True, "message": "Đã ngắt luồng nhạc, video và bản đồ"}
 
 
 def control_playlist(payload: dict) -> dict:
@@ -2380,10 +2442,17 @@ class MusicHandler(BaseHTTPRequestHandler):
             except Exception:
                 pass
             import oled_proxy
-            active_type, active_w, active_h = get_robot_stream_target(_LAST_ROBOT_IP)
+            payload = self._read_json_body()
+            caller_ip = (self.client_address[0] if self.client_address else "") or ""
+            target_ip = str(payload.get("robot_ip") or "").strip()
+            if not target_ip:
+                # If request came directly from a robot on LAN (not localhost/browser), target that robot!
+                known_ips = {r.get("ip") for r in _ROBOT_REGISTRY}
+                target_ip = caller_ip if (caller_ip and caller_ip != "127.0.0.1" and caller_ip in known_ips) else _LAST_ROBOT_IP
+            active_type, active_w, active_h = get_robot_stream_target(target_ip)
             st, body = oled_proxy.start_oled_video_from_app(
-                self._read_json_body(),
-                robot_ip=_LAST_ROBOT_IP,
+                payload,
+                robot_ip=target_ip,
                 target_type=active_type,
                 screen_width=active_w,
                 screen_height=active_h,
@@ -2398,7 +2467,11 @@ class MusicHandler(BaseHTTPRequestHandler):
         if path == "/api/map/start":
             import map_navigator
             payload = self._read_json_body()
-            ip = str(payload.get("robot_ip") or _LAST_ROBOT_IP or "").strip()
+            caller_ip = (self.client_address[0] if self.client_address else "") or ""
+            ip = str(payload.get("robot_ip") or "").strip()
+            if not ip:
+                known_ips = {r.get("ip") for r in _ROBOT_REGISTRY}
+                ip = caller_ip if (caller_ip and caller_ip != "127.0.0.1" and caller_ip in known_ips) else (_LAST_ROBOT_IP or "")
             _, active_w, active_h = get_robot_stream_target(ip)
             res = map_navigator.start_map(
                 robot_ip=ip,

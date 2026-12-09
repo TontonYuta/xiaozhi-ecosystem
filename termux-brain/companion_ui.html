@@ -734,6 +734,21 @@
       </div>
     </div>
 
+    <div class="card" id="voice-cmd-card" style="padding:12px 14px">
+      <div class="card-head" style="margin-bottom:8px">
+        <h2 class="card-title"><span class="accent-dot" style="background:#FF4D00"></span>Ra lệnh nhanh (Giọng nói / Chữ)</h2>
+        <span class="badge" id="voice-cmd-status">Sẵn sàng</span>
+      </div>
+      <div class="input-row">
+        <button type="button" class="icon-btn sq" id="btn-voice-mic" onclick="toggleVoiceMic()" aria-label="Nói lệnh" title="Bấm để nói lệnh tiếng Việt">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+        </button>
+        <input type="text" id="voice-cmd-input" placeholder="VD: Chỉ đường tới Hồ Hoàn Kiếm, Mở video Lạc Trôi..." onkeydown="if(event.key==='Enter')submitVoiceCmd()">
+        <button type="button" class="btn primary" id="btn-voice-send" onclick="submitVoiceCmd()">Gửi</button>
+      </div>
+      <div id="voice-cmd-reply" style="display:none;margin-top:8px;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,0.04);font-size:12px;line-height:1.45;color:var(--text)"></div>
+    </div>
+
     <div class="card">
       <div class="card-head">
         <h2 class="card-title"><span class="accent-dot cyan"></span>Tìm &amp; Phát nhạc</h2>
@@ -975,7 +990,7 @@
         </button>
       </div>
       <div id="map-preview-wrap" style="display:none;margin-bottom:8px;border-radius:10px;overflow:hidden;border:1px solid var(--border);background:#000;text-align:center">
-        <img id="map-preview-img" alt="Xem trước bản đồ" style="width:100%;max-width:280px;height:auto;display:block;margin:0 auto">
+        <img id="map-preview-img" alt="Xem trước bản đồ" onload="this.parentElement.style.display='block'" onerror="this.parentElement.style.display='none'" style="width:100%;max-width:280px;height:auto;display:block;margin:0 auto">
       </div>
       <div class="input-row" style="margin-bottom:8px">
         <input type="text" id="map-dest-input" placeholder="Nhập điểm đến (VD: Hồ Hoàn Kiếm)..." onkeydown="if(event.key==='Enter')startMapNav(true)">
@@ -1853,8 +1868,11 @@ async function refreshMapStatus(){
       }
       if (stopBtn) stopBtn.style.display = 'flex';
       if (prevWrap && prevImg) {
-        prevWrap.style.display = 'block';
-        prevImg.src = '/api/map/preview.jpg?t=' + Date.now();
+        if (d.has_preview) {
+          prevImg.src = '/api/map/preview.jpg?t=' + Date.now();
+        } else {
+          prevWrap.style.display = 'none';
+        }
       }
     } else {
       badge.textContent = 'Tắt';
@@ -1928,6 +1946,66 @@ async function readMoreMedicalDetails(){
     });
     if (d && d.ok && txt) txt.textContent = d.answer || 'Không còn chi tiết thêm.';
   } catch (e) { toast('Lỗi đọc chi tiết'); }
+}
+
+/* Quick Voice Command Bar (Web Speech API vi-VN + /api/voice_command) */
+let _voiceRec = null;
+function toggleVoiceMic(){
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const st = $('voice-cmd-status'), btn = $('btn-voice-mic'), inp = $('voice-cmd-input');
+  if (!SR) {
+    toast('Trình duyệt không hỗ trợ mic (HTTP nội bộ) — hãy gõ lệnh trực tiếp vào ô bên cạnh!');
+    if (inp) inp.focus();
+    return;
+  }
+  if (_voiceRec) {
+    try { _voiceRec.stop(); } catch (e) {}
+    _voiceRec = null;
+    if (st) st.textContent = 'Sẵn sàng';
+    if (btn) btn.classList.remove('active');
+    return;
+  }
+  const rec = new SR();
+  rec.lang = 'vi-VN';
+  rec.interimResults = false;
+  rec.maxAlternatives = 1;
+  _voiceRec = rec;
+  if (st) st.textContent = 'Đang nghe...';
+  if (btn) btn.classList.add('active');
+  rec.onresult = ev => {
+    const transcript = (ev.results && ev.results[0] && ev.results[0][0] && ev.results[0][0].transcript) || '';
+    if (inp) inp.value = transcript;
+    if (transcript.trim()) submitVoiceCmd();
+  };
+  rec.onerror = ev => {
+    toast('Lỗi mic: ' + (ev.error || 'không nhận được giọng nói'));
+  };
+  rec.onend = () => {
+    _voiceRec = null;
+    if (st) st.textContent = 'Sẵn sàng';
+    if (btn) btn.classList.remove('active');
+  };
+  try { rec.start(); } catch (e) { _voiceRec = null; toast('Không mở được mic trên trình duyệt'); }
+}
+async function submitVoiceCmd(){
+  const inp = $('voice-cmd-input'), rep = $('voice-cmd-reply'), st = $('voice-cmd-status');
+  const text = ((inp && inp.value) || '').trim();
+  if (!text) { toast('Hãy nhập hoặc nói lệnh trước'); return; }
+  if (st) st.textContent = 'Đang xử lý...';
+  try {
+    const d = await api('/api/voice_command', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ text })
+    });
+    const msg = (d && (d.message || d.error)) || 'Đã gửi lệnh';
+    toast(msg);
+    if (rep) { rep.style.display = 'block'; rep.textContent = msg; }
+    setTimeout(() => { refreshStatus(); refreshOledStatus(); refreshMapStatus(); }, 700);
+  } catch (e) {
+    toast('Lỗi gửi lệnh giọng nói');
+  } finally {
+    if (st) st.textContent = 'Sẵn sàng';
+  }
 }
 
 /* Playlist & Library */

@@ -882,8 +882,11 @@ def get_map_status() -> dict:
             "duration": format_duration_vi(sess.route.get("duration_s") or 0.0),
             "next_instruction": f"{sess.route.get('next_arrow', '↑')} {sess.route.get('next_text', '')}".strip(),
         }
+    with sess._lock:
+        has_preview = sess._latest_jpg is not None
     return {
         "active": True,
+        "has_preview": has_preview,
         "lat": round(sess.lat, 6),
         "lon": round(sess.lon, 6),
         "zoom": sess.zoom,
