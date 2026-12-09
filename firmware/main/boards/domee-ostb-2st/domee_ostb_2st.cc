@@ -437,7 +437,8 @@ private:
     void SetupCyberHud() {
         DisplayLockGuard lock(this);
         lv_obj_t* scr = lv_screen_active();
-        lv_obj_set_style_bg_color(scr, lv_color_hex(0x121316), 0);
+        // Pure seamless black screen background so Left Stage melts into the bezel
+        lv_obj_set_style_bg_color(scr, lv_color_hex(0x000000), 0);
         lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
 
         // Hide default status bar so Braun HUD + MusicVisualizer own full 284x240
@@ -445,58 +446,56 @@ private:
             lv_obj_set_flag(status_bar_, LV_OBJ_FLAG_HIDDEN, true);
         }
         if (container_) {
-            lv_obj_set_style_bg_color(container_, lv_color_hex(0x121316), 0);
+            lv_obj_set_style_bg_color(container_, lv_color_hex(0x000000), 0);
             lv_obj_set_style_bg_opa(container_, LV_OPA_COVER, 0);
             lv_obj_set_style_pad_all(container_, 0, 0);
             lv_obj_set_style_border_width(container_, 0, 0);
         }
 
-        // Left Stage Card (x=8..196, w=188, y=8..232, h=224, radius=14, pure black #000000 to blend Otto eye GIFs seamlessly!)
+        // Left Stage (x=0..202, w=202, y=0..240, h=240): borderless pure-black glass stage for Otto eyes + natural subtitle
         if (content_) {
             lv_obj_set_flag(content_, LV_OBJ_FLAG_FLOATING, true);
-            lv_obj_set_pos(content_, 8, 8);
-            lv_obj_set_size(content_, 188, 224);
-            lv_obj_set_style_radius(content_, 14, 0);
+            lv_obj_set_pos(content_, 0, 0);
+            lv_obj_set_size(content_, 202, 240);
+            lv_obj_set_style_radius(content_, 0, 0);
             lv_obj_set_style_bg_color(content_, lv_color_hex(0x000000), 0);
             lv_obj_set_style_bg_opa(content_, LV_OPA_COVER, 0);
-            lv_obj_set_style_clip_corner(content_, true, 0);
-            lv_obj_set_style_border_width(content_, 1, 0);
-            lv_obj_set_style_border_color(content_, lv_color_hex(0x262A34), 0);
-            lv_obj_set_style_pad_top(content_, 28, 0);
+            lv_obj_set_style_clip_corner(content_, false, 0);
+            lv_obj_set_style_border_width(content_, 0, 0);
+            lv_obj_set_style_pad_top(content_, 24, 0);
             lv_obj_set_style_pad_bottom(content_, 8, 0);
             lv_obj_set_style_pad_left(content_, 4, 0);
             lv_obj_set_style_pad_right(content_, 4, 0);
             lv_obj_set_flex_flow(content_, LV_FLEX_FLOW_COLUMN);
             lv_obj_set_flex_align(content_, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         }
-        // Scale built-in 240x240 Otto animated eye GIFs to fit 180x180 inside the 188x224 Left Stage!
+        // Scale built-in 240x240 Otto animated eye GIFs to fit 184x184 seamlessly on pure black
         if (emoji_box_) {
             lv_obj_set_flag(emoji_box_, LV_OBJ_FLAG_HIDDEN, false);
-            lv_obj_set_size(emoji_box_, 180, 180);
+            lv_obj_set_size(emoji_box_, 184, 184);
             lv_obj_set_style_bg_opa(emoji_box_, LV_OPA_TRANSP, 0);
         }
         if (emoji_image_) {
-            lv_image_set_scale(emoji_image_, 192);  // 0.75x of 240x240 = 180x180 crisp animated eyes!
+            lv_image_set_scale(emoji_image_, 196);  // ~0.77x of 240x240 = 184x184 crisp animated eyes
         }
 
         if (chat_message_label_) {
-            // Floating bottom overlay inside Left Stage so it NEVER gets pushed off-screen by 180x180 Otto GIF!
+            // Natural borderless Vietnamese subtitle floating cleanly at bottom of Left Stage (NO box/card!)
             lv_obj_set_flag(chat_message_label_, LV_OBJ_FLAG_FLOATING, true);
-            lv_obj_set_width(chat_message_label_, 174);
-            lv_obj_set_style_max_height(chat_message_label_, 84, 0);
-            lv_obj_align(chat_message_label_, LV_ALIGN_BOTTOM_MID, 0, -4);
+            lv_obj_set_width(chat_message_label_, 188);
+            lv_obj_set_style_max_height(chat_message_label_, 74, 0);
+            lv_obj_align(chat_message_label_, LV_ALIGN_BOTTOM_MID, 0, -6);
             lv_label_set_long_mode(chat_message_label_, LV_LABEL_LONG_DOT);
             lv_obj_set_style_text_font(chat_message_label_, GetTextFont(), 0);
             lv_obj_set_style_text_align(chat_message_label_, LV_TEXT_ALIGN_CENTER, 0);
             lv_obj_set_style_text_color(chat_message_label_, lv_color_hex(0xF3F2EE), 0);
-            lv_obj_set_style_bg_color(chat_message_label_, lv_color_hex(0x14161B), 0);
-            lv_obj_set_style_bg_opa(chat_message_label_, LV_OPA_90, 0);
-            lv_obj_set_style_radius(chat_message_label_, 10, 0);
-            lv_obj_set_style_pad_hor(chat_message_label_, 8, 0);
-            lv_obj_set_style_pad_ver(chat_message_label_, 6, 0);
-            lv_obj_set_style_border_width(chat_message_label_, 1, 0);
-            lv_obj_set_style_border_color(chat_message_label_, lv_color_hex(0x334155), 0);
-            lv_obj_set_flag(chat_message_label_, LV_OBJ_FLAG_HIDDEN, true);  // ZERO empty dark box at idle
+            lv_obj_set_style_bg_color(chat_message_label_, lv_color_hex(0x000000), 0);
+            lv_obj_set_style_bg_opa(chat_message_label_, LV_OPA_70, 0);
+            lv_obj_set_style_radius(chat_message_label_, 0, 0);
+            lv_obj_set_style_pad_hor(chat_message_label_, 6, 0);
+            lv_obj_set_style_pad_ver(chat_message_label_, 2, 0);
+            lv_obj_set_style_border_width(chat_message_label_, 0, 0);
+            lv_obj_set_flag(chat_message_label_, LV_OBJ_FLAG_HIDDEN, true);
         }
 
         // Top Header inside Left Stage (overlay at x=8, y=8, w=188, h=34)
@@ -1575,7 +1574,7 @@ public:
         // Re-assert Otto eye GIFs & Braun Left Stage styling after Assets::Apply() reloads themes
         ApplyOttoToThemesLocked();
         if (container_) {
-            lv_obj_set_style_bg_color(container_, lv_color_hex(0x121316), 0);
+            lv_obj_set_style_bg_color(container_, lv_color_hex(0x000000), 0);
         }
         if (content_) {
             lv_obj_set_style_bg_color(content_, lv_color_hex(0x000000), 0);
@@ -1583,9 +1582,10 @@ public:
         if (chat_message_label_) {
             lv_obj_set_style_text_font(chat_message_label_, GetTextFont(), 0);
             lv_obj_set_style_text_color(chat_message_label_, lv_color_hex(0xF3F2EE), 0);
+            lv_obj_set_style_border_width(chat_message_label_, 0, 0);
         }
         if (emoji_image_) {
-            lv_image_set_scale(emoji_image_, 192);
+            lv_image_set_scale(emoji_image_, 196);
         }
     }
 
@@ -1595,7 +1595,7 @@ public:
             // Guarantee Otto eye GIFs are active even after Assets::Apply() overwrote emoji_collection!
             ApplyOttoToThemesLocked();
             if (emoji_image_) {
-                lv_image_set_scale(emoji_image_, 192);
+                lv_image_set_scale(emoji_image_, 196);
             }
         }
         SpiLcdDisplay::SetEmotion(emotion);
@@ -1608,8 +1608,12 @@ public:
             bool empty = (content == nullptr || content[0] == '\0');
             lv_obj_set_style_text_font(chat_message_label_, GetTextFont(), 0);
             lv_obj_set_flag(chat_message_label_, LV_OBJ_FLAG_HIDDEN, empty);
+            if (content_ && lv_obj_is_valid(content_)) {
+                // Gently lift eyes upward when subtitle is visible so natural text breathes cleanly underneath
+                lv_obj_set_style_pad_bottom(content_, empty ? 8 : 54, 0);
+            }
             if (!empty) {
-                lv_obj_align(chat_message_label_, LV_ALIGN_BOTTOM_MID, 0, -4);
+                lv_obj_align(chat_message_label_, LV_ALIGN_BOTTOM_MID, 0, -6);
                 lv_obj_move_foreground(chat_message_label_);
             }
         }
