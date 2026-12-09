@@ -483,3 +483,13 @@ def test_update_app_from_github_rejects_broken_python_without_overwriting(monkey
     assert body["ok"] is False
     # Existing file untouched
     assert existing.read_bytes() == b"ORIGINAL = True\n"
+
+
+def test_load_youtube_splash_jpeg_wide_and_round():
+    oled_local_worker._SPLASH_CACHE.clear()
+    wide = oled_local_worker.load_youtube_splash_jpeg(284, 240)
+    assert wide is not None and wide[:2] == b"\xff\xd8" and len(wide) > 1000
+    rnd = oled_local_worker.load_youtube_splash_jpeg(240, 240)
+    assert rnd is not None and rnd[:2] == b"\xff\xd8" and len(rnd) > 1000
+    assert wide != rnd
+

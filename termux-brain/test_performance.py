@@ -78,7 +78,10 @@ def test_resolve_media_url_caches_ytdlp_result():
         returncode=0,
         stdout="My Song Title\nhttps://rr1.googlevideo.com/videoplayback?id=1\n",
     )
-    with mock.patch.object(oled_local_worker.subprocess, "run", return_value=fake_proc) as run_mock:
+    with (
+        mock.patch.object(oled_local_worker, "_resolve_inprocess_android", return_value=None),
+        mock.patch.object(oled_local_worker.subprocess, "run", return_value=fake_proc) as run_mock,
+    ):
         first = oled_local_worker.resolve_media_url("Lofi Beats", mode="sync")
         second = oled_local_worker.resolve_media_url("  lofi   beats ", mode="sync")
 

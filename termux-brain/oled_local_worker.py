@@ -50,6 +50,7 @@ DEFAULT_CONTRAST = 1.35
 DEFAULT_PRESET = "detail"  # "detail" (Floyd-Steinberg dither) or "anime" (crisp edges)
 SYNC_AUDIO_HOLD_S = 0.2  # Minimal A/V sync hold so video starts immediately with audio
 
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CACHE_DIR = os.path.join(tempfile.gettempdir(), "xiaozhi_oled_cache")
 MAX_CACHE_BYTES = 200 * 1024 * 1024  # 200 MB
 
@@ -497,7 +498,7 @@ def _build_ytdlp_resolve_cmd(query: str, mode: str) -> list[str]:
 
 
 def _resolve_inprocess_android(query: str, mode: str) -> tuple[str, str, str] | None:
-    """Fast in-process Android-client yt_dlp resolution (~2.5s vs ~10s Node.js subprocess)."""
+    """Fast in-process Android-VR/Android yt_dlp resolution (no Node.js subprocess overhead)."""
     try:
         import yt_dlp  # type: ignore
     except Exception:
@@ -505,13 +506,18 @@ def _resolve_inprocess_android(query: str, mode: str) -> tuple[str, str, str] | 
     target = query.strip()
     if not target.startswith(("http://", "https://")):
         target = f"ytsearch1:{target}"
-    fmt = _select_ytdlp_format(mode)
+    if mode == "audio":
+        fmt = "bestaudio[abr<=128]/bestaudio/18/best"
+    elif mode == "video":
+        fmt = "18/worstvideo[height>=144][ext=mp4]/best[height<=480]/best"
+    else:
+        fmt = "18/best[height<=480][vcodec!=none][acodec!=none]/best[vcodec!=none][acodec!=none]/best"
     opts = {
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
         "format": fmt,
-        "extractor_args": {"youtube": {"player_client": ["android"]}},
+        "extractor_args": {"youtube": {"player_client": ["android_vr", "android"]}},
         "socket_timeout": 6,
     }
     try:
@@ -892,19 +898,19 @@ class _LocalStreamSession:
             sock.settimeout(3.0)
             with self._lcd_sock_lock:
                 self._lcd_sock = sock
-            sock.sendall(pkt)
+                if not self.first_frame_event.is_set():
+                    sock.sendall(pkt)
             # Keep splash alive every 0.9s (well under ESP32's 2s SO_RCVTIMEO) until video starts
             while not self.stop_event.is_set() and not self.first_frame_event.is_set():
                 if self.stop_event.wait(0.9) or self.first_frame_event.is_set():
                     break
                 with self._lcd_sock_lock:
-                    cur = self._lcd_sock
-                if cur is None or cur is not sock:
-                    break
-                try:
-                    sock.sendall(pkt)
-                except OSError:
-                    break
+                    if self.first_frame_event.is_set() or self._lcd_sock is not sock:
+                        break
+                    try:
+                        sock.sendall(pkt)
+                    except OSError:
+                        break
         except OSError:
             pass
 
