@@ -862,6 +862,28 @@ def mutate_reminders(payload: dict) -> dict:
     return {"ok": False, "error": "action không hợp lệ"}
 
 
+def handle_phone_control(payload: dict) -> dict:
+    """Unified Phone Control endpoint for Companion App & voice commands."""
+    import phone_device
+
+    action = str(payload.get("action") or "").strip().lower()
+    if action == "torch":
+        msg = phone_device.phone_torch({"on": bool(payload.get("on", True))})
+    elif action == "find":
+        msg = phone_device.phone_find()
+    elif action == "battery":
+        msg = phone_device.phone_battery()
+    elif action == "notifications":
+        msg = phone_device.phone_notifications({"limit": int(payload.get("limit") or 5), "app": str(payload.get("app") or "")})
+    elif action == "volume":
+        msg = phone_device.phone_volume({"percent": int(payload.get("percent") or 70), "stream": str(payload.get("stream") or "music")})
+    elif action in ("call_log", "find_contact", "call", "sms_read", "sms_send"):
+        msg = phone_device.phone_comms(payload)
+    else:
+        msg = phone_device.phone_utility(payload)
+    return {"ok": True, "action": action, "message": msg}
+
+
 def handle_medical_qa(payload: dict) -> dict:
     """Medical Q&A endpoint for Companion App (strictly splits Internal DoAn2 vs Public Medical Web)."""
     mode = str(payload.get("mode") or "internal").strip().lower()
@@ -2446,6 +2468,11 @@ class MusicHandler(BaseHTTPRequestHandler):
         if path == "/api/medical_qa":
             body = self._read_json_body()
             res = handle_medical_qa(body)
+            self._send_json(res, 200 if res.get("ok") else 400)
+            return
+        if path == "/api/phone_control":
+            body = self._read_json_body()
+            res = handle_phone_control(body)
             self._send_json(res, 200 if res.get("ok") else 400)
             return
         if path == "/api/clear_cache":

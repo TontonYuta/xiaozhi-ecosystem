@@ -1040,6 +1040,33 @@
         </div>
       </div>
     </div>
+    <div class="card" id="phone-ctrl-card">
+      <div class="card-head">
+        <h2 class="card-title"><span class="accent-dot cyan"></span>Điều khiển điện thoại Mi 10S</h2>
+        <span class="badge" id="phone-ctrl-badge">Termux:API</span>
+      </div>
+      <div class="grid4" style="margin-bottom:8px">
+        <button type="button" class="btn sm" onclick="phoneCtrl({action:'torch',on:true})">Đèn pin Bật</button>
+        <button type="button" class="btn sm" onclick="phoneCtrl({action:'torch',on:false})">Đèn pin Tắt</button>
+        <button type="button" class="btn sm" onclick="phoneCtrl({action:'find'})">Tìm máy</button>
+        <button type="button" class="btn sm" onclick="phoneCtrl({action:'device_health'})">Sức khỏe</button>
+      </div>
+      <div class="grid4" style="margin-bottom:8px">
+        <button type="button" class="btn sm" onclick="phoneCtrl({action:'silent_mode',target:'silent'})">Im lặng</button>
+        <button type="button" class="btn sm" onclick="phoneCtrl({action:'silent_mode',target:'normal'})">Chuông 70%</button>
+        <button type="button" class="btn sm" onclick="phoneCtrl({action:'call_log',limit:5})">Cuộc gọi</button>
+        <button type="button" class="btn sm" onclick="phoneCtrl({action:'sms_read',limit:5})">Đọc SMS</button>
+      </div>
+      <div class="chips" style="margin-bottom:6px">
+        <button type="button" class="chip" onclick="phoneCtrl({action:'open_app',target:'youtube'})">Mở YouTube</button>
+        <button type="button" class="chip" onclick="phoneCtrl({action:'open_app',target:'zalo'})">Mở Zalo</button>
+        <button type="button" class="chip" onclick="phoneCtrl({action:'open_app',target:'maps'})">Mở Maps</button>
+        <button type="button" class="chip" onclick="phoneCtrl({action:'read_clipboard'})">Đọc Clipboard</button>
+        <button type="button" class="chip" onclick="phoneCtrl({action:'brightness',target:'auto'})">Sáng Auto</button>
+      </div>
+      <div id="phone-ctrl-out" style="display:none;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,0.04);font-size:12px;line-height:1.45;color:var(--text)"></div>
+    </div>
+
     <div class="card" id="pc-quick-card" style="display:none">
       <div class="card-head">
         <h2 class="card-title"><span class="accent-dot violet"></span>Điều khiển nhanh PC</h2>
@@ -2497,6 +2524,16 @@ async function refreshPcStatus(){
       grid.classList.add('dim');
     }
   } catch (e) {}
+}
+
+async function phoneCtrl(payload){
+  const out = $('phone-ctrl-out');
+  try {
+    const d = await postJson('/api/phone_control', payload);
+    const msg = (d && (d.message || d.error)) || 'Đã gửi lệnh tới Mi 10S';
+    toast(msg);
+    if (out) { out.style.display = 'block'; out.textContent = msg; }
+  } catch (e) { toast('Lỗi điều khiển điện thoại Mi 10S'); }
 }
 
 async function pcQuick(payload){

@@ -160,19 +160,43 @@ TOOLS = [
     },
     {
         "name": "phone_utility",
-        "description": "Tiện ích điều khiển điện thoại Android tự động 100% (không popup): xem sức khỏe máy/RAM/bộ nhớ/Bluetooth (device_health), bật/tắt chế độ im lặng (silent_mode), gửi thông báo có nút mở link (send_notification), hiện thông báo nhanh (toast), chép text/link vào clipboard điện thoại (copy_clipboard), rung nhẹ (vibrate).",
+        "description": (
+            "Điều khiển tiện ích điện thoại Android: xem sức khỏe máy/RAM/pin/Bluetooth (device_health), "
+            "bật/tắt chế độ im lặng (silent_mode), chỉnh độ sáng màn hình 0-100 hoặc auto (brightness), "
+            "mở ứng dụng YouTube/Zalo/Facebook/Maps/Chrome/TikTok/Camera/Cài đặt (open_app), mở link web (open_url), "
+            "đọc/chép clipboard (read_clipboard, copy_clipboard), xem Wi-Fi (wifi_info), gửi thông báo (send_notification), "
+            "hiện toast (toast), rung máy (vibrate)."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
-                    "description": "device_health, silent_mode, send_notification, toast, copy_clipboard, hoặc vibrate.",
+                    "description": "device_health, silent_mode, brightness, open_app, open_url, read_clipboard, copy_clipboard, wifi_info, send_notification, toast, hoặc vibrate.",
                 },
-                "target": {"type": "string", "description": "Cho silent_mode: silent (im lặng), normal (bình thường), loud (chuông to)."},
-                "title": {"type": "string", "description": "Tiêu đề thông báo (cho send_notification)."},
-                "text": {"type": "string", "description": "Nội dung văn bản (cho send_notification, toast, copy_clipboard)."},
-                "url": {"type": "string", "description": "Đường dẫn web tùy chọn để gắn nút mở nhanh (cho send_notification)."},
+                "target": {"type": "string", "description": "Chế độ silent_mode (silent/normal/loud), mức sáng (0-100/auto), hoặc tên app cho open_app."},
+                "title": {"type": "string", "description": "Tiêu đề thông báo."},
+                "text": {"type": "string", "description": "Nội dung thông báo, toast hoặc clipboard."},
+                "url": {"type": "string", "description": "Đường link http(s) để mở hoặc gắn vào thông báo."},
                 "duration_ms": {"type": "integer", "description": "Thời gian rung tính bằng ms (100-2000, cho vibrate)."},
+            },
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "phone_comms",
+        "description": (
+            "Liên lạc trên điện thoại Android: xem lịch sử cuộc gọi/cuộc gọi nhỡ (call_log), "
+            "tìm số trong danh bạ theo tên (find_contact), gọi điện (call), "
+            "đọc tin nhắn SMS/mã OTP gần nhất (sms_read), hoặc gửi tin nhắn SMS (sms_send)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "description": "call_log, find_contact, call, sms_read, hoặc sms_send."},
+                "target": {"type": "string", "description": "Tên người trong danh bạ hoặc số điện thoại."},
+                "message": {"type": "string", "description": "Nội dung tin nhắn SMS (khi action=sms_send)."},
+                "limit": {"type": "integer", "description": "Số lượng tin nhắn/cuộc gọi cần đọc (mặc định 5)."},
             },
             "required": ["action"],
         },
@@ -706,6 +730,10 @@ def tool_phone_volume(arguments: dict[str, Any]) -> str:
 
 def tool_phone_utility(arguments: dict[str, Any]) -> str:
     return phone_device.phone_utility(arguments, runner=_run_termux_cmd)
+
+
+def tool_phone_comms(arguments: dict[str, Any]) -> str:
+    return phone_device.phone_comms(arguments, runner=_run_termux_cmd)
 
 
 def _load_notes() -> list[dict[str, str]]:
@@ -1257,6 +1285,8 @@ async def handle_jsonrpc(msg: dict[str, Any], allowed_tools: set[str] | None = N
             text = await asyncio.to_thread(tool_phone_volume, args)
         elif name == "phone_utility":
             text = await asyncio.to_thread(tool_phone_utility, args)
+        elif name == "phone_comms":
+            text = await asyncio.to_thread(tool_phone_comms, args)
         elif name == "note_manage":
             text = tool_note_manage(args)
         elif name == "reminder_set":

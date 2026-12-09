@@ -50,6 +50,7 @@ MCP_ENDPOINTS: list[dict[str, Any]] = [
             "phone_notifications",
             "phone_volume",
             "phone_utility",
+            "phone_comms",
             "phone_play_music",
             "phone_music_control",
             "note_manage",
@@ -91,6 +92,7 @@ MCP_GROUPS: list[dict[str, Any]] = [
             "phone_notifications",
             "phone_volume",
             "phone_utility",
+            "phone_comms",
         ],
     },
     {
