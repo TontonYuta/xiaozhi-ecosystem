@@ -13,8 +13,8 @@ MCP_GROUPS: list[dict[str, Any]] = [
     {
         "id": "medical",
         "label": "Trợ lý Y tế",
-        "desc": "Tra cứu lâm sàng & đọc chi tiết y khoa",
-        "tools": ["ask_medical_copilot", "read_more_details"],
+        "desc": "Tra cứu nội bộ DoAn2 & tìm kiếm y khoa trên web công khai",
+        "tools": ["ask_medical_copilot", "medical_web_search", "read_more_details"],
     },
     {
         "id": "phone",

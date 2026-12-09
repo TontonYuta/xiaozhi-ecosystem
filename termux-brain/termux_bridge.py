@@ -52,13 +52,32 @@ _REMINDERS: list[dict[str, Any]] = []
 TOOLS = [
     {
         "name": "ask_medical_copilot",
-        "description": "Hỏi hệ thống y tế DoAn2 về thuốc, liều dùng, tương tác DDI, tồn kho, BHYT.",
+        "description": (
+            "[TRA CỨU Y TẾ NỘI BỘ - DoAn2] Dùng khi hỏi dữ liệu y tế NỘI BỘ: tồn kho thuốc, BHYT, "
+            "đơn thuốc, liều dùng, tương tác thuốc DDI và phác đồ trong hệ thống nội bộ DoAn2. "
+            "Khi trả lời hãy nói rõ là theo dữ liệu nội bộ DoAn2."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "Câu hỏi y tế."},
+                "query": {"type": "string", "description": "Câu hỏi y tế nội bộ."},
                 "user_role": {"type": "string", "description": "nurse/doctor/pharmacist."},
                 "session_id": {"type": "string", "description": "Mã phiên (tùy chọn)."},
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "medical_web_search",
+        "description": (
+            "[TRA CỨU Y KHOA WEB CÔNG KHAI] Dùng khi người dùng yêu cầu tìm trên mạng/web về y khoa, "
+            "phác đồ quốc tế (WHO, Bộ Y tế, PubMed, MSD Manuals, ESC, ADA), nghiên cứu mới, dịch bệnh mới, "
+            "hoặc khi hệ thống nội bộ DoAn2 không có dữ liệu. KHÔNG dùng cho tồn kho thuốc hay dữ liệu nội bộ."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Từ khóa y khoa cần tra cứu trên web công khai."},
             },
             "required": ["query"],
         },
@@ -223,7 +242,11 @@ TOOLS = [
     },
     {
         "name": "web_search",
-        "description": "CHỈ gọi khi cần tra cứu thông tin thời gian thực hoặc kiến thức mới (thời tiết, tin tức, giá vàng, tỷ giá, sự kiện mới). KHÔNG gọi khi hỏi thuốc/y tế (dùng ask_medical_copilot) hoặc trò chuyện bình thường.",
+        "description": (
+            "CHỈ gọi khi cần tra cứu thông tin đời sống thời gian thực NGOÀI y tế (thời tiết, tin tức, "
+            "giá vàng, tỷ giá, sự kiện mới). Với y tế: dùng ask_medical_copilot (tra cứu nội bộ DoAn2) "
+            "hoặc medical_web_search (tra cứu y khoa trên web công khai)."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -886,6 +909,71 @@ def _strip_html(raw: str) -> str:
     return re.sub(r"\s+", " ", txt).strip()
 
 
+def tool_medical_web_search(arguments: dict[str, Any]) -> str:
+    """Public medical web search (strictly separated from internal DoAn2 lookup)."""
+    query = str(arguments.get("query", "")).strip()
+    if not query:
+        return "Chưa có từ khóa y khoa cần tra cứu trên web."
+
+    snippets: list[str] = []
+    # 1) DuckDuckGo Lite biased toward trusted medical sources (WHO, Bộ Y tế, MSD Manuals, PubMed, Vinmec)
+    med_q = f"{query} (y khoa OR hướng dẫn điều trị OR WHO OR PubMed OR MSD Manuals OR Bộ Y tế)"
+    try:
+        url = "https://lite.duckduckgo.com/lite/?q=" + urllib.parse.quote(med_q)
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0",
+                "Accept-Language": "vi-VN,vi;q=0.9,en;q=0.8",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=4.5) as resp:
+            page = resp.read().decode("utf-8", "ignore")
+        for m in re.finditer(r'class=["\']result-snippet["\'][^>]*>(.*?)</td>', page, re.S | re.I):
+            s = _strip_html(m.group(1))
+            if s and len(s) > 15:
+                snippets.append(s[:160])
+            if len(snippets) >= 3:
+                break
+    except Exception:
+        pass
+
+    # 2) Fallback: PubMed E-Utilities title search (for English / international guideline queries)
+    if not snippets:
+        try:
+            esearch = (
+                "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+                "?db=pubmed&retmode=json&retmax=2&term=" + urllib.parse.quote(query)
+            )
+            req = urllib.request.Request(esearch, headers={"User-Agent": "XiaozhiMedicalWeb/1.0"})
+            with urllib.request.urlopen(req, timeout=4.0) as resp:
+                ids = (json.loads(resp.read().decode("utf-8", "ignore")).get("esearchresult") or {}).get("idlist") or []
+            if ids:
+                esum = (
+                    "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi"
+                    "?db=pubmed&retmode=json&id=" + ",".join(ids)
+                )
+                req2 = urllib.request.Request(esum, headers={"User-Agent": "XiaozhiMedicalWeb/1.0"})
+                with urllib.request.urlopen(req2, timeout=4.0) as resp2:
+                    res = json.loads(resp2.read().decode("utf-8", "ignore")).get("result") or {}
+                for pid in ids:
+                    art = res.get(pid) or {}
+                    title = str(art.get("title") or "").strip()
+                    pubdate = str(art.get("pubdate") or "").strip()
+                    if title:
+                        snippets.append(f"PubMed ({pubdate}): {title[:150]}")
+        except Exception:
+            pass
+
+    # 3) Fallback: general web_search
+    if not snippets:
+        raw = tool_web_search({"query": query})
+        return f"[Nguồn: Tra cứu Y khoa Web công khai] {raw}"
+
+    summary = " ".join(snippets)[:420]
+    return f"[Nguồn: Tra cứu Y khoa Web công khai] {summary}"
+
+
 def tool_web_search(arguments: dict[str, Any]) -> str:
     query = str(arguments.get("query", "")).strip()
     if not query:
@@ -1144,7 +1232,10 @@ async def handle_jsonrpc(msg: dict[str, Any]) -> dict[str, Any] | None:
         _emit_line(f"\n[{_ts()}] >>> MCP CALL: {name} {json.dumps(args, ensure_ascii=False)}")
         t0 = time.time()
         if name == "ask_medical_copilot":
-            text = await asyncio.to_thread(tool_ask_medical_copilot, args)
+            raw_med = await asyncio.to_thread(tool_ask_medical_copilot, args)
+            text = raw_med if raw_med.startswith("[Nguồn:") else f"[Nguồn: Tra cứu Y tế nội bộ DoAn2] {raw_med}"
+        elif name == "medical_web_search":
+            text = await asyncio.to_thread(tool_medical_web_search, args)
         elif name == "read_more_details":
             text = tool_read_more_details()
         elif name == "get_phone_status":
