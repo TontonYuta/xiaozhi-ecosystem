@@ -1798,7 +1798,7 @@ public:
         constexpr int kMaxVideoW = ((DISPLAY_WIDTH + 15) & ~15);
         constexpr int kMaxVideoH = ((DISPLAY_HEIGHT + 15) & ~15);
         const size_t frame_bytes = kMaxVideoW * kMaxVideoH * sizeof(uint16_t);
-        constexpr int kStripeLines = 20;
+        constexpr int kStripeLines = 12;
         const size_t stripe_bytes = DISPLAY_WIDTH * kStripeLines * sizeof(uint16_t);
 
         if (!video_buf_) {
@@ -1818,7 +1818,7 @@ public:
 
     void ClearLcdToBlackDirect() {
         if (!panel_ || !EnsureVideoBuffers()) return;
-        constexpr int kStripeLines = 20;
+        constexpr int kStripeLines = 12;
         memset(dma_stripe_buf_[0], 0, DISPLAY_WIDTH * kStripeLines * sizeof(uint16_t));
         for (int y = 0; y < DISPLAY_HEIGHT; y += kStripeLines) {
             int h = (y + kStripeLines <= DISPLAY_HEIGHT) ? kStripeLines : (DISPLAY_HEIGHT - y);
@@ -1828,7 +1828,7 @@ public:
 
     void BlitFrameStripedDma(int x0, int y0, int w, int h, const uint16_t* src) {
         if (!panel_ || !src || !dma_stripe_buf_[0] || !dma_stripe_buf_[1]) return;
-        constexpr int kStripeLines = 20;
+        constexpr int kStripeLines = 12;
         int ping = 0;
         for (int row = 0; row < h; row += kStripeLines) {
             int lines = (row + kStripeLines <= h) ? kStripeLines : (h - row);
@@ -1839,21 +1839,28 @@ public:
         }
     }
 
+    bool ReopenJpegDecoder() {
+        if (jpeg_dec_) {
+            jpeg_dec_close(jpeg_dec_);
+            jpeg_dec_ = nullptr;
+        }
+        jpeg_dec_config_t cfg = DEFAULT_JPEG_DEC_CONFIG();
+        cfg.output_type = JPEG_PIXEL_FORMAT_RGB565_BE;  // Matches NV3023 SPI wire order (zero byte-swap!)
+        if (jpeg_dec_open(&cfg, &jpeg_dec_) != JPEG_ERR_OK) {
+            ESP_LOGE(TAG, "esp_new_jpeg open failed");
+            jpeg_dec_ = nullptr;
+            return false;
+        }
+        return true;
+    }
+
     void ShowJpegFrame(const uint8_t* jpeg_data, size_t jpeg_len) {
         constexpr int kMaxVideoW = ((DISPLAY_WIDTH + 15) & ~15);
         constexpr int kMaxVideoH = ((DISPLAY_HEIGHT + 15) & ~15);
         const size_t frame_bytes = kMaxVideoW * kMaxVideoH * sizeof(uint16_t);
 
         if (!EnsureVideoBuffers()) return;
-        if (!jpeg_dec_) {
-            jpeg_dec_config_t cfg = DEFAULT_JPEG_DEC_CONFIG();
-            cfg.output_type = JPEG_PIXEL_FORMAT_RGB565_BE;  // Matches NV3023 SPI wire order (zero byte-swap!)
-            if (jpeg_dec_open(&cfg, &jpeg_dec_) != JPEG_ERR_OK) {
-                ESP_LOGE(TAG, "esp_new_jpeg open failed");
-                jpeg_dec_ = nullptr;
-                return;
-            }
-        }
+        if (!jpeg_dec_ && !ReopenJpegDecoder()) return;
 
         jpeg_dec_io_t io = {};
         io.inbuf = const_cast<uint8_t*>(jpeg_data);
@@ -1862,7 +1869,11 @@ public:
 
         jpeg_dec_header_info_t hdr_info = {};
         if (jpeg_dec_parse_header(jpeg_dec_, &io, &hdr_info) != JPEG_ERR_OK) {
-            return;
+            // Reopen once on parser desync (e.g. dimension transition splash -> video)
+            if (!ReopenJpegDecoder()) return;
+            io.inbuf = const_cast<uint8_t*>(jpeg_data);
+            io.inbuf_len = static_cast<int>(jpeg_len);
+            if (jpeg_dec_parse_header(jpeg_dec_, &io, &hdr_info) != JPEG_ERR_OK) return;
         }
         if (hdr_info.width == 0 || hdr_info.height == 0 ||
             hdr_info.width > kMaxVideoW || hdr_info.height > kMaxVideoH) {
@@ -1870,6 +1881,18 @@ public:
                      hdr_info.width, hdr_info.height, kMaxVideoW, kMaxVideoH);
             return;
         }
+
+        bool first_frame = !video_active_.load();
+        bool dim_changed = (!first_frame && (video_w_ != hdr_info.width || video_h_ != hdr_info.height));
+        if (dim_changed) {
+            // Always reopen esp_new_jpeg cleanly when resolution changes (e.g. 280x240 splash -> 280x160 video)
+            if (!ReopenJpegDecoder()) return;
+            io.inbuf = const_cast<uint8_t*>(jpeg_data);
+            io.inbuf_len = static_cast<int>(jpeg_len);
+            io.outbuf = reinterpret_cast<uint8_t*>(video_buf_);
+            if (jpeg_dec_parse_header(jpeg_dec_, &io, &hdr_info) != JPEG_ERR_OK) return;
+        }
+
         int out_len = 0;
         if (jpeg_dec_get_outbuf_len(jpeg_dec_, &out_len) != JPEG_ERR_OK ||
             static_cast<size_t>(out_len) > frame_bytes) {
@@ -1877,8 +1900,6 @@ public:
         }
 
         // First frame: pause LVGL refresh timer & clear full LCD to pure black #000000
-        bool first_frame = !video_active_.load();
-        bool dim_changed = (!first_frame && (video_w_ != hdr_info.width || video_h_ != hdr_info.height));
         if (first_frame) {
             if (lvgl_port_lock(200)) {
                 if (gif_controller_ && gif_controller_->IsPlaying()) {
@@ -1890,7 +1911,7 @@ public:
                 }
                 lvgl_port_unlock();
             }
-            vTaskDelay(pdMS_TO_TICKS(15));
+            vTaskDelay(pdMS_TO_TICKS(30));
             ClearLcdToBlackDirect();
             video_active_.store(true);
             video_w_ = 0;
@@ -1902,12 +1923,17 @@ public:
         }
 
         // ESP32-S3 SIMD PIE hardware-accelerated software JPEG decode (no LVGL lock held!)
-        if (jpeg_dec_process(jpeg_dec_, &io) != JPEG_ERR_OK) {
+        jpeg_error_t jerr = jpeg_dec_process(jpeg_dec_, &io);
+        if (jerr != JPEG_ERR_OK) {
+            ESP_LOGW(TAG, "esp_new_jpeg decode err=%d (%ux%u, len=%u)",
+                     static_cast<int>(jerr), hdr_info.width, hdr_info.height, static_cast<unsigned>(jpeg_len));
+            ReopenJpegDecoder();
             return;
         }
 
         if (dim_changed) {
             ClearLcdToBlackDirect();
+            ESP_LOGI(TAG, "Direct-DMA SIMD resolution switched: %ux%u", hdr_info.width, hdr_info.height);
         }
 
         video_w_ = hdr_info.width;
@@ -1919,7 +1945,7 @@ public:
         int draw_w = (x0 + video_w_ > DISPLAY_WIDTH) ? (DISPLAY_WIDTH - x0) : video_w_;
         int draw_h = (y0 + video_h_ > DISPLAY_HEIGHT) ? (DISPLAY_HEIGHT - y0) : video_h_;
 
-        // Ping-pong 20-line Internal DMA stripe push straight to NV3023 (60 MHz SPI, zero PSRAM bounce!)
+        // Ping-pong 12-line Internal DMA stripe push straight to NV3023 (40 MHz SPI, zero PSRAM bounce!)
         BlitFrameStripedDma(x0, y0, draw_w, draw_h, video_buf_);
 
         // Telemetry: log real rendered FPS every 5 seconds
@@ -1935,6 +1961,10 @@ public:
     }
 
     void StopVideo() {
+        if (jpeg_dec_) {
+            jpeg_dec_close(jpeg_dec_);
+            jpeg_dec_ = nullptr;
+        }
         if (!video_active_.exchange(false)) return;
         video_w_ = video_h_ = 0;
         if (lvgl_port_lock(200)) {
