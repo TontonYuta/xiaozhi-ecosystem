@@ -440,6 +440,8 @@ private:
         // Pure seamless black screen background so Left Stage melts into the bezel
         lv_obj_set_style_bg_color(scr, lv_color_hex(0x000000), 0);
         lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
+        lv_obj_set_scrollbar_mode(scr, LV_SCROLLBAR_MODE_OFF);
+        lv_obj_set_flag(scr, LV_OBJ_FLAG_SCROLLABLE, false);
 
         // Hide default status bar so Braun HUD + MusicVisualizer own full 284x240
         if (status_bar_) {
@@ -450,6 +452,8 @@ private:
             lv_obj_set_style_bg_opa(container_, LV_OPA_COVER, 0);
             lv_obj_set_style_pad_all(container_, 0, 0);
             lv_obj_set_style_border_width(container_, 0, 0);
+            lv_obj_set_scrollbar_mode(container_, LV_SCROLLBAR_MODE_OFF);
+            lv_obj_set_flag(container_, LV_OBJ_FLAG_SCROLLABLE, false);
         }
 
         // Left Stage (x=0..202, w=202, y=0..240, h=240): borderless pure-black glass stage for Otto eyes + natural subtitle
@@ -468,12 +472,16 @@ private:
             lv_obj_set_style_pad_right(content_, 4, 0);
             lv_obj_set_flex_flow(content_, LV_FLEX_FLOW_COLUMN);
             lv_obj_set_flex_align(content_, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+            lv_obj_set_scrollbar_mode(content_, LV_SCROLLBAR_MODE_OFF);
+            lv_obj_set_flag(content_, LV_OBJ_FLAG_SCROLLABLE, false);
         }
-        // Scale built-in 240x240 Otto animated eye GIFs to fit 184x184 seamlessly on pure black
+        // Scale built-in 240x240 Otto animated eye GIFs to fit 184x184 seamlessly on pure black (NO scrollbars!)
         if (emoji_box_) {
             lv_obj_set_flag(emoji_box_, LV_OBJ_FLAG_HIDDEN, false);
             lv_obj_set_size(emoji_box_, 184, 184);
             lv_obj_set_style_bg_opa(emoji_box_, LV_OPA_TRANSP, 0);
+            lv_obj_set_scrollbar_mode(emoji_box_, LV_SCROLLBAR_MODE_OFF);
+            lv_obj_set_flag(emoji_box_, LV_OBJ_FLAG_SCROLLABLE, false);
         }
         if (emoji_image_) {
             lv_image_set_scale(emoji_image_, 196);  // ~0.77x of 240x240 = 184x184 crisp animated eyes
