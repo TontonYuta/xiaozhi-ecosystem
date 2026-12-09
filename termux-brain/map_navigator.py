@@ -194,25 +194,44 @@ def fetch_map_tile(z: int, x: int, y: int) -> bytes | None:
 # GPS & Geocoding / OSRM Routing
 # ---------------------------------------------------------------------------
 
-def get_termux_gps(timeout: float = 5.0) -> tuple[dict | None, bool]:
-    """Query Android GPS via `termux-location`.
+def _extract_json_obj(raw: str) -> dict | None:
+    """Extract the first JSON object `{...}` even if Termux:API prints a warning line before it."""
+    txt = (raw or "").strip()
+    if not txt:
+        return None
+    start = txt.find("{")
+    end = txt.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        obj = json.loads(txt[start : end + 1])
+        return obj if isinstance(obj, dict) else None
+    except Exception:
+        return None
 
+
+def get_termux_gps(timeout: float = 5.0, prefer_fast: bool = False) -> tuple[dict | None, bool]:
+    """Query real Android Location via `termux-location -r once` (GPS satellite + fused network).
+
+    Note: `-r last` fails with API_ERROR on MIUI/HyperOS (Mi 10S), whereas `-r once`
+    returns real fused location in ~25ms indoors and satellite GPS outdoors.
     Returns `(location_dict_or_None, permission_denied_flag)`.
     """
-    for provider in ("gps", "network"):
+    providers = ("network", "gps") if prefer_fast else ("gps", "network")
+    for provider in providers:
+        prov_timeout = min(timeout, 3.5) if provider == "gps" else min(timeout, 5.0)
         try:
             proc = subprocess.run(
-                ["termux-location", "-p", provider, "-r", "last"],
+                ["termux-location", "-p", provider, "-r", "once"],
                 capture_output=True,
                 text=True,
-                timeout=timeout,
+                timeout=prov_timeout,
                 check=False,
             )
-            out = (proc.stdout or "").strip()
-            if not out:
+            data = _extract_json_obj(proc.stdout or "")
+            if not data:
                 continue
-            data = json.loads(out)
-            if isinstance(data, dict) and "error" in data:
+            if "error" in data:
                 err_txt = str(data.get("error", ""))
                 if "ACCESS_FINE_LOCATION" in err_txt or "permission" in err_txt.lower():
                     return None, True
@@ -581,7 +600,7 @@ class _MapSession:
 
         # 2. Android Termux:API live GPS (skip 30s if permission denied so we don't spam subprocess)
         if (time.monotonic() - self._gps_perm_denied_ts) >= 30.0:
-            loc, perm_denied = get_termux_gps(timeout=3.0)
+            loc, perm_denied = get_termux_gps(timeout=5.0, prefer_fast=(self.gps_source == "init"))
             if loc is not None:
                 self.lat = loc["lat"]
                 self.lon = loc["lon"]
