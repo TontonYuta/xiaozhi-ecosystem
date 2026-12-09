@@ -974,6 +974,9 @@
           <svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="6" y="6" width="12" height="12" rx="2.5"/></svg>
         </button>
       </div>
+      <div id="map-preview-wrap" style="display:none;margin-bottom:8px;border-radius:10px;overflow:hidden;border:1px solid var(--border);background:#000;text-align:center">
+        <img id="map-preview-img" alt="Xem trước bản đồ" style="width:100%;max-width:280px;height:auto;display:block;margin:0 auto">
+      </div>
       <div class="input-row" style="margin-bottom:8px">
         <input type="text" id="map-dest-input" placeholder="Nhập điểm đến (VD: Hồ Hoàn Kiếm)..." onkeydown="if(event.key==='Enter')startMapNav(true)">
         <button type="button" class="btn primary" onclick="startMapNav(true)">Chỉ đường</button>
@@ -987,8 +990,38 @@
     </div>
   </section>
 
-  <!-- TAB 3: TIỆN ÍCH (Điều khiển nhanh PC + Nhắc việc + Ghi chú) -->
+  <!-- TAB 3: TIỆN ÍCH (Hỏi đáp Y tế + Điều khiển nhanh PC + Nhắc việc + Ghi chú) -->
   <section id="tab-utils" class="tab-panel">
+    <div class="card" id="medical-qa-card">
+      <div class="card-head">
+        <h2 class="card-title"><span class="accent-dot" style="background:#10B981"></span>Hỏi đáp Y tế &amp; Trợ lý</h2>
+        <span class="badge" id="med-source-badge">Nội bộ DoAn2</span>
+      </div>
+      <div class="seg compact" style="margin-bottom:8px">
+        <button type="button" id="med-mode-internal" class="active" onclick="setMedMode('internal')">Tra cứu nội bộ (DoAn2)</button>
+        <button type="button" id="med-mode-web" onclick="setMedMode('web')">Web Search Y khoa</button>
+      </div>
+      <div class="input-row" style="margin-bottom:8px">
+        <input type="text" id="med-query-input" placeholder="Hỏi tồn kho, liều dùng, tương tác DDI..." onkeydown="if(event.key==='Enter')submitMedicalQa(false)">
+        <button type="button" class="btn primary" id="btn-med-ask" onclick="submitMedicalQa(false)">Hỏi</button>
+      </div>
+      <div class="chips" style="margin-bottom:8px">
+        <button type="button" class="chip" onclick="quickMedAsk('internal','Kiểm tra tồn kho Paracetamol')">Tồn kho Paracetamol</button>
+        <button type="button" class="chip" onclick="quickMedAsk('internal','Tương tác thuốc Warfarin và Aspirin')">DDI Warfarin + Aspirin</button>
+        <button type="button" class="chip" onclick="quickMedAsk('web','Phác đồ WHO mới nhất điều trị tăng huyết áp')">Web: Phác đồ WHO THA</button>
+      </div>
+      <div id="med-answer-box" style="display:none;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,0.04);border:1px solid var(--border);margin-bottom:8px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px">
+          <span id="med-answer-src" style="font-size:11px;font-weight:700;color:#10B981">Nguồn: Nội bộ DoAn2</span>
+          <span id="med-answer-time" style="font-size:11px;color:var(--muted)"></span>
+        </div>
+        <div id="med-answer-text" style="font-size:13px;line-height:1.5;white-space:pre-wrap;color:var(--text)"></div>
+        <div style="display:flex;gap:6px;margin-top:8px">
+          <button type="button" class="btn sm" onclick="submitMedicalQa(true)" style="flex:1">Đọc trên loa robot</button>
+          <button type="button" class="btn sm" id="btn-med-more" onclick="readMoreMedicalDetails()" style="display:none">Đọc chi tiết</button>
+        </div>
+      </div>
+    </div>
     <div class="card" id="pc-quick-card" style="display:none">
       <div class="card-head">
         <h2 class="card-title"><span class="accent-dot violet"></span>Điều khiển nhanh PC</h2>
@@ -1806,6 +1839,7 @@ async function refreshMapStatus(){
   try {
     const d = await api('/api/map/status');
     const badge = $('map-status-badge'), title = $('map-status-title'), sub = $('map-status-sub'), stopBtn = $('btn-map-stop');
+    const prevWrap = $('map-preview-wrap'), prevImg = $('map-preview-img');
     if (!badge || !title || !sub) return;
     if (d && d.active) {
       badge.textContent = d.gps_source === 'ip' ? 'IP' : ('GPS · z' + (d.zoom || 16));
@@ -1818,15 +1852,83 @@ async function refreshMapStatus(){
         sub.textContent = `${d.lat}, ${d.lon} · ${d.speed_kmh || 0} km/h`;
       }
       if (stopBtn) stopBtn.style.display = 'flex';
+      if (prevWrap && prevImg) {
+        prevWrap.style.display = 'block';
+        prevImg.src = '/api/map/preview.jpg?t=' + Date.now();
+      }
     } else {
       badge.textContent = 'Tắt';
       title.textContent = 'Bản đồ đang tắt';
       sub.textContent = 'Dùng GPS Mi 10S để chiếu bản đồ & chỉ đường lên robot';
       if (stopBtn) stopBtn.style.display = 'none';
+      if (prevWrap) prevWrap.style.display = 'none';
     }
   } catch (e) {}
 }
 setInterval(refreshMapStatus, 5000);
+
+/* Medical Q&A (Internal DoAn2 vs Public Medical Web Search) */
+let medQaMode = 'internal';
+function setMedMode(mode){
+  medQaMode = mode === 'web' ? 'web' : 'internal';
+  const bInt = $('med-mode-internal'), bWeb = $('med-mode-web'), badge = $('med-source-badge'), inp = $('med-query-input');
+  if (bInt) bInt.classList.toggle('active', medQaMode === 'internal');
+  if (bWeb) bWeb.classList.toggle('active', medQaMode === 'web');
+  if (badge) badge.textContent = medQaMode === 'web' ? 'Web Y khoa' : 'Nội bộ DoAn2';
+  if (inp) inp.placeholder = medQaMode === 'web'
+    ? 'Tra phác đồ WHO, PubMed, Bộ Y tế, nghiên cứu mới...'
+    : 'Hỏi tồn kho, liều dùng, BHYT, tương tác DDI (DoAn2)...';
+}
+function quickMedAsk(mode, text){
+  setMedMode(mode);
+  const inp = $('med-query-input');
+  if (inp) inp.value = text;
+  submitMedicalQa(false);
+}
+async function submitMedicalQa(speak){
+  const inp = $('med-query-input');
+  const q = ((inp && inp.value) || '').trim();
+  if (!q) { toast('Hãy nhập câu hỏi y tế trước'); return; }
+  const btn = $('btn-med-ask'), box = $('med-answer-box'), txt = $('med-answer-text');
+  const srcEl = $('med-answer-src'), timeEl = $('med-answer-time'), moreBtn = $('btn-med-more');
+  if (btn) { btn.disabled = true; btn.textContent = '...'; }
+  if (box && txt) {
+    box.style.display = 'block';
+    txt.textContent = medQaMode === 'web' ? 'Đang tra cứu nguồn Y khoa công khai (WHO / PubMed)...' : 'Đang hỏi hệ thống Y tế nội bộ DoAn2...';
+  }
+  try {
+    const d = await api('/api/medical_qa', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ query: q, mode: medQaMode, speak: !!speak })
+    });
+    if (d && d.ok) {
+      if (srcEl) {
+        srcEl.textContent = (d.source === 'web' ? '🌐 ' : '🏥 ') + (d.source_label || '');
+        srcEl.style.color = d.source === 'web' ? '#38BDF8' : '#10B981';
+      }
+      if (timeEl) timeEl.textContent = d.elapsed_ms ? ((d.elapsed_ms / 1000).toFixed(1) + 's') : '';
+      if (txt) txt.textContent = d.answer || '(Không có kết quả)';
+      if (moreBtn) moreBtn.style.display = d.source === 'internal' ? 'inline-flex' : 'none';
+      if (speak) toast(d.spoken ? 'Đang đọc kết quả trên loa robot...' : 'Không tìm thấy loa robot để đọc');
+    } else {
+      if (txt) txt.textContent = (d && d.error) || 'Không tra cứu được.';
+    }
+  } catch (e) {
+    if (txt) txt.textContent = 'Lỗi kết nối tới não Mi 10S.';
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Hỏi'; }
+  }
+}
+async function readMoreMedicalDetails(){
+  const txt = $('med-answer-text');
+  try {
+    const d = await api('/api/medical_qa', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ mode: 'details', query: '' })
+    });
+    if (d && d.ok && txt) txt.textContent = d.answer || 'Không còn chi tiết thêm.';
+  } catch (e) { toast('Lỗi đọc chi tiết'); }
+}
 
 /* Playlist & Library */
 async function playlistStart(shuffle){

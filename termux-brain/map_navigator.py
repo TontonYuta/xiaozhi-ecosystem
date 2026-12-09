@@ -519,6 +519,7 @@ class _MapSession:
         self._lock = threading.Lock()
         self._sock: socket.socket | None = None
         self._latest_pkt: bytes | None = None
+        self._latest_jpg: bytes | None = None
         self._gps_perm_denied_ts: float = 0.0
         self._worker_thread: threading.Thread | None = None
         self._sender_thread: threading.Thread | None = None
@@ -692,6 +693,7 @@ class _MapSession:
                             gps_permission_needed=self.gps_permission_needed,
                         )
                         with self._lock:
+                            self._latest_jpg = jpg
                             self._latest_pkt = _pack_mjpeg(jpg)
                         first_rendered = True
                         self._send_event.set()
@@ -720,6 +722,7 @@ class _MapSession:
                             gps_permission_needed=self.gps_permission_needed,
                         )
                         with self._lock:
+                            self._latest_jpg = jpg
                             self._latest_pkt = _pack_mjpeg(jpg)
                         first_rendered = True
                         self._send_event.set()
@@ -815,6 +818,15 @@ def push_manual_location(lat: float, lon: float, speed_kmh: float = 0.0, bearing
     if sess is not None and sess.active:
         sess.redraw_event.set()
     return {"ok": True, "lat": float(lat), "lon": float(lon)}
+
+
+def get_latest_map_jpeg() -> bytes | None:
+    with _STATE_LOCK:
+        sess = _ACTIVE_NAV
+    if sess is None or not sess.active:
+        return None
+    with sess._lock:
+        return sess._latest_jpg
 
 
 def get_map_status() -> dict:

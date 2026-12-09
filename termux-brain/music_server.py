@@ -862,6 +862,66 @@ def mutate_reminders(payload: dict) -> dict:
     return {"ok": False, "error": "action không hợp lệ"}
 
 
+def handle_medical_qa(payload: dict) -> dict:
+    """Medical Q&A endpoint for Companion App (strictly splits Internal DoAn2 vs Public Medical Web)."""
+    mode = str(payload.get("mode") or "internal").strip().lower()
+    query = str(payload.get("query") or "").strip()
+    speak = bool(payload.get("speak", False))
+    user_role = str(payload.get("user_role") or "nurse").strip().lower()
+
+    if mode != "details" and not query:
+        return {"ok": False, "error": "Chưa nhập câu hỏi y tế."}
+
+    import termux_bridge
+
+    t0 = time.monotonic()
+    if mode == "web":
+        answer = termux_bridge.tool_medical_web_search({"query": query})
+        source = "web"
+        source_label = "Tra cứu Y khoa Web công khai"
+    elif mode == "details":
+        answer = termux_bridge.tool_read_more_details()
+        source = "internal"
+        source_label = "Chi tiết Y tế nội bộ DoAn2"
+    else:
+        raw = termux_bridge.tool_ask_medical_copilot({"query": query, "user_role": user_role})
+        answer = raw if raw.startswith("[Nguồn:") else f"[Nguồn: Tra cứu Y tế nội bộ DoAn2] {raw}"
+        source = "internal"
+        source_label = "Hệ thống Y tế nội bộ DoAn2"
+
+    spoken = False
+    if speak and answer and _LAST_ROBOT_IP:
+        try:
+            import reminder_tts
+            rid = f"med_{int(time.time())}"
+            clean = re.sub(r"^\[Nguồn:[^\]]+\]\s*", "", answer).strip()[:320]
+            if clean:
+                threading.Thread(
+                    target=lambda: (
+                        reminder_tts.build_reminder_mp3(rid, clean, CACHE_DIR),
+                        reminder_tts.announce_reminder_on_robot(
+                            rid, _LAST_ROBOT_IP, _local_ip_for(_LAST_ROBOT_IP), PORT, CACHE_DIR
+                        ),
+                        reminder_tts.cleanup_reminder_audio(rid, CACHE_DIR, delay_sec=45.0),
+                    ),
+                    daemon=True,
+                ).start()
+                spoken = True
+        except Exception:
+            spoken = False
+
+    return {
+        "ok": True,
+        "mode": mode,
+        "source": source,
+        "source_label": source_label,
+        "query": query,
+        "answer": answer,
+        "spoken": spoken,
+        "elapsed_ms": int(round((time.monotonic() - t0) * 1000)),
+    }
+
+
 def handle_voice_command(text: str) -> dict:
     """Deterministic Vietnamese voice-intent router for Robot MCP / Companion voice control."""
     raw = str(text or "").strip()
@@ -2301,6 +2361,11 @@ class MusicHandler(BaseHTTPRequestHandler):
             body = self._read_json_body()
             self._send_json(handle_voice_command(str(body.get("text", ""))), 200)
             return
+        if path == "/api/medical_qa":
+            body = self._read_json_body()
+            res = handle_medical_qa(body)
+            self._send_json(res, 200 if res.get("ok") else 400)
+            return
         if path == "/api/clear_cache":
             self._send_json(clear_music_cache(), 200)
             return
@@ -2433,6 +2498,21 @@ class MusicHandler(BaseHTTPRequestHandler):
         if path == "/api/map/status":
             import map_navigator
             self._send_json(map_navigator.get_map_status(), 200)
+            return
+
+        if path == "/api/map/preview.jpg":
+            import map_navigator
+            jpg = map_navigator.get_latest_map_jpeg()
+            if not jpg:
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(jpg)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(jpg)
             return
 
         if path == "/api/pc_status":

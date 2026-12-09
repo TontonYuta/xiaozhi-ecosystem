@@ -105,3 +105,26 @@ def test_voice_commands_for_map(monkeypatch):
     r3 = music_server.handle_voice_command("Tắt bản đồ")
     assert r3["ok"] is True and r3["intent"] == "map_stop"
     assert calls[-1] == ("stop", None)
+
+
+def test_handle_medical_qa_internal_and_web(monkeypatch):
+    import termux_bridge
+
+    monkeypatch.setattr(termux_bridge, "tool_ask_medical_copilot", lambda args: "Paracetamol 500mg còn 100 viên.")
+    monkeypatch.setattr(termux_bridge, "tool_medical_web_search", lambda args: "[Nguồn: Tra cứu Y khoa Web công khai] WHO 2024...")
+    monkeypatch.setattr(termux_bridge, "tool_read_more_details", lambda: "Chi tiết phác đồ nội bộ...")
+
+    r_empty = music_server.handle_medical_qa({"mode": "internal", "query": ""})
+    assert r_empty["ok"] is False
+
+    r_int = music_server.handle_medical_qa({"mode": "internal", "query": "tồn kho paracetamol"})
+    assert r_int["ok"] is True and r_int["source"] == "internal"
+    assert "nội bộ DoAn2" in r_int["answer"]
+
+    r_web = music_server.handle_medical_qa({"mode": "web", "query": "WHO hypertension"})
+    assert r_web["ok"] is True and r_web["source"] == "web"
+    assert "Web công khai" in r_web["answer"]
+
+    r_det = music_server.handle_medical_qa({"mode": "details"})
+    assert r_det["ok"] is True and "Chi tiết" in r_det["answer"]
+
