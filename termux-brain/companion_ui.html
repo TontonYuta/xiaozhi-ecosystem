@@ -1072,7 +1072,8 @@
         <h2 class="card-title"><span class="accent-dot violet"></span>Điều khiển máy tính (PC)</h2>
         <span class="badge" id="pc-status-badge">Offline</span>
       </div>
-      <div id="pc-meta-line" style="font-size:12px;color:var(--muted);margin:-6px 0 10px;display:none"></div>
+      <div id="pc-meta-line" style="font-size:12px;color:var(--muted);margin:-6px 0 8px;display:none"></div>
+      <div class="chips" id="pc-list-chips" style="margin-bottom:8px;display:none"></div>
       <div id="pc-actions-grid">
         <div class="grid4" style="margin-bottom:8px">
           <button type="button" class="btn sm" onclick="pcQuick({action:'media', value:'play_pause'})">Play/Pause</button>
@@ -1107,7 +1108,17 @@
           <button type="button" class="btn sm danger" onclick="pcQuick({action:'power', target:'lock'})">Khóa</button>
         </div>
       </div>
-      <div id="pc-ctrl-out" style="display:none;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,0.04);font-size:12px;line-height:1.45;color:var(--text)"></div>
+      <div id="pc-ctrl-out" style="display:none;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,0.04);font-size:12px;line-height:1.45;color:var(--text);margin-bottom:8px"></div>
+      <button type="button" class="btn sm full" onclick="togglePcPairBox()">+ Kết nối máy tính khác (Không cần cài đặt)</button>
+      <div id="pc-pair-box" style="display:none;margin-top:8px;padding:10px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid var(--border)">
+        <div class="chips" style="margin-bottom:8px">
+          <button type="button" class="chip active" id="pair-os-win" onclick="setPairOs('win')">Windows (Không cần Python)</button>
+          <button type="button" class="chip" id="pair-os-unix" onclick="setPairOs('unix')">macOS / Linux</button>
+        </div>
+        <div id="pc-pair-hint" style="font-size:11px;color:var(--muted);margin-bottom:6px">Mở PowerShell trên máy Windows bất kỳ (cùng Wi-Fi) rồi dán dòng lệnh này:</div>
+        <pre id="pc-pair-cmd" style="margin:0 0 8px;padding:8px;border-radius:8px;background:rgba(0,0,0,0.35);font-size:11px;white-space:pre-wrap;word-break:break-all;color:var(--text)">Đang tải lệnh...</pre>
+        <button type="button" class="btn sm primary full" onclick="copyPcPairCmd()">Sao chép lệnh 1 dòng</button>
+      </div>
     </div>
 
     <div class="card">
@@ -2540,11 +2551,25 @@ async function refreshPcStatus(){
     const badge = $('pc-status-badge');
     const meta = $('pc-meta-line');
     const grid = $('pc-actions-grid');
+    const chips = $('pc-list-chips');
+    const pcs = Array.isArray(d && d.pcs) ? d.pcs : [];
+    if (chips) {
+      if (pcs.length > 0) {
+        chips.style.display = 'flex';
+        chips.innerHTML = pcs.map(p => {
+          const dot = p.online ? '● ' : '○ ';
+          const cls = p.active ? 'chip active' : 'chip';
+          return `<button type="button" class="${cls}" onclick="selectPc('${esc(p.id)}')">${dot}${esc(p.name)} (${esc(p.os || 'PC')})</button>`;
+        }).join('');
+      } else {
+        chips.style.display = 'none';
+      }
+    }
     if (d && d.online) {
-      badge.textContent = 'Online';
+      badge.textContent = pcs.filter(p => p.online).length > 1 ? `${pcs.filter(p => p.online).length} PC Online` : 'Online';
       badge.className = 'badge ok';
       meta.style.display = 'block';
-      meta.textContent = `${d.name || d.hostname || 'PC'} • ${d.ip || ''}`;
+      meta.textContent = `${d.name || d.hostname || 'PC'} (${d.os || 'PC'}) • ${d.ip || ''}`;
       grid.classList.remove('dim');
     } else {
       badge.textContent = 'Offline';
@@ -2580,6 +2605,63 @@ async function pcSendInput(action){
   const q = inp ? inp.value.trim() : '';
   if (!q) { toast('Nhập nội dung cần mở hoặc tìm trên PC'); return; }
   await pcQuick({action, target: q, value: q});
+}
+
+async function selectPc(id){
+  try {
+    const d = await postJson('/api/pc_select', {id});
+    toast((d && d.message) || 'Đã đổi máy tính điều khiển');
+    refreshPcStatus();
+  } catch (e) { toast('Không đổi được máy tính'); }
+}
+
+let _pairInfoCache = null;
+let _pairOs = 'win';
+
+async function togglePcPairBox(){
+  const box = $('pc-pair-box');
+  if (!box) return;
+  const show = box.style.display === 'none';
+  box.style.display = show ? 'block' : 'none';
+  if (show && !_pairInfoCache) {
+    try {
+      _pairInfoCache = await api('/api/pc_pair_info');
+      renderPairCmd();
+    } catch (e) {
+      if ($('pc-pair-cmd')) $('pc-pair-cmd').textContent = 'Không tải được lệnh kết nối.';
+    }
+  }
+}
+
+function setPairOs(os){
+  _pairOs = os;
+  if ($('pair-os-win')) $('pair-os-win').classList.toggle('active', os === 'win');
+  if ($('pair-os-unix')) $('pair-os-unix').classList.toggle('active', os === 'unix');
+  renderPairCmd();
+}
+
+function renderPairCmd(){
+  if (!_pairInfoCache) return;
+  const cmdEl = $('pc-pair-cmd');
+  const hintEl = $('pc-pair-hint');
+  if (_pairOs === 'win') {
+    if (hintEl) hintEl.textContent = 'Mở PowerShell trên máy Windows bất kỳ (cùng Wi-Fi) rồi dán dòng lệnh này (không cần cài Python):';
+    if (cmdEl) cmdEl.textContent = _pairInfoCache.windows_cmd || '';
+  } else {
+    if (hintEl) hintEl.textContent = 'Mở Terminal trên máy macOS hoặc Linux bất kỳ (cùng Wi-Fi) rồi dán dòng lệnh này:';
+    if (cmdEl) cmdEl.textContent = _pairInfoCache.unix_cmd || '';
+  }
+}
+
+async function copyPcPairCmd(){
+  const txt = $('pc-pair-cmd') ? $('pc-pair-cmd').textContent.trim() : '';
+  if (!txt) return;
+  try {
+    await navigator.clipboard.writeText(txt);
+    toast('Đã sao chép lệnh 1 dòng!');
+  } catch (e) {
+    toast('Hãy bôi đen và copy lệnh phía trên');
+  }
 }
 
 async function updateAppFromGithub(){

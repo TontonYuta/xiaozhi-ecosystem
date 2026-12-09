@@ -1184,23 +1184,54 @@ def _discover_pc_agent_url(device: str = "") -> str:
     return pcs[0]["url"]
 
 
+def _get_registered_pcs() -> list[dict[str, Any]]:
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8888/api/pc_status", timeout=1.5) as r:
+            d = json.loads(r.read().decode("utf-8", "ignore") or "{}")
+            return [p for p in (d.get("pcs") or []) if p.get("online") and p.get("ip")]
+    except Exception:
+        return []
+
+
 def tool_pc_control(arguments: dict[str, Any]) -> str:
     action = str(arguments.get("action", "")).strip().lower()
     device = str(arguments.get("device", "")).strip()
 
     if action == "list_pcs":
+        reg = _get_registered_pcs()
+        if reg:
+            names = ", ".join(
+                f"{p['name']} [{p.get('os', 'PC')}] ({p['ip']})" + (" *đang chọn*" if p.get("active") else "")
+                for p in reg
+            )
+            return f"Đang có {len(reg)} máy tính online: {names}."
         pcs = _discover_all_pcs()
         if not pcs:
-            return "Hiện không thấy máy tính nào đang chạy Xiaozhi PC Agent trên mạng."
+            return "Hiện không thấy máy tính nào đang kết nối. Hãy mở Tab 3 trong App để lấy lệnh kết nối nhanh 1 dòng."
         names = ", ".join(f"{p['name']} ({p['url'].replace('http://', '')})" for p in pcs)
         return f"Đang thấy {len(pcs)} máy tính online: {names}."
 
     token = _get_env("PC_AGENT_TOKEN")
     if not token:
         return "Chưa cấu hình PC_AGENT_TOKEN trên Mi 10S."
-    base_url = _discover_pc_agent_url(device)
+
+    base_url = ""
+    reg = _get_registered_pcs()
+    if reg:
+        dl = device.lower()
+        picked = None
+        if dl:
+            for p in reg:
+                if dl in str(p.get("name", "")).lower() or dl in str(p.get("os", "")).lower() or dl == str(p.get("id", "")).lower():
+                    picked = p
+                    break
+        if not picked:
+            picked = next((p for p in reg if p.get("active")), reg[0])
+        base_url = f"http://{picked['ip']}:{picked.get('port', 8765)}"
     if not base_url:
-        return "Không tìm thấy máy tính đang bật trên mạng Wi-Fi hiện tại."
+        base_url = _discover_pc_agent_url(device) or ""
+    if not base_url:
+        return "Không tìm thấy máy tính nào đang online. Hãy chạy lệnh kết nối nhanh trên máy tính cần điều khiển."
     payload = {
         "action": action,
         "target": str(arguments.get("target", "")).strip(),

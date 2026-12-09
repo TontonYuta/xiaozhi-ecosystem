@@ -2564,6 +2564,23 @@ class MusicHandler(BaseHTTPRequestHandler):
             st, body = oled_proxy.proxy_pc_quick(self._read_json_body())
             self._send_json(body, st)
             return
+        if path == "/api/pc_register":
+            import oled_proxy
+            auth = self.headers.get("Authorization", "").strip()
+            tok = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+            if not oled_proxy.verify_pc_token(tok):
+                self._send_json({"ok": False, "error": "Unauthorized"}, 401)
+                return
+            info = self._read_json_body()
+            entry = oled_proxy.register_pc(info, client_ip=self.client_address[0])
+            self._send_json({"ok": True, "pc": entry, "pcs": oled_proxy.list_pcs()}, 200)
+            return
+        if path == "/api/pc_select":
+            import oled_proxy
+            body = self._read_json_body()
+            ok, msg = oled_proxy.select_pc(str(body.get("id") or body.get("pc_id") or ""))
+            self._send_json({"ok": ok, "message": msg, "pcs": oled_proxy.list_pcs()}, 200 if ok else 404)
+            return
         if path == "/api/mcp_config":
             import mcp_config
             payload = self._read_json_body()
@@ -2640,6 +2657,49 @@ class MusicHandler(BaseHTTPRequestHandler):
         if path == "/api/pc_status":
             import oled_proxy
             self._send_json(oled_proxy.get_pc_status(), 200)
+            return
+
+        if path == "/api/pc_pair_info":
+            import oled_proxy
+            host_hdr = self.headers.get("Host", "").strip()
+            hub_url = f"http://{host_hdr}" if host_hdr else f"http://{get_local_ip()}:{PORT}"
+            tok = oled_proxy._load_token()
+            q_tok = urllib.parse.quote(tok, safe="")
+            self._send_json({
+                "ok": True,
+                "hub_url": hub_url,
+                "windows_cmd": f'irm "{hub_url}/pc_portable.ps1?token={q_tok}" | iex',
+                "unix_cmd": f'curl -sS "{hub_url}/pc_portable.py?token={q_tok}" | python3 - --hub "{hub_url}" --token "{tok}"',
+            }, 200)
+            return
+
+        if path in ("/pc_portable.py", "/pc_portable.ps1"):
+            import oled_proxy
+            qs = urllib.parse.parse_qs(parsed.query)
+            tok = (qs.get("token") or [""])[0].strip()
+            if not tok:
+                auth = self.headers.get("Authorization", "").strip()
+                tok = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+            if not oled_proxy.verify_pc_token(tok):
+                self._send_json({"ok": False, "error": "Unauthorized"}, 401)
+                return
+            fname = "pc_portable.py" if path == "/pc_portable.py" else "pc_portable.ps1"
+            fpath = os.path.join(BASE_DIR, fname)
+            if not os.path.isfile(fpath):
+                self._send_json({"ok": False, "error": "Not found"}, 404)
+                return
+            with open(fpath, "r", encoding="utf-8") as f:
+                content = f.read()
+            if fname == "pc_portable.ps1":
+                host_hdr = self.headers.get("Host", "").strip()
+                hub_url = f"http://{host_hdr}" if host_hdr else f"http://{get_local_ip()}:{PORT}"
+                content = content.replace("__HUB_URL__", hub_url).replace("__TOKEN__", tok)
+            raw = content.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
             return
 
         if path == "/api/mcp_config":
