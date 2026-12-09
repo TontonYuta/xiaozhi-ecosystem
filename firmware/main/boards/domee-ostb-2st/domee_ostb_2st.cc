@@ -1911,8 +1911,9 @@ public:
             return;
         }
 
-        // First valid frame: globally freeze LVGL via lvgl_port_stop() (strictly 1:1 paired with StopVideo)
+        // First valid frame: boost Wi-Fi to WIFI_PS_NONE ONLY during active video & freeze LVGL
         if (first_frame) {
+            esp_wifi_set_ps(WIFI_PS_NONE);
             if (lvgl_port_lock(500)) {
                 if (gif_controller_ && gif_controller_->IsPlaying()) {
                     gif_controller_->Pause();
@@ -1977,6 +1978,8 @@ public:
         bool was_active = video_active_.exchange(false);
         bool was_stopped = lvgl_stopped_.load();
         if (!was_active && !was_stopped) return;
+        // Return Wi-Fi to cool WIFI_PS_MIN_MODEM immediately when video/map stops
+        esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
         video_w_ = video_h_ = 0;
         if (lvgl_port_lock(1000)) {
             if (lvgl_stopped_.exchange(false)) {
@@ -2289,11 +2292,16 @@ public:
         InitializeButtons();
         StartBatteryPollTimer();
         GetBacklight()->RestoreBrightness();
+        if (GetBacklight()->brightness() < 25) {
+            GetBacklight()->SetBrightness(70, true);
+        }
     }
 
     virtual void StartNetwork() override {
         WifiBoard::StartNetwork();
-        esp_wifi_set_ps(WIFI_PS_NONE);
+        // Cool thermal profile: WIFI_PS_MIN_MODEM + 15 dBm TX power (saves ~50% RF heat; video boosts to PS_NONE only while active)
+        esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+        esp_wifi_set_max_tx_power(60);  // 60 * 0.25 = 15 dBm (plenty for LAN, much cooler!)
         StartVideoReceiver();
     }
 
