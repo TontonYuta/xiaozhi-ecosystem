@@ -1375,6 +1375,7 @@ def play_exact_item(payload: dict) -> tuple[int, dict]:
     duration = int(payload.get("duration") or 0)
     url = str(payload.get("url") or "").strip()
     target = str(payload.get("target") or "robot").strip().lower()
+    _mark_robot_active(restore_screen=(target == "robot"))
 
     # Stop any active map/video before starting robot music so LCD MusicVisualizer never skips/blanks
     if target == "robot":
@@ -2468,7 +2469,8 @@ class MusicHandler(BaseHTTPRequestHandler):
             target_ip = str(payload.get("robot_ip") or "").strip()
             if not target_ip:
                 # If request came directly from a robot on LAN (not localhost/browser), target that robot!
-                known_ips = {r.get("ip") for r in _ROBOT_REGISTRY}
+                with _ROBOTS_LOCK:
+                    known_ips = set(_ROBOTS.keys())
                 target_ip = caller_ip if (caller_ip and caller_ip != "127.0.0.1" and caller_ip in known_ips) else _LAST_ROBOT_IP
             active_type, active_w, active_h = get_robot_stream_target(target_ip)
             st, body = oled_proxy.start_oled_video_from_app(
@@ -2492,7 +2494,8 @@ class MusicHandler(BaseHTTPRequestHandler):
             caller_ip = (self.client_address[0] if self.client_address else "") or ""
             ip = str(payload.get("robot_ip") or "").strip()
             if not ip:
-                known_ips = {r.get("ip") for r in _ROBOT_REGISTRY}
+                with _ROBOTS_LOCK:
+                    known_ips = set(_ROBOTS.keys())
                 ip = caller_ip if (caller_ip and caller_ip != "127.0.0.1" and caller_ip in known_ips) else (_LAST_ROBOT_IP or "")
             _, active_w, active_h = get_robot_stream_target(ip)
             res = map_navigator.start_map(
