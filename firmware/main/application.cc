@@ -1603,12 +1603,17 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
                     safe_del(oled_time_cur_label_);
                     safe_del(oled_time_dur_label_);
 
-                    // Row 1 (y=0..15): Crisp ASCII song title marquee (smooth readable scroll)
+                    // Row 1 (y=0..15): Crisp ASCII song title marquee (zero scrollbar/border/underline)
                     oled_last_title_ = format_oled_title();
                     oled_title_label_ = lv_label_create(lv_screen_active());
-                    lv_obj_set_pos(oled_title_label_, 2, 0);
-                    lv_obj_set_size(oled_title_label_, oled->width() - 4, title_h);
+                    lv_obj_remove_style_all(oled_title_label_);
+                    lv_obj_set_scrollbar_mode(oled_title_label_, LV_SCROLLBAR_MODE_OFF);
+                    lv_obj_set_pos(oled_title_label_, 0, 0);
+                    lv_obj_set_size(oled_title_label_, oled->width(), title_h);
                     lv_obj_set_style_text_font(oled_title_label_, &lv_font_montserrat_14, 0);
+                    lv_obj_set_style_text_decor(oled_title_label_, LV_TEXT_DECOR_NONE, 0);
+                    lv_obj_set_style_border_width(oled_title_label_, 0, 0);
+                    lv_obj_set_style_outline_width(oled_title_label_, 0, 0);
                     lv_label_set_long_mode(oled_title_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);
                     lv_obj_set_style_text_align(oled_title_label_, LV_TEXT_ALIGN_LEFT, 0);
                     static lv_anim_t title_anim;
