@@ -174,7 +174,12 @@ def get_offline_status(*, net_probe=check_internet, llm_probe=detect_local_llm) 
     net_ok = bool(net_probe())
     eff_offline = should_use_offline(cfg, net_probe=lambda: net_ok)
     llm_ok, llm_url = llm_probe(cfg.get("local_llm_url", ""))
-    has_tts = bool(shutil.which("piper") or shutil.which("termux-tts-speak"))
+    try:
+        import offline_voice
+        vs = offline_voice.get_offline_voice_status()
+    except Exception:
+        vs = {}
+    has_tts = bool(vs.get("piper_neural_ready") or vs.get("android_tts_ready") or shutil.which("termux-tts-speak"))
     return {
         "ok": True,
         "mode": cfg["mode"],
@@ -185,6 +190,8 @@ def get_offline_status(*, net_probe=check_internet, llm_probe=detect_local_llm) 
         "local_llm_model": cfg.get("local_llm_model", "qwen2.5:1.5b"),
         "cached_songs": count_cached_songs(),
         "offline_tts_ready": has_tts,
+        "piper_neural_ready": bool(vs.get("piper_neural_ready", False)),
+        "offline_stt_ready": bool(vs.get("offline_stt_ready", False)),
     }
 
 
@@ -379,7 +386,14 @@ def query_local_llm(prompt: str, *, cfg: dict[str, Any] | None = None, timeout: 
 
 
 def speak_offline(text: str) -> bool:
-    """Speak Vietnamese text 100% offline via Android TTS (`termux-tts-speak`)."""
+    """Speak Vietnamese text 100% offline (Piper Neural TTS -> fallback Android termux-tts-speak)."""
+    try:
+        import offline_voice
+        ok, _ = offline_voice.speak_vietnamese_offline(text)
+        if ok:
+            return True
+    except Exception:
+        pass
     clean = str(text or "").strip()[:400]
     if not clean:
         return False

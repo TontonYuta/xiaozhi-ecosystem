@@ -2660,6 +2660,25 @@ class MusicHandler(BaseHTTPRequestHandler):
             )
             self._send_json(res, 200)
             return
+        if path == "/api/offline/tts":
+            import offline_voice
+            body = self._read_json_body()
+            txt = str(body.get("text") or "").strip()
+            if body.get("play"):
+                ok, eng = offline_voice.speak_vietnamese_offline(txt)
+                self._send_json({"ok": ok, "engine": eng, "message": f"Đã đọc offline ({eng})." if ok else eng}, 200 if ok else 400)
+                return
+            ok, data, eng = offline_voice.synthesize_vietnamese_wav(txt)
+            if not ok or not isinstance(data, (bytes, bytearray)):
+                self._send_json({"ok": False, "engine": eng, "error": str(data)}, 400)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav")
+            self.send_header("X-TTS-Engine", eng)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if path == "/api/mcp_config":
             import mcp_config
             payload = self._read_json_body()
@@ -2766,6 +2785,11 @@ class MusicHandler(BaseHTTPRequestHandler):
         if path == "/api/offline/status":
             import offline_brain
             self._send_json(offline_brain.get_offline_status(), 200)
+            return
+
+        if path == "/api/offline/voice_status":
+            import offline_voice
+            self._send_json(offline_voice.get_offline_voice_status(), 200)
             return
 
         if path == "/api/vision/last.jpg":
