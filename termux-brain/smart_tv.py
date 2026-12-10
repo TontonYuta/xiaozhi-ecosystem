@@ -24,15 +24,20 @@ import urllib.request
 from typing import Any
 
 import ir_remote
+from tv_drivers import flipper_ir, lg_webos, samsung_ws
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 TV_PREFS_PATH = os.path.join(BASE_DIR, "tv_prefs.json")
 
 _YT_ID_RE = re.compile(r"(?:v=|youtu\.be/|shorts/|embed/)([A-Za-z0-9_-]{11})")
 
-# Standard DIAL app names + Android TV package names
+# Standard DIAL app names + Android TV / Mod TV package names (SmartTube, TizenTube, webosbrew)
 SMART_TV_APPS: dict[str, dict[str, str]] = {
     "youtube": {"label": "YouTube", "dial": "YouTube", "pkg": "com.google.android.youtube.tv"},
+    "smarttube": {"label": "SmartTube (YouTube Mod)", "dial": "YouTube", "pkg": "com.teamsmart.videomanager.tv"},
+    "smarttubenext": {"label": "SmartTube (YouTube Mod)", "dial": "YouTube", "pkg": "com.teamsmart.videomanager.tv"},
+    "tizentube": {"label": "TizenTube (Samsung Mod)", "dial": "YouTube", "pkg": "com.teamsmart.videomanager.tv"},
+    "homebrew": {"label": "LG Homebrew", "dial": "Homebrew", "pkg": "org.webosbrew.hbchannel"},
     "netflix": {"label": "Netflix", "dial": "Netflix", "pkg": "com.netflix.ninja"},
     "spotify": {"label": "Spotify", "dial": "Spotify", "pkg": "com.spotify.tv.android"},
     "fptplay": {"label": "FPT Play", "dial": "FPTPlay", "pkg": "com.fptplay.activity"},
@@ -87,10 +92,14 @@ TV_ACTION_ALIASES: dict[str, str] = {
 def load_tv_prefs() -> dict[str, Any]:
     default: dict[str, Any] = {
         "tv_ip": "",
+        "tv_mac": "",
         "tv_name": "",
         "tv_brand": ir_remote.load_ir_prefs().get("tv_brand", "samsung"),
         "dial_apps_url": "",
         "adb_enabled": False,
+        "prefer_smarttube": True,
+        "samsung_token": "",
+        "lg_client_key": "",
         "discovered": [],
     }
     try:
@@ -300,12 +309,15 @@ def get_tv_status(ir_runner=ir_remote.run_ir_cmd) -> dict[str, Any]:
     return {
         "ok": True,
         "tv_ip": prefs.get("tv_ip", ""),
+        "tv_mac": prefs.get("tv_mac", ""),
         "tv_name": prefs.get("tv_name", ""),
         "tv_brand": prefs.get("tv_brand") or ir_st.get("tv_brand", "samsung"),
         "dial_ready": bool(prefs.get("dial_apps_url")),
         "adb_enabled": bool(prefs.get("adb_enabled", False)),
+        "prefer_smarttube": bool(prefs.get("prefer_smarttube", True)),
         "has_ir": bool(ir_st.get("has_ir", False)),
         "discovered": prefs.get("discovered", []),
+        "custom_ir": flipper_ir.list_custom_ir_files(),
         "supported_apps": sorted({v["label"] for v in SMART_TV_APPS.values()}),
         "supported_brands": list(ir_remote.TV_BRANDS),
     }
@@ -335,18 +347,81 @@ def tv_control(
     dial_sender=_dial_launch_app,
     adb_runner=_run_adb,
     ir_runner=ir_remote.run_ir_cmd,
+    samsung_key_fn=samsung_ws.send_key,
+    samsung_app_fn=samsung_ws.launch_app_rest,
+    lg_cmd_fn=lg_webos.send_command,
+    wol_fn=samsung_ws.send_wol,
 ) -> dict[str, Any]:
-    """Unified Smart TV + IR Hybrid controller for Voice MCP & Companion App."""
+    """Unified Smart TV (DIAL + Samsung WS + LG webOS + Android TV/SmartTube) + Flipper/IR Hybrid."""
     prefs = load_tv_prefs()
     action = str(arguments.get("action") or "").strip().lower()
     query = str(arguments.get("query") or arguments.get("target") or "").strip()
     brand = str(arguments.get("brand") or "").strip().lower()
     tv_ip = str(arguments.get("tv_ip") or "").strip()
+    tv_mac = str(arguments.get("tv_mac") or "").strip()
 
     if brand and brand in ir_remote.TV_BRANDS:
         prefs["tv_brand"] = brand
         save_tv_prefs(prefs)
         ir_remote.ir_control({"device": "tv", "action": "set_brand", "brand": brand}, runner=ir_runner)
+
+    if action == "list_custom_ir":
+        files = flipper_ir.list_custom_ir_files()
+        if not files:
+            return {"ok": True, "files": [], "message": "Chưa có file Flipper .ir nào trong thư mục ir_custom/."}
+        summary = "; ".join(f"{f['file']} ({len(f['buttons'])} nút)" for f in files)
+        return {"ok": True, "files": files, "message": f"Các file Flipper IR sẵn có: {summary}."}
+
+    if action == "custom_ir":
+        dev_file = str(arguments.get("device_file") or arguments.get("brand") or "").strip()
+        btn_name = str(arguments.get("button") or query or "").strip()
+        if not dev_file or not btn_name:
+            return {"ok": False, "message": "Thiếu tên file thiết bị (device_file) hoặc tên nút (button) cho Flipper IR."}
+        return flipper_ir.transmit_custom_ir(dev_file, btn_name, runner=ir_runner)
+
+    if action == "wol":
+        mac = tv_mac or prefs.get("tv_mac", "")
+        if not mac:
+            return {"ok": False, "message": "Chưa có địa chỉ MAC của TV để gửi Wake-on-LAN (lưu bằng action=set_tv kèm tv_mac)."}
+        ok_w, err_w = wol_fn(mac)
+        return {"ok": ok_w, "via": "wol", "message": f"Đã gửi tín hiệu Wake-on-LAN bật TV ({mac})." if ok_w else f"Lỗi Wake-on-LAN: {err_w}"}
+
+    if action == "notify":
+        msg_txt = query or str(arguments.get("message") or "").strip()
+        if not msg_txt:
+            return {"ok": False, "message": "Thiếu nội dung thông báo cần hiện lên màn hình TV."}
+        prefs = _ensure_smart_tv_prefs(prefs, discover_fn=discover_fn)
+        if prefs.get("tv_ip") and (prefs.get("tv_brand") == "lg"):
+            ok_lg, err_lg, new_key = lg_cmd_fn(prefs["tv_ip"], "notify", value=msg_txt, client_key=prefs.get("lg_client_key", ""))
+            if new_key and new_key != prefs.get("lg_client_key"):
+                prefs["lg_client_key"] = new_key
+                save_tv_prefs(prefs)
+            if ok_lg:
+                return {"ok": True, "via": "lg_webos", "message": f"Đã hiện thông báo lên màn hình TV LG: '{msg_txt[:80]}'."}
+            return {"ok": False, "message": f"Không gửi được thông báo lên TV LG: {err_lg}"}
+        return {"ok": False, "message": "Tính năng bắn thông báo pop-up lên màn hình TV hiện hỗ trợ TV LG webOS."}
+
+    if action == "set_volume":
+        raw_v = arguments.get("volume") if arguments.get("volume") is not None else (arguments.get("value") or query)
+        try:
+            vol = max(0, min(100, int(float(str(raw_v).replace("%", "")))))
+        except Exception:
+            return {"ok": False, "message": "Mức âm lượng TV không hợp lệ (nhập 0 đến 100)."}
+        prefs = _ensure_smart_tv_prefs(prefs, discover_fn=discover_fn)
+        if prefs.get("tv_ip") and prefs.get("tv_brand") == "lg":
+            ok_lg, err_lg, new_key = lg_cmd_fn(prefs["tv_ip"], "set_volume", value=vol, client_key=prefs.get("lg_client_key", ""))
+            if new_key and new_key != prefs.get("lg_client_key"):
+                prefs["lg_client_key"] = new_key
+                save_tv_prefs(prefs)
+            if ok_lg:
+                return {"ok": True, "via": "lg_webos", "message": f"Đã đặt âm lượng TV LG thành {vol}%."}
+        if prefs.get("tv_ip") and prefs.get("adb_enabled"):
+            # Android TV media stream volume (typically 0..15)
+            lvl = max(0, min(15, round(vol * 15 / 100)))
+            ok_adb, _ = adb_runner(prefs["tv_ip"], ["shell", "cmd", "media_session", "volume", "--stream", "3", "--set", str(lvl)])
+            if ok_adb:
+                return {"ok": True, "via": "adb", "message": f"Đã đặt âm lượng Android TV thành {vol}%."}
+        return {"ok": False, "message": "Đặt chính xác % âm lượng yêu cầu LG webOS hoặc Android TV (ADB). Với TV khác hãy dùng tăng/giảm tiếng (vol_up/vol_down)."}
 
     if action == "discover":
         found = discover_fn(timeout=2.2)
@@ -373,35 +448,53 @@ def tv_control(
         if tv_ip:
             prefs["tv_ip"] = tv_ip
             prefs["tv_name"] = query or tv_ip
+        if tv_mac:
+            prefs["tv_mac"] = tv_mac
         if arguments.get("adb_enabled") is not None:
             prefs["adb_enabled"] = bool(arguments["adb_enabled"])
+        if arguments.get("prefer_smarttube") is not None:
+            prefs["prefer_smarttube"] = bool(arguments["prefer_smarttube"])
         save_tv_prefs(prefs)
         return {"ok": True, "message": f"Đã lưu cấu hình TV: {prefs.get('tv_name') or prefs.get('tv_brand', '').upper()} ({prefs.get('tv_ip') or 'IR'}).", "prefs": prefs}
 
-    if action in ("play_youtube", "youtube"):
+    if action in ("play_youtube", "youtube", "play_smarttube", "smarttube"):
+        use_smarttube = action in ("play_smarttube", "smarttube") or bool(prefs.get("prefer_smarttube", True))
         if not query:
-            # Just open YouTube app
             return tv_control(
-                {"action": "open_app", "target": "youtube", "brand": brand},
+                {"action": "open_app", "target": "smarttube" if action in ("play_smarttube", "smarttube") else "youtube", "brand": brand},
                 discover_fn=discover_fn,
                 yt_resolver=yt_resolver,
                 dial_sender=dial_sender,
                 adb_runner=adb_runner,
                 ir_runner=ir_runner,
+                samsung_key_fn=samsung_key_fn,
+                samsung_app_fn=samsung_app_fn,
+                lg_cmd_fn=lg_cmd_fn,
+                wol_fn=wol_fn,
             )
         prefs = _ensure_smart_tv_prefs(prefs, discover_fn=discover_fn)
         vid, title = yt_resolver(query)
         if not vid:
             return {"ok": False, "message": f"Không tìm thấy video YouTube phù hợp cho '{query}'."}
 
-        # 1) Try DIAL (works on Samsung, LG, Sony, TCL, Xiaomi, Android TV without PIN!)
+        # 1) If Android TV ADB is ready and SmartTube is preferred, launch SmartTube directly (ad-free!)
+        if prefs.get("tv_ip") and use_smarttube and (prefs.get("adb_enabled") or action in ("play_smarttube", "smarttube")):
+            for st_pkg in ("com.teamsmart.videomanager.tv", "com.liskovsoft.smarttubetv.beta"):
+                ok_st, _ = adb_runner(
+                    prefs["tv_ip"],
+                    ["shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", f"https://www.youtube.com/watch?v={vid}", "-p", st_pkg],
+                )
+                if ok_st:
+                    return {"ok": True, "video_id": vid, "title": title, "via": "smarttube_adb", "message": f"Đã mở SmartTube (không quảng cáo) phát '{title}' trên TV ({prefs['tv_ip']})."}
+
+        # 2) Try DIAL (works on Samsung, LG, Sony, TCL, Xiaomi, Android TV, SmartTube DIAL without PIN!)
         dial_url = prefs.get("dial_apps_url", "")
         if dial_url:
-            ok, err = dial_sender(dial_url, "YouTube", f"v={vid}")
+            ok, _ = dial_sender(dial_url, "YouTube", f"v={vid}")
             if ok:
                 return {"ok": True, "video_id": vid, "title": title, "via": "dial", "message": f"Đã mở YouTube phát '{title}' trên {prefs.get('tv_name') or 'Smart TV'}."}
 
-        # 2) Try Android TV ADB over Wi-Fi
+        # 3) Try Android TV ADB stock YouTube fallback
         if prefs.get("tv_ip"):
             ok_adb, _ = adb_runner(
                 prefs["tv_ip"],
@@ -416,7 +509,7 @@ def tv_control(
             "title": title,
             "message": (
                 f"Đã tìm thấy video '{title}' nhưng chưa kết nối được Smart TV qua Wi-Fi. "
-                "Hãy đảm bảo Smart TV đang bật cùng mạng Wi-Fi với Mi 10S rồi bấm 'Quét Smart TV' trong Tab 3."
+                "Hãy đảm bảo Smart TV đang bật cùng mạng Wi-Fi với Mi 10S rồi bấm 'Quét Smart TV' trong Tab Thiết bị."
             ),
         }
 
@@ -427,15 +520,31 @@ def tv_control(
             for k, v in SMART_TV_APPS.items():
                 if k in app_key:
                     app_info = v
+                    app_key = k
                     break
         if not app_info:
             avail = ", ".join(sorted({v["label"] for v in SMART_TV_APPS.values()}))
             return {"ok": False, "message": f"Chưa hỗ trợ mở ứng dụng '{query}' trên TV. Hỗ trợ: {avail}."}
         prefs = _ensure_smart_tv_prefs(prefs, discover_fn=discover_fn)
+        # 1) LG webOS SSAP launcher
+        if prefs.get("tv_ip") and prefs.get("tv_brand") == "lg":
+            ok_lg, _, new_key = lg_cmd_fn(prefs["tv_ip"], "open_app", value=app_key, client_key=prefs.get("lg_client_key", ""))
+            if new_key and new_key != prefs.get("lg_client_key"):
+                prefs["lg_client_key"] = new_key
+                save_tv_prefs(prefs)
+            if ok_lg:
+                return {"ok": True, "via": "lg_webos", "message": f"Đã mở {app_info['label']} trên TV LG."}
+        # 2) Samsung Tizen REST launcher (supports TizenTube/TizenBrew!)
+        if prefs.get("tv_ip") and prefs.get("tv_brand") == "samsung":
+            ok_ss, _ = samsung_app_fn(prefs["tv_ip"], app_key)
+            if ok_ss:
+                return {"ok": True, "via": "samsung_rest", "message": f"Đã mở {app_info['label']} trên TV Samsung."}
+        # 3) Universal DIAL launcher
         if prefs.get("dial_apps_url"):
             ok, _ = dial_sender(prefs["dial_apps_url"], app_info["dial"], "")
             if ok:
                 return {"ok": True, "via": "dial", "message": f"Đã mở {app_info['label']} trên {prefs.get('tv_name') or 'Smart TV'}."}
+        # 4) Android TV ADB launcher
         if prefs.get("tv_ip"):
             ok_adb, _ = adb_runner(
                 prefs["tv_ip"],
@@ -452,7 +561,27 @@ def tv_control(
     act_key = TV_ACTION_ALIASES.get(action, action)
     repeat = max(1, min(10, int(arguments.get("repeat") or 1)))
 
-    # 1) Try ADB keyevent if user enabled ADB on Android TV
+    # 1) LG webOS SSAP WebSocket (if LG TV IP known)
+    if prefs.get("tv_ip") and prefs.get("tv_brand") == "lg" and act_key in ("vol_up", "vol_down", "mute", "power", "ch_up", "ch_down", "play_pause"):
+        ok_lg, _, new_key = lg_cmd_fn(prefs["tv_ip"], act_key, client_key=prefs.get("lg_client_key", ""))
+        if new_key and new_key != prefs.get("lg_client_key"):
+            prefs["lg_client_key"] = new_key
+            save_tv_prefs(prefs)
+        if ok_lg:
+            lbl = ir_remote.TV_LABELS_VI.get(act_key, act_key)
+            return {"ok": True, "via": "lg_webos", "message": f"Đã gửi lệnh {lbl} tới TV LG qua Wi-Fi."}
+
+    # 2) Samsung Tizen WebSocket (if Samsung TV IP known)
+    if prefs.get("tv_ip") and prefs.get("tv_brand") == "samsung" and act_key in samsung_ws.SAMSUNG_KEY_MAP:
+        ok_ss, _, new_tok = samsung_key_fn(prefs["tv_ip"], act_key, token=prefs.get("samsung_token", ""), repeat=repeat)
+        if new_tok and new_tok != prefs.get("samsung_token"):
+            prefs["samsung_token"] = new_tok
+            save_tv_prefs(prefs)
+        if ok_ss:
+            lbl = ir_remote.TV_LABELS_VI.get(act_key, act_key)
+            return {"ok": True, "via": "samsung_ws", "message": f"Đã gửi lệnh {lbl} tới TV Samsung qua Wi-Fi."}
+
+    # 3) Android TV ADB keyevent (if ADB enabled)
     if prefs.get("adb_enabled") and prefs.get("tv_ip") and act_key in ADB_KEYEVENTS:
         code = str(ADB_KEYEVENTS[act_key])
         ok_all = True
@@ -465,7 +594,7 @@ def tv_control(
             lbl = ir_remote.TV_LABELS_VI.get(act_key, act_key)
             return {"ok": True, "via": "adb", "message": f"Đã gửi lệnh {lbl} tới Smart TV ({prefs.get('tv_name') or prefs['tv_ip']})."}
 
-    # 2) Seamless IR Blaster fallback (works on EVERY TV even when turned off!)
+    # 4) Seamless IR Blaster fallback (works on EVERY TV even when turned off!)
     if act_key in ir_remote.TV_CODES.get(prefs.get("tv_brand") or "samsung", {}):
         res = ir_remote.ir_control(
             {"device": "tv", "brand": prefs.get("tv_brand"), "action": act_key, "repeat": min(5, repeat)},

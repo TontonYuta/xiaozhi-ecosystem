@@ -204,24 +204,28 @@ TOOLS = [
     {
         "name": "tv_control",
         "description": (
-            "Điều khiển Smart TV & TV thường bằng giọng nói (kết hợp Wi-Fi DIAL/ADB + hồng ngoại IR Mi 10S): "
-            "mở video YouTube theo yêu cầu giọng nói trên TV (play_youtube: query=tên bài hát/video), "
-            "mở ứng dụng trên TV như YouTube/Netflix/FPT Play/VTVgo/Spotify/VieON (open_app), "
-            "tự tìm Smart TV trên Wi-Fi (discover), bật/tắt nguồn (power), tăng/giảm/tắt tiếng (vol_up/vol_down/mute), "
-            "chuyển kênh (ch_up/ch_down), phát/tạm dừng (play_pause), chuyển bài (next/previous), "
-            "điều hướng Home/Back/OK/Lên/Xuống/Trái/Phải/HDMI."
+            "Điều khiển Smart TV & TV Mod bằng giọng nói (hỗ trợ đa giao thức: DIAL + Samsung Tizen WS + LG webOS SSAP + Android TV/SmartTube + Wake-on-LAN + Flipper .ir + Hồng ngoại IR): "
+            "phát video YouTube hoặc SmartTube không quảng cáo theo tên giọng nói (play_youtube / play_smarttube), "
+            "mở app TV (open_app: youtube, smarttube, tizentube, homebrew, netflix, fptplay, vtvgo, spotify, vieon), "
+            "đặt chính xác % âm lượng 0-100 trên LG/Android TV (set_volume), bắn thông báo pop-up lên TV LG (notify), "
+            "bật TV qua mạng (wol), phát nút từ file Flipper-IRDB tùy chỉnh (custom_ir / list_custom_ir), "
+            "tự tìm Smart TV trên Wi-Fi (discover), bật/tắt nguồn (power), tăng/giảm/tắt tiếng, chuyển kênh, phát/tạm dừng, điều hướng."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
-                    "description": "play_youtube, open_app, discover, set_tv, power, vol_up, vol_down, mute, ch_up, ch_down, play_pause, next, previous, home, back, ok, up, down, left, right, menu, source.",
+                    "description": "play_youtube, play_smarttube, open_app, set_volume, notify, wol, custom_ir, list_custom_ir, discover, set_tv, power, vol_up, vol_down, mute, ch_up, ch_down, play_pause, next, previous, home, back, ok, up, down, left, right, menu, source.",
                 },
-                "query": {"type": "string", "description": "Tên video YouTube cần phát hoặc tên app TV (youtube, netflix, fptplay, vtvgo, spotify, vieon)."},
+                "query": {"type": "string", "description": "Tên video YouTube, tên app TV, hoặc nội dung thông báo TV."},
                 "brand": {"type": "string", "description": "Hãng TV (samsung, lg, sony, tcl, xiaomi, panasonic, casper, sharp, toshiba, hisense)."},
+                "volume": {"type": "integer", "description": "Mức âm lượng chính xác 0-100 (khi action=set_volume)."},
                 "repeat": {"type": "integer", "description": "Số lần bấm lặp (1-10, VD tăng tiếng 3 nấc)."},
                 "tv_ip": {"type": "string", "description": "IP Smart TV nếu nhập tay (khi action=set_tv)."},
+                "tv_mac": {"type": "string", "description": "Địa chỉ MAC của TV để bật qua Wake-on-LAN."},
+                "device_file": {"type": "string", "description": "Tên file .ir trong thư mục ir_custom/ (khi action=custom_ir)."},
+                "button": {"type": "string", "description": "Tên nút trong file Flipper .ir (khi action=custom_ir)."},
             },
             "required": ["action"],
         },
