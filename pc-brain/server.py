@@ -174,6 +174,7 @@ class PcBrainHandler(BaseHTTPRequestHandler):
 
 def main() -> None:
     threading.Thread(target=_udp_discovery_loop, args=(CFG,), daemon=True).start()
+    threading.Thread(target=tts_engine.prewarm_vieneu, daemon=True).start()
     st = build_status(CFG)
     hw = st["hardware"]
     print(

@@ -194,54 +194,93 @@ def _synthesize_voice_mp3(
     return _synthesize_piper_mp3(spoken, out_mp3)
 
 
-def test_voice_preview(text: str = "") -> tuple[bool, str]:
-    """Play a short test sample of the currently selected robot voice."""
+_PREVIEW_PROC: subprocess.Popen | None = None
+_LAST_PREVIEW_FILE: str = ""
+
+
+def _stop_prev_preview() -> None:
+    global _PREVIEW_PROC
+    if _PREVIEW_PROC is not None and _PREVIEW_PROC.poll() is None:
+        try:
+            _PREVIEW_PROC.terminate()
+        except Exception:
+            pass
+    _PREVIEW_PROC = None
+
+
+def get_voice_preview_file() -> tuple[str, str]:
+    """Return (file_path, mime_type) of the latest synthesized voice preview."""
+    if _LAST_PREVIEW_FILE and os.path.isfile(_LAST_PREVIEW_FILE):
+        mime = "audio/wav" if _LAST_PREVIEW_FILE.endswith(".wav") else "audio/mpeg"
+        return _LAST_PREVIEW_FILE, mime
+    return "", ""
+
+
+def test_voice_preview(text: str = "", *, play_local: bool = True) -> tuple[bool, str]:
+    """Synthesize preview audio (for browser <audio> AND optional Mi 10S speaker playback)."""
+    global _PREVIEW_PROC, _LAST_PREVIEW_FILE
+    import shutil
+    import tempfile
+
     vcfg = load_voice_config()
     chosen = str(vcfg["voice"])
     sample = text.strip() or (
-        "Hello, I am your Xiaozhi AI robot assistant."
+        "Hello, I am your Xiaozhi assistant."
         if chosen.startswith("en-")
-        else "Xin chào, tôi là trợ lý robot Xiaozhi, giọng nói mới đã sẵn sàng."
+        else "Xin chào, tôi là trợ lý Xiaozhi."
     )
+    preview_dir = os.path.dirname(VOICE_CONFIG_PATH) or tempfile.gettempdir()
+    os.makedirs(preview_dir, exist_ok=True)
+
+    def _play_file_locally(path: str) -> None:
+        global _PREVIEW_PROC
+        if not play_local:
+            return
+        _stop_prev_preview()
+        player = shutil.which("mpv") or shutil.which("play-audio") or shutil.which("aplay")
+        if player:
+            cmd = [player, "--no-video", "--really-quiet", path] if "mpv" in player else [player, path]
+            _PREVIEW_PROC = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
     if chosen.startswith("android:"):
-        import shutil
+        _LAST_PREVIEW_FILE = ""
         if shutil.which("termux-tts-speak"):
             subprocess.Popen(["termux-tts-speak", "-l", "vi", sample], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return True, f"Đang phát thử giọng {chosen} trên Mi 10S."
         return False, "Thiếu termux-tts-speak trên Mi 10S."
+
     if chosen.startswith("vieneu:"):
         import offline_voice
-        import shutil
-        import tempfile
         v_name = chosen.split(":", 1)[1].strip() or "Hải Đăng"
         ok, wav_data, eng = offline_voice.synthesize_vieneu_wav(sample, voice=v_name)
         if not ok or not isinstance(wav_data, (bytes, bytearray)):
             return False, f"Lỗi tổng hợp giọng VieNeu ({v_name}): {wav_data}"
-        player = shutil.which("mpv") or shutil.which("play-audio") or shutil.which("aplay")
-        if player:
-            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
-                tf.write(wav_data)
-                wav_path = tf.name
-            cmd = [player, "--no-video", "--really-quiet", wav_path] if "mpv" in player else [player, wav_path]
-            subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        return True, f"Đang phát thử giọng VieNeu — {v_name} ({eng})."
+        wav_path = os.path.join(preview_dir, "voice_preview.wav")
+        with open(wav_path, "wb") as f:
+            f.write(wav_data)
+        _LAST_PREVIEW_FILE = wav_path
+        _play_file_locally(wav_path)
+        return True, f"Đang phát giọng VieNeu — {v_name} ({eng})."
+
     if chosen.startswith("piper:"):
         import offline_voice
-        ok, eng = offline_voice.speak_vietnamese_offline(sample)
-        return ok, (f"Đang phát thử giọng Piper Neural Offline ({eng})." if ok else f"Lỗi phát thử Piper: {eng}")
-    import shutil
-    import tempfile
-    with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tf:
-        tmp_mp3 = tf.name
-    ok = _synthesize_voice_mp3(sample, tmp_mp3, voice=chosen, prefix="")
+        ok, wav_data, eng = offline_voice.synthesize_vietnamese_wav(sample)
+        if not ok or not isinstance(wav_data, (bytes, bytearray)):
+            return False, f"Lỗi phát thử Piper: {wav_data}"
+        wav_path = os.path.join(preview_dir, "voice_preview.wav")
+        with open(wav_path, "wb") as f:
+            f.write(wav_data)
+        _LAST_PREVIEW_FILE = wav_path
+        _play_file_locally(wav_path)
+        return True, f"Đang phát giọng Piper Neural ({eng})."
+
+    mp3_path = os.path.join(preview_dir, "voice_preview.mp3")
+    ok = _synthesize_voice_mp3(sample, mp3_path, voice=chosen, prefix="")
     if not ok:
         return False, f"Không tổng hợp được giọng thử {chosen}."
-    player = shutil.which("mpv") or shutil.which("play-audio")
-    if player:
-        cmd = [player, "--no-video", "--really-quiet", tmp_mp3] if "mpv" in player else [player, tmp_mp3]
-        subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        return True, f"Đang phát thử giọng {chosen}."
-    return True, f"Đã tổng hợp xong giọng {chosen}."
+    _LAST_PREVIEW_FILE = mp3_path
+    _play_file_locally(mp3_path)
+    return True, f"Đang phát giọng {chosen}."
 
 
 def build_reminder_mp3(

@@ -2688,8 +2688,11 @@ class MusicHandler(BaseHTTPRequestHandler):
         if path == "/api/voice/test":
             import reminder_tts
             body = self._read_json_body()
-            ok, msg = reminder_tts.test_voice_preview(str(body.get("text") or ""))
-            self._send_json({"ok": ok, "message": msg}, 200 if ok else 400)
+            client_audio = bool(body.get("client_audio"))
+            ok, msg = reminder_tts.test_voice_preview(str(body.get("text") or ""), play_local=not client_audio)
+            p_path, _ = reminder_tts.get_voice_preview_file()
+            audio_url = f"/api/voice/preview_audio?t={int(time.time() * 1000)}" if (ok and p_path) else ""
+            self._send_json({"ok": ok, "message": msg, "audio_url": audio_url}, 200 if ok else 400)
             return
         if path == "/api/mcp_config":
             import mcp_config
@@ -2807,6 +2810,22 @@ class MusicHandler(BaseHTTPRequestHandler):
         if path == "/api/voice/config":
             import reminder_tts
             self._send_json({"ok": True, **reminder_tts.load_voice_config()}, 200)
+            return
+
+        if path == "/api/voice/preview_audio":
+            import reminder_tts
+            p_path, mime = reminder_tts.get_voice_preview_file()
+            if p_path and os.path.isfile(p_path):
+                with open(p_path, "rb") as f:
+                    data = f.read()
+                self.send_response(200)
+                self.send_header("Content-Type", mime)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            else:
+                self._send_json({"ok": False, "error": "no preview audio"}, 404)
             return
 
         if path == "/api/vision/last.jpg":

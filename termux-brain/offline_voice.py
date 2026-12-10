@@ -216,7 +216,16 @@ def _discover_pc_brain_udp(timeout: float = 0.5) -> str:
     return ""
 
 
+_PC_BRAIN_CACHE: tuple[float, list[str]] = (0.0, [])
+_VIENEU_WAV_CACHE: dict[tuple[str, str], tuple[bytes, str]] = {}
+
+
 def _discover_pc_brain_tts_urls() -> list[str]:
+    global _PC_BRAIN_CACHE
+    import time
+    now = time.monotonic()
+    if _PC_BRAIN_CACHE[1] and (now - _PC_BRAIN_CACHE[0]) < 60.0:
+        return list(_PC_BRAIN_CACHE[1])
     urls: list[str] = []
     env_u = os.environ.get("PC_BRAIN_URL", "").strip().rstrip("/")
     if env_u:
@@ -231,24 +240,32 @@ def _discover_pc_brain_tts_urls() -> list[str]:
                 u = f"http://{p['ip']}:8890"
                 if u not in urls:
                     urls.append(u)
-        found = oled_proxy.discover_pc_agent(timeout=0.35)
-        if found:
-            u = f"http://{found[0]}:8890"
-            if u not in urls:
-                urls.append(u)
+        if not urls:
+            found = oled_proxy.discover_pc_agent(timeout=0.35)
+            if found:
+                u = f"http://{found[0]}:8890"
+                if u not in urls:
+                    urls.append(u)
     except Exception:
         pass
+    if urls:
+        _PC_BRAIN_CACHE = (now, list(urls))
     return urls
 
 
 def synthesize_vieneu_wav(text: str, voice: str = "Hải Đăng", *, pc_urls: list[str] | None = None) -> tuple[bool, bytes | str, str]:
     """Hybrid VieNeu-TTS (Cách B: PC Brain :8890 -> Cách A: Local vieneu on Mi 10S -> Piper fallback)."""
-    global _VIENEU_LOCAL_INST
+    global _VIENEU_LOCAL_INST, _PC_BRAIN_CACHE
     import urllib.request
 
     clean = str(text or "").strip()[:500]
     if not clean:
         return False, "Thiếu nội dung cần đọc.", "none"
+
+    cache_key = (str(voice or "Hải Đăng").strip(), clean)
+    if pc_urls is None and cache_key in _VIENEU_WAV_CACHE:
+        wav_cached, eng_cached = _VIENEU_WAV_CACHE[cache_key]
+        return True, wav_cached, eng_cached
 
     # 1) Cách B — Offload to PC Brain (:8890) if online (48kHz studio quality, keeps Mi 10S cool!)
     for base in (pc_urls if pc_urls is not None else _discover_pc_brain_tts_urls()):
@@ -262,8 +279,12 @@ def synthesize_vieneu_wav(text: str, voice: str = "Hải Đăng", *, pc_urls: li
             with urllib.request.urlopen(req, timeout=20.0) as r:
                 wav_data = r.read()
                 if r.status == 200 and len(wav_data) > 44:
+                    if len(_VIENEU_WAV_CACHE) >= 16:
+                        _VIENEU_WAV_CACHE.pop(next(iter(_VIENEU_WAV_CACHE)))
+                    _VIENEU_WAV_CACHE[cache_key] = (wav_data, "vieneu_pc")
                     return True, wav_data, "vieneu_pc"
         except Exception:
+            _PC_BRAIN_CACHE = (0.0, [])
             continue
 
     # 2) Cách A — Local `vieneu` directly on Mi 10S (100% portable offline!)

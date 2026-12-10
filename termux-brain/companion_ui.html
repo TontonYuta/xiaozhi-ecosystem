@@ -1431,7 +1431,7 @@
         <button type="button" id="vrate-norm" class="active" onclick="pickRobotRate('+0%')">Bình thường</button>
         <button type="button" id="vrate-fast" onclick="pickRobotRate('+15%')">Nhanh</button>
       </div>
-      <button type="button" class="btn sm primary full" onclick="testRobotVoice()">Nghe thử giọng đang chọn</button>
+      <button type="button" id="btn-voice-test" class="btn sm primary full" onclick="testRobotVoice()">Nghe thử giọng đang chọn</button>
     </div>
 
     <div class="card" id="mcp-card">
@@ -3270,12 +3270,37 @@ async function pickRobotRate(rate){
   } catch (e) { toast('Lỗi đổi tốc độ đọc'); }
 }
 
+let _voicePreviewAudio = null;
 async function testRobotVoice(){
-  toast('Đang phát thử giọng robot...');
+  const btn = document.getElementById('btn-voice-test');
+  if (btn && btn.disabled) return;
+  if (_voicePreviewAudio) { try { _voicePreviewAudio.pause(); _voicePreviewAudio.currentTime = 0; } catch(_){} }
+  if (btn) { btn.disabled = true; btn.textContent = 'Đang tạo giọng...'; }
+  const ctl = new AbortController();
+  const tid = setTimeout(() => ctl.abort(), 20000);
   try {
-    const d = await postJson('/api/voice/test', {});
-    toast((d && d.message) || 'Đã phát thử giọng');
-  } catch (e) { toast('Lỗi phát thử giọng'); }
+    const r = await fetch('/api/voice/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ client_audio: true }),
+      signal: ctl.signal,
+    });
+    const d = await r.json();
+    if (!d || !d.ok) { toast((d && d.message) || 'Lỗi phát thử giọng'); return; }
+    toast(d.message || 'Đang phát thử giọng');
+    if (d.audio_url) {
+      _voicePreviewAudio = new Audio(d.audio_url);
+      _voicePreviewAudio.play().catch(() => {
+        // Fallback: if browser blocks autoplay, trigger local Mi 10S speaker playback
+        postJson('/api/voice/test', { client_audio: false }).catch(()=>{});
+      });
+    }
+  } catch (e) {
+    toast(e && e.name === 'AbortError' ? 'Quá thời gian tạo giọng (PC Brain đang tải model)' : 'Lỗi phát thử giọng');
+  } finally {
+    clearTimeout(tid);
+    if (btn) { btn.disabled = false; btn.textContent = 'Nghe thử giọng đang chọn'; }
+  }
 }
 
 async function irSend(payload){
