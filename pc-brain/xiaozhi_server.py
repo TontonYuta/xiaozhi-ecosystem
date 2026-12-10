@@ -523,8 +523,11 @@ _STT_HALLUCINATIONS = (
     "ghiền mì gõ",
     "subscribe cho kênh",
     "đăng ký kênh",
-    "cảm ơn các bạn đã xem video",
-    "hẹn gặp lại các bạn trong những video",
+    "cảm ơn các bạn đã xem",
+    "hẹn gặp lại các bạn",
+    "xin chào tất cả các bạn",
+    "xin chào các bạn",
+    "cảm ơn các bạn đã theo dõi",
 )
 
 
@@ -568,10 +571,23 @@ def transcribe_pcm16k(pcm: np.ndarray) -> str:
         beam_size=1,
         vad_filter=False,
         condition_on_previous_text=False,
-        initial_prompt="Xin chào, hôm nay thời tiết Hà Nội thế nào, mở bài hát, kiểm tra pin.",
-        no_speech_threshold=0.7,
+        no_speech_threshold=0.55,
+        log_prob_threshold=-0.85,
+        compression_ratio_threshold=2.0,
     )
-    text = " ".join(s.text.strip() for s in segs if s.text.strip()).strip()
+    kept_parts: list[str] = []
+    for s in segs:
+        t = s.text.strip()
+        if not t:
+            continue
+        # Reject low-confidence Whisper hallucinations (gibberish on noise/clipping)
+        if getattr(s, "no_speech_prob", 0.0) > 0.65 or getattr(s, "avg_logprob", 0.0) < -1.05:
+            print(f"[Xiaozhi STT] Dropped low-conf seg (lp={getattr(s, 'avg_logprob', 0):.2f}, nsp={getattr(s, 'no_speech_prob', 0):.2f}): {t!r}", flush=True)
+            continue
+        kept_parts.append(t)
+        if len(kept_parts) >= 3:  # Cap runaway repetition loops
+            break
+    text = " ".join(kept_parts).strip()
     print(f"[Xiaozhi STT raw] rms={rms:.4f} peak={peak:.4f} text={text!r}", flush=True)
     low = text.lower()
     if any(h in low for h in _STT_HALLUCINATIONS):
@@ -663,6 +679,7 @@ async def handle_ws_client(ws: Any) -> None:
     session_id = uuid.uuid4().hex[:12]
     version = 1
     listening = False
+    ignore_audio_until = 0.0
     vad = _StreamingOpusVad()
     history: list[dict[str, str]] = []
     tts_task: asyncio.Task[None] | None = None
@@ -830,6 +847,7 @@ async def handle_ws_client(ws: Any) -> None:
             stop_ev.set()
             if tts_started:
                 await send_json({"type": "tts", "state": "stop"})
+                ignore_audio_until = time.monotonic() + 0.55  # 550ms post-TTS speaker echo guard
                 print(f"[Xiaozhi Stream Done] {time.perf_counter()-t0:.2f}s total | {frames_sent} Opus frames | Bot: {full_reply}", flush=True)
                 if full_reply:
                     history.append({"role": "user", "content": user_text_done or "(người dùng nói)"})
@@ -844,7 +862,7 @@ async def handle_ws_client(ws: Any) -> None:
     try:
         async for raw in ws:
             if isinstance(raw, bytes):
-                if not listening:
+                if not listening or time.monotonic() < ignore_audio_until:
                     continue
                 payload = unpack_binary_audio(raw, version)
                 triggered, pcm_snap = vad.feed(payload)
