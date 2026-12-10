@@ -1391,8 +1391,18 @@
     </div>
   </section>
 
-  <!-- TAB 5: CÀI ĐẶT (Chế độ Hybrid Offline + Chức năng phụ + Hệ thống) -->
+  <!-- TAB 5: CÀI ĐẶT (Thanh trạng thái đồng bộ + Chế độ Hybrid Offline + Giọng nói + Hệ thống) -->
   <section id="tab-sys" class="tab-panel">
+    <div id="eco-sync-strip" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;align-items:center">
+      <span class="badge" id="sync-pill-robot">Robot: Đang kiểm tra...</span>
+      <span class="badge" id="sync-pill-net">Mạng: ...</span>
+      <span class="badge" id="sync-pill-pc">PC Brain: ...</span>
+      <button type="button" class="badge" id="sync-pill-ram" onclick="optimizeMi10sRam()" style="cursor:pointer;border:none" title="Chạm để giải phóng RAM Mi 10S">RAM: ...</button>
+    </div>
+    <div id="robot-offline-banner" style="display:none;margin-bottom:10px;padding:10px 12px;border-radius:12px;background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.35);font-size:12.5px;align-items:center;justify-content:space-between;gap:8px">
+      <span>Robot đang <b>Offline</b> trên Wi-Fi — điều khiển trực tiếp tạm khóa.</span>
+      <button type="button" class="btn sm" onclick="rescanRobotsNow()">Quét lại</button>
+    </div>
     <div class="card" id="offline-hybrid-card">
       <div class="card-head">
         <h2 class="card-title"><span class="accent-dot cyan"></span>Chế độ Hybrid &amp; AI Offline</h2>
@@ -1421,8 +1431,11 @@
 
     <div class="card" id="voice-select-card">
       <div class="card-head">
-        <h2 class="card-title"><span class="accent-dot amber"></span>Giọng nói của Robot</h2>
+        <h2 class="card-title"><span class="accent-dot amber"></span><span id="voice-card-title">Giọng nói của Robot</span></h2>
         <span class="badge" id="voice-cur-badge">Hoài My</span>
+      </div>
+      <div id="voice-channel-banner" style="margin-bottom:8px;padding:7px 10px;border-radius:10px;background:var(--surface2);font-size:12px;line-height:1.4;color:var(--muted)">
+        Đang đồng bộ kênh hội thoại của robot...
       </div>
       <div class="chips" id="voice-chips-list" style="margin-bottom:8px">
         <button type="button" class="chip" data-voice="vieneu:Hải Đăng" onclick="pickRobotVoice('vieneu:Hải Đăng')">VieNeu — Hải Đăng</button>
@@ -3282,9 +3295,101 @@ async function toggleLocalVoiceServer(enabled){
     const d = await postJson('/api/voice/config', { local_voice_server: !!enabled });
     if (d && d.ok) {
       renderVoiceConfig(d);
+      syncEcosystemState();
       toast(enabled ? 'Đã BẬT chế độ Server Hải Đăng cục bộ' : 'Đã TẮT — dùng Xiaozhi Cloud mặc định');
     }
   } catch (e) { toast('Lỗi đổi chế độ server giọng nói'); }
+}
+
+function applySyncState(st){
+  if (!st || !st.ok) return;
+  const r = st.robot || {};
+  const v = st.voice || {};
+  const eco = st.ecosystem || {};
+  const ram = st.ram || {};
+
+  // 1) Ecosystem 4-pill real-time strip
+  const pRob = $('sync-pill-robot');
+  if (pRob) {
+    pRob.textContent = r.online ? `Robot: ${r.name || r.ip || 'Online'}` : 'Robot: Offline';
+    pRob.className = r.online ? 'badge ok' : 'badge warn';
+  }
+  const offBan = $('robot-offline-banner');
+  if (offBan) offBan.style.display = r.online ? 'none' : 'flex';
+  document.body.classList.toggle('robot-offline', !r.online);
+
+  const pNet = $('sync-pill-net');
+  if (pNet) {
+    pNet.textContent = eco.internet_online ? 'Mạng: Online' : 'Mạng: Offline';
+    pNet.className = eco.internet_online ? 'badge ok' : 'badge warn';
+  }
+  const pPc = $('sync-pill-pc');
+  if (pPc) {
+    pPc.textContent = eco.pc_brain_online ? 'PC Brain: Online' : 'PC Brain: Tắt';
+    pPc.className = eco.pc_brain_online ? 'badge ok' : 'badge';
+  }
+  const pRam = $('sync-pill-ram');
+  if (pRam && ram.total_mb) {
+    const gb = (ram.available_mb / 1024).toFixed(1);
+    pRam.textContent = `RAM: ${gb} GB trống`;
+    pRam.className = ram.available_mb < 900 ? 'badge warn' : 'badge ok';
+  }
+  const rDesc = $('ram-status-desc');
+  if (rDesc && ram.total_mb) {
+    rDesc.textContent = `Trống ${ram.available_mb} / ${ram.total_mb} MB (Server ${ram.server_rss_mb} MB)`;
+  }
+
+  // 2) Honest Voice Channel & Engine Sync
+  const vTitle = $('voice-card-title');
+  const vBan = $('voice-channel-banner');
+  const vBadge = $('voice-cur-badge');
+  const engLabel = v.effective_engine === 'vieneu_pc'
+    ? 'VieNeu PC'
+    : (v.effective_engine === 'piper_fallback' || v.effective_engine === 'piper_onnx')
+      ? 'Piper Offline'
+      : (v.effective_engine === 'edge_tts' ? 'Edge Online' : v.effective_engine || '');
+
+  if (v.robot_on_local_server) {
+    if (vTitle) vTitle.textContent = 'Giọng hội thoại trực tiếp (PC Local)';
+    if (vBan) {
+      vBan.style.borderLeft = '3px solid #10b981';
+      vBan.innerHTML = `<b style="color:#10b981">● Hội thoại trực tiếp: PC Local · ${v.local_active_voice || 'Hải Đăng'}</b><br>Đổi chip bên dưới sẽ đổi giọng nói trực tiếp của robot ngay lập tức.`;
+    }
+  } else {
+    if (vTitle) vTitle.textContent = 'Giọng Nhắc việc, Thông báo & AI Offline';
+    if (vBan) {
+      vBan.style.borderLeft = '3px solid #38bdf8';
+      vBan.innerHTML = `<b style="color:#38bdf8">● Hội thoại trực tiếp: Xiaozhi Cloud (xiaozhi.me)</b><br>Engine Mi 10S hiện tại: <b>${engLabel}</b>${v.local_server_online ? ' · PC Local đang chờ robot nối OTA' : ''}.`;
+    }
+  }
+  if (vBadge && v.label) {
+    vBadge.textContent = `${v.label}${engLabel ? ' · ' + engLabel : ''}`;
+    vBadge.className = v.effective_engine === 'vieneu_pc' || v.robot_on_local_server ? 'badge ok' : 'badge warn';
+  }
+  if ($('local-ota-url-txt') && v.local_ota_url) $('local-ota-url-txt').textContent = v.local_ota_url;
+}
+
+async function syncEcosystemState(){
+  if (document.hidden) return;
+  try {
+    const r = await fetch('/api/sync_state', { cache: 'no-store' });
+    if (r.ok) applySyncState(await r.json());
+  } catch (_) {}
+}
+
+async function rescanRobotsNow(){
+  toast('Đang quét lại robot trên Wi-Fi...');
+  try {
+    await fetch('/api/brain_status?scan=1', { cache: 'no-store' });
+    await syncEcosystemState();
+  } catch (_) {}
+}
+
+if (!window._ecoSyncStarted) {
+  window._ecoSyncStarted = true;
+  setTimeout(syncEcosystemState, 600);
+  setInterval(syncEcosystemState, 6000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) syncEcosystemState(); });
 }
 
 function copyLocalOtaUrl(){
@@ -3304,7 +3409,7 @@ async function loadVoiceConfig(){
 async function pickRobotVoice(voice){
   try {
     const d = await postJson('/api/voice/config', { voice });
-    if (d && d.ok) { renderVoiceConfig(d); toast(d.message || 'Đã đổi giọng robot'); }
+    if (d && d.ok) { renderVoiceConfig(d); syncEcosystemState(); toast(d.message || 'Đã đổi giọng robot'); }
   } catch (e) { toast('Lỗi đổi giọng robot'); }
 }
 
