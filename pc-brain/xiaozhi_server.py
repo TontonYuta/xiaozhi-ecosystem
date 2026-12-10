@@ -29,6 +29,7 @@ from typing import Any
 import av
 import numpy as np
 
+import local_tools
 import tts_engine
 
 
@@ -57,9 +58,9 @@ OTA_PORT = int(os.environ.get("XIAOZHI_OTA_PORT", "8003"))
 WS_PORT = int(os.environ.get("XIAOZHI_WS_PORT", "8000"))
 PUBLIC_URL = os.environ.get("XIAOZHI_PUBLIC_URL", "").strip().rstrip("/")
 OLLAMA_URL = os.environ.get("XIAOZHI_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
-OLLAMA_MODEL = os.environ.get("XIAOZHI_OLLAMA_MODEL", "qwen2.5:1.5b")
+OLLAMA_MODEL = os.environ.get("XIAOZHI_OLLAMA_MODEL", "qwen2.5:3b")
 TTS_VOICE = os.environ.get("XIAOZHI_TTS_VOICE", "Hải Đăng")
-WHISPER_MODEL = os.environ.get("XIAOZHI_WHISPER_MODEL", "base")
+WHISPER_MODEL = os.environ.get("XIAOZHI_WHISPER_MODEL", "small")
 
 SERVER_SR = 24000
 FRAME_MS = 60
@@ -75,6 +76,24 @@ _WHISPER_INST: Any = None
 _STATE_LOCK = threading.Lock()
 _ACTIVE_VOICE: str = TTS_VOICE
 _CONNECTED_CLIENTS: dict[str, dict[str, Any]] = {}
+_FILLER_OPUS_CACHE: dict[str, list[bytes]] = {}
+_FILLER_TEXT = "Để mình xem chút nhé."
+
+
+def prewarm_filler_opus() -> None:
+    """Pre-synthesize 0ms RAM-cached Opus filler frames for active voice (instant ack during tool calls)."""
+    try:
+        tts_engine.prewarm_vieneu()
+        with _STATE_LOCK:
+            v = _ACTIVE_VOICE
+        ok, wav = tts_engine.synthesize_vieneu_wav(_FILLER_TEXT, v)
+        if ok and isinstance(wav, (bytes, bytearray)):
+            frames = encode_wav_to_opus_frames(bytes(wav), SERVER_SR, FRAME_MS)
+            if frames:
+                _FILLER_OPUS_CACHE[v] = frames
+                print(f"[Xiaozhi Local] 0ms Filler Opus cached for '{v}' ({len(frames)} frames)", flush=True)
+    except Exception as exc:
+        print(f"[Xiaozhi Local] Filler cache skipped: {exc}", flush=True)
 
 
 def get_local_voice_status() -> dict[str, Any]:
@@ -378,15 +397,23 @@ def _pop_ready_clauses(buf: str, *, flush: bool = False) -> tuple[list[str], str
     return clauses, buf
 
 
-def iter_ollama_stream_clauses(history: list[dict[str, str]], user_text: str):
+def iter_ollama_stream_clauses(
+    history: list[dict[str, str]],
+    user_text: str,
+    *,
+    tool_context: str = "",
+):
     """Stream Vietnamese reply clauses directly from 100% local Ollama (`stream: true`)."""
-    msgs = [{"role": "system", "content": SYSTEM_PROMPT}] + history[-6:] + [{"role": "user", "content": user_text}]
+    sys_msg = SYSTEM_PROMPT
+    if tool_context:
+        sys_msg = f"{SYSTEM_PROMPT}\nDữ liệu thực tế vừa tra cứu (hãy tóm tắt tự nhiên 1-2 câu): {tool_context}"
+    msgs = [{"role": "system", "content": sys_msg}] + history[-6:] + [{"role": "user", "content": user_text}]
     payload = json.dumps({
         "model": OLLAMA_MODEL,
         "messages": msgs,
         "stream": True,
         "keep_alive": "30m",
-        "options": {"temperature": 0.4, "num_ctx": 512, "num_thread": 4, "num_predict": 70},
+        "options": {"temperature": 0.4, "num_ctx": 768 if tool_context else 512, "num_thread": 4, "num_predict": 80},
     }, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
         f"{OLLAMA_URL}/api/chat",
@@ -500,16 +527,25 @@ _STT_HALLUCINATIONS = (
 def transcribe_pcm16k(pcm: np.ndarray) -> str:
     if len(pcm) < 3200:  # < 0.2s
         return ""
-    rms = float(np.sqrt(np.mean(pcm * pcm)))
-    peak = float(np.max(np.abs(pcm)))
+    work, rms, peak = _normalize_pcm16k(pcm)
     if peak < 0.004:
         print(f"[Xiaozhi STT] Too quiet (rms={rms:.4f}, peak={peak:.4f}), skipping.", flush=True)
         return ""
-    # Auto-gain normalize quiet ESP32-S3 mic audio so Whisper hears it clearly
-    work = pcm
-    if peak < 0.65:
-        gain = min(18.0, 0.75 / max(peak, 1e-6))
-        work = np.clip(pcm * gain, -1.0, 1.0).astype(np.float32)
+    # Silero VAD ONNX (~6ms): reject fan/keyboard/room noise & trim tightly to speech
+    try:
+        from faster_whisper.vad import VadOptions, get_speech_timestamps
+        ts = get_speech_timestamps(
+            work,
+            VadOptions(threshold=0.30, min_speech_duration_ms=160, min_silence_duration_ms=300),
+        )
+        if not ts:
+            print(f"[Xiaozhi Silero VAD] Non-speech rejected (rms={rms:.4f}, peak={peak:.4f})", flush=True)
+            return ""
+        s0 = max(0, int(ts[0]["start"]) - 2400)
+        s1 = min(len(work), int(ts[-1]["end"]) + 2400)
+        work = work[s0:s1]
+    except Exception:
+        pass
     try:
         with wave.open("/tmp/last_domee_stt.wav", "wb") as wf:
             wf.setnchannels(1)
@@ -525,6 +561,7 @@ def transcribe_pcm16k(pcm: np.ndarray) -> str:
         beam_size=1,
         vad_filter=False,
         condition_on_previous_text=False,
+        initial_prompt="Xin chào, hôm nay thời tiết Hà Nội thế nào, mở bài hát, kiểm tra pin.",
         no_speech_threshold=0.7,
     )
     text = " ".join(s.text.strip() for s in segs if s.text.strip()).strip()
@@ -667,8 +704,18 @@ async def handle_ws_client(ws: Any) -> None:
             full_reply_parts: list[str] = []
             user_text_ref = ""
             enc = _StreamingOpusEncoder(SERVER_SR, FRAME_MS)
+
+            def _stream_tts_clause(clause_txt: str) -> None:
+                full_reply_parts.append(clause_txt)
+                loop.call_soon_threadsafe(q.put_nowait, ("clause", clause_txt))
+                for chunk_f32, sr in tts_engine.iter_vieneu_pcm_stream(clause_txt, cur_voice):
+                    if stop_ev.is_set():
+                        return
+                    for pkt in enc.feed_float32(chunk_f32, sr):
+                        loop.call_soon_threadsafe(q.put_nowait, ("audio", pkt))
+
             try:
-                # 100% Local Pipeline: faster-whisper -> Ollama stream -> VieNeu infer_stream -> Opus
+                # 1) 100% Local STT (Silero VAD + faster-whisper small)
                 text = transcribe_pcm16k(pcm)
                 if not text or stop_ev.is_set():
                     return
@@ -676,20 +723,49 @@ async def handle_ws_client(ws: Any) -> None:
                 print(f"[Xiaozhi STT] ({time.perf_counter()-t0:.2f}s) User: {text}", flush=True)
                 loop.call_soon_threadsafe(q.put_nowait, ("stt", text))
 
+                # 2) Sub-ms Local Tool & Intent Router (Time, Weather, Music, Web, Medical, Phone)
+                route = local_tools.route_voice_intent(text)
+                mode = route.get("mode", "chat")
+                tool_context = ""
+
+                if mode == "direct":
+                    direct_reply = str(route.get("reply") or "").strip()
+                    if direct_reply:
+                        print(f"[Xiaozhi Direct] ({time.perf_counter()-t0:.2f}s) -> {direct_reply!r}", flush=True)
+                        _stream_tts_clause(direct_reply)
+                        for pkt in enc.flush():
+                            if stop_ev.is_set():
+                                return
+                            loop.call_soon_threadsafe(q.put_nowait, ("audio", pkt))
+                        return
+
+                if mode == "tool":
+                    # Emit 0ms RAM-cached Hải Đăng filler immediately so user hears instant response!
+                    filler_frames = _FILLER_OPUS_CACHE.get(cur_voice)
+                    if filler_frames and not stop_ev.is_set():
+                        loop.call_soon_threadsafe(q.put_nowait, ("clause", _FILLER_TEXT))
+                        for fp in filler_frames:
+                            loop.call_soon_threadsafe(q.put_nowait, ("audio", fp))
+                    tool_name = str(route.get("tool") or "")
+                    direct_reply, tool_context = local_tools.execute_tool(tool_name, str(route.get("query") or text))
+                    print(f"[Xiaozhi Tool:{tool_name}] ({time.perf_counter()-t0:.2f}s) direct={bool(direct_reply)} ctx={len(tool_context)}B", flush=True)
+                    if direct_reply and not stop_ev.is_set():
+                        _stream_tts_clause(direct_reply)
+                        for pkt in enc.flush():
+                            if stop_ev.is_set():
+                                return
+                            loop.call_soon_threadsafe(q.put_nowait, ("audio", pkt))
+                        return
+
+                # 3) Local Ollama Streaming (`qwen2.5:3b`) -> VieNeu Hải Đăng `infer_stream` -> Opus
                 first_clause_logged = False
-                for clause in iter_ollama_stream_clauses(list(history), text):
+                for clause in iter_ollama_stream_clauses(list(history), text, tool_context=tool_context):
                     if stop_ev.is_set():
                         return
                     if not first_clause_logged:
                         print(f"[Xiaozhi Ollama] First clause in {time.perf_counter()-t0:.2f}s: {clause!r}", flush=True)
                         first_clause_logged = True
-                    full_reply_parts.append(clause)
-                    loop.call_soon_threadsafe(q.put_nowait, ("clause", clause))
-                    for chunk_f32, sr in tts_engine.iter_vieneu_pcm_stream(clause, cur_voice):
-                        if stop_ev.is_set():
-                            return
-                        for pkt in enc.feed_float32(chunk_f32, sr):
-                            loop.call_soon_threadsafe(q.put_nowait, ("audio", pkt))
+                    _stream_tts_clause(clause)
                 for pkt in enc.flush():
                     if stop_ev.is_set():
                         return
@@ -698,14 +774,8 @@ async def handle_ws_client(ws: Any) -> None:
                 print(f"[Xiaozhi Local Pipeline] Error: {exc}", flush=True)
                 if not full_reply_parts and not stop_ev.is_set():
                     fallback_msg = "Hệ thống nội bộ đang khởi động, bạn nói lại giúp mình nhé."
-                    full_reply_parts.append(fallback_msg)
-                    loop.call_soon_threadsafe(q.put_nowait, ("clause", fallback_msg))
                     try:
-                        for chunk_f32, sr in tts_engine.iter_vieneu_pcm_stream(fallback_msg, cur_voice):
-                            if stop_ev.is_set():
-                                return
-                            for pkt in enc.feed_float32(chunk_f32, sr):
-                                loop.call_soon_threadsafe(q.put_nowait, ("audio", pkt))
+                        _stream_tts_clause(fallback_msg)
                         for pkt in enc.flush():
                             loop.call_soon_threadsafe(q.put_nowait, ("audio", pkt))
                     except Exception:
@@ -856,7 +926,7 @@ async def run_server() -> None:
     from aiohttp import web
 
     start_ota_http_thread()
-    threading.Thread(target=tts_engine.prewarm_vieneu, daemon=True).start()
+    threading.Thread(target=prewarm_filler_opus, daemon=True).start()
     threading.Thread(target=_get_whisper, daemon=True).start()
     threading.Thread(target=prewarm_ollama, daemon=True).start()
 

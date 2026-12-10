@@ -75,3 +75,26 @@ def test_streaming_opus_encoder_and_clause_splitter():
     chunk = (np.sin(2 * np.pi * 440.0 * t) * 0.5).astype(np.float32)
     pkts = enc.feed_float32(chunk, 48000) + enc.flush()
     assert len(pkts) >= 5
+
+
+def test_local_tools_intent_routing():
+    import local_tools
+
+    r_time = local_tools.route_voice_intent("Bây giờ là mấy giờ rồi?")
+    assert r_time["mode"] == "direct"
+    assert "giờ" in r_time["reply"]
+
+    r_weather = local_tools.route_voice_intent("Thời tiết Hà Nội hôm nay thế nào?")
+    assert r_weather["mode"] == "tool" and r_weather["tool"] == "weather"
+
+    r_music = local_tools.route_voice_intent("Mở bài hát Lạc Trôi giúp tôi")
+    assert r_music["mode"] == "tool" and r_music["tool"] == "termux_voice"
+
+    r_med = local_tools.route_voice_intent("Liều dùng paracetamol cho người lớn là bao nhiêu?")
+    assert r_med["mode"] == "tool" and r_med["tool"] == "medical"
+
+    r_web = local_tools.route_voice_intent("Giá vàng hôm nay bao nhiêu?")
+    assert r_web["mode"] == "tool" and r_web["tool"] == "web_search"
+
+    r_chat = local_tools.route_voice_intent("Kể tôi nghe một câu chuyện vui đi")
+    assert r_chat["mode"] == "chat"
