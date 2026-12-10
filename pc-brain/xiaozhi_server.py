@@ -386,7 +386,7 @@ def _pop_ready_clauses(buf: str, *, flush: bool = False) -> tuple[list[str], str
 
 
 def iter_gemini_native_audio_clauses(history: list[dict[str, str]], pcm16k: np.ndarray):
-    """Stream Vietnamese reply clauses directly from Gemini Native Audio-In SSE (zero local STT delay)."""
+    """Stream Vietnamese reply clauses directly from Gemini Native Audio-In SSE with 503 retry & model cascade."""
     if not LLM_API_KEY:
         return
     wav_b64 = base64.b64encode(_pcm16k_to_wav_bytes(pcm16k)).decode("ascii")
@@ -403,50 +403,76 @@ def iter_gemini_native_audio_clauses(history: list[dict[str, str]], pcm16k: np.n
             {"text": "Nghe lời người dùng nói trong đoạn âm thanh trên và trả lời tự nhiên, ngắn gọn 1-2 câu bằng tiếng Việt. Nếu chỉ có tiếng ồn không rõ lời nói, chỉ trả về đúng: [SILENT]"},
         ],
     })
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{LLM_API_MODEL}:streamGenerateContent?alt=sse&key={LLM_API_KEY}"
     payload = json.dumps({
         "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
         "contents": contents,
-        "generationConfig": {"temperature": 0.4, "maxOutputTokens": 160},
+        "generationConfig": {
+            "temperature": 0.4,
+            "maxOutputTokens": 120,
+            "thinkingConfig": {"thinkingLevel": "low"},
+        },
     }, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
 
-    buf = ""
-    checked_silent = False
-    with urllib.request.urlopen(req, timeout=20.0) as resp:
-        for raw_line in resp:
-            line = raw_line.decode("utf-8", errors="ignore").strip()
-            if not line.startswith("data:"):
-                continue
-            data_str = line[5:].strip()
-            if not data_str or data_str == "[DONE]":
-                continue
-            try:
-                obj = json.loads(data_str)
-            except json.JSONDecodeError:
-                continue
-            cands = obj.get("candidates") or []
-            if not cands:
-                continue
-            parts = ((cands[0].get("content") or {}).get("parts")) or []
-            delta = "".join(str(p.get("text") or "") for p in parts)
-            if not delta:
-                continue
-            buf += delta
-            if not checked_silent and len(buf.strip()) >= 4:
-                up = buf.strip().upper()
-                if up.startswith("[SILENT") or up == "SILENT":
-                    return
-                if not "[SILENT]".startswith(up):
-                    checked_silent = True
-            if checked_silent:
-                ready, buf = _pop_ready_clauses(buf, flush=False)
+    # Cascade & quick retry on transient Google 503/timeout
+    candidates = [LLM_API_MODEL, LLM_API_MODEL]
+    if "gemini-3.1-flash-lite" not in candidates:
+        candidates.append("gemini-3.1-flash-lite")
+
+    last_exc: Exception | None = None
+    for attempt, model_name in enumerate(candidates):
+        if attempt > 0:
+            time.sleep(0.35)
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:streamGenerateContent?alt=sse&key={LLM_API_KEY}"
+        req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
+        buf = ""
+        checked_silent = False
+        yielded_any = False
+        try:
+            with urllib.request.urlopen(req, timeout=10.0) as resp:
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8", errors="ignore").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if not data_str or data_str == "[DONE]":
+                        continue
+                    try:
+                        obj = json.loads(data_str)
+                    except json.JSONDecodeError:
+                        continue
+                    cands = obj.get("candidates") or []
+                    if not cands:
+                        continue
+                    parts = ((cands[0].get("content") or {}).get("parts")) or []
+                    delta = "".join(str(p.get("text") or "") for p in parts)
+                    if not delta:
+                        continue
+                    buf += delta
+                    if not checked_silent and len(buf.strip()) >= 4:
+                        up = buf.strip().upper()
+                        if up.startswith("[SILENT") or up == "SILENT":
+                            return
+                        if not "[SILENT]".startswith(up):
+                            checked_silent = True
+                    if checked_silent:
+                        ready, buf = _pop_ready_clauses(buf, flush=False)
+                        for c in ready:
+                            yielded_any = True
+                            yield c
+            if buf.strip() and not buf.strip().upper().startswith("[SILENT"):
+                ready, _ = _pop_ready_clauses(buf, flush=True)
                 for c in ready:
+                    yielded_any = True
                     yield c
-    if buf.strip() and not buf.strip().upper().startswith("[SILENT"):
-        ready, _ = _pop_ready_clauses(buf, flush=True)
-        for c in ready:
-            yield c
+            return
+        except Exception as exc:
+            last_exc = exc
+            print(f"[Xiaozhi Gemini Audio] attempt {attempt+1} ({model_name}) failed: {exc}", flush=True)
+            if yielded_any:
+                return
+            continue
+    if last_exc is not None:
+        raise last_exc
 
 
 def encode_wav_to_opus_frames(wav_bytes: bytes, target_sr: int = SERVER_SR, frame_ms: int = FRAME_MS) -> list[bytes]:
@@ -755,6 +781,20 @@ async def handle_ws_client(ws: Any) -> None:
                         loop.call_soon_threadsafe(q.put_nowait, ("audio", pkt))
             except Exception as exc:
                 print(f"[Xiaozhi Pipeline] Error: {exc}", flush=True)
+                if not full_reply_parts and not stop_ev.is_set():
+                    fallback_msg = "Mạng Google đang hơi bận, bạn nói lại giúp mình nhé."
+                    full_reply_parts.append(fallback_msg)
+                    loop.call_soon_threadsafe(q.put_nowait, ("clause", fallback_msg))
+                    try:
+                        for chunk_f32, sr in tts_engine.iter_vieneu_pcm_stream(fallback_msg, cur_voice):
+                            if stop_ev.is_set():
+                                return
+                            for pkt in enc.feed_float32(chunk_f32, sr):
+                                loop.call_soon_threadsafe(q.put_nowait, ("audio", pkt))
+                        for pkt in enc.flush():
+                            loop.call_soon_threadsafe(q.put_nowait, ("audio", pkt))
+                    except Exception:
+                        pass
             finally:
                 loop.call_soon_threadsafe(q.put_nowait, ("done", " ".join(full_reply_parts).strip()))
 
