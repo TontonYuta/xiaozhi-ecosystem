@@ -640,26 +640,29 @@ def proxy_robot_control(payload: dict) -> tuple[int, dict]:
     elif act == "volume":
         norm_payload["action"] = "set_volume"
     elif act in ("play_music", "play_radio"):
-        # Only stop active video/map streams (NEVER send redundant async stop_media before
-        # play_music/play_radio: ESP32 PlayMusic() stops prior audio sequentially itself;
-        # firing web_stop concurrently with web_music races MusicVisualizer -> black screen!).
+        # Stop any active video/map stream cleanly BEFORE starting music so Domee exits
+        # Direct-DMA video (lvgl_port_resume) and MusicVisualizer renders cleanly.
+        # (Never send redundant async stop_media: ESP32 PlayMusic() stops prior audio itself.)
         try:
-            video_or_map_active = False
+            stopped_visual = False
             try:
                 import oled_local_worker
                 if oled_local_worker.get_local_stream_status().get("active"):
-                    video_or_map_active = True
+                    import oled_proxy
+                    oled_proxy.stop_oled_video_from_app()
+                    stopped_visual = True
             except Exception:
                 pass
             try:
-                import map_nav
-                if map_nav.get_map_status().get("active"):
-                    video_or_map_active = True
+                import map_navigator
+                if map_navigator.get_map_status().get("active"):
+                    map_navigator.stop_map()
+                    stopped_visual = True
             except Exception:
                 pass
-            if video_or_map_active:
+            if stopped_visual:
                 _abort_active_streams()
-                time.sleep(0.35)
+                time.sleep(0.45)
         except Exception:
             pass
     try:
