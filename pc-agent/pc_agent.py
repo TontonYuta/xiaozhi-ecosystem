@@ -184,10 +184,50 @@ class PcAgentHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": False, "message": f"Lỗi thực thi trên máy tính: {exc}"}, 500)
 
 
+def _hub_heartbeat_loop():
+    import urllib.parse
+    import urllib.request
+    hub = os.environ.get("XIAOZHI_HUB_URL", "").strip()
+    if not hub and os.path.exists(ENV_PATH):
+        try:
+            with open(ENV_PATH, encoding="utf-8") as f:
+                for line in f:
+                    s = line.strip()
+                    if s.startswith("XIAOZHI_HUB_URL="):
+                        hub = s.split("=", 1)[1].strip().strip('"').strip("'")
+                        break
+        except Exception:
+            pass
+    hub = (hub or "http://192.168.236.85:8888").rstrip("/")
+    tok = _load_token()
+    while True:
+        try:
+            host = urllib.parse.urlparse(hub).hostname or "192.168.236.85"
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                s.connect((host, 80))
+                lan_ip = s.getsockname()[0]
+            finally:
+                s.close()
+            payload = {"name": PC_NAME, "os": BACKEND.os_name, "ip": lan_ip, "port": PORT}
+            req = urllib.request.Request(
+                hub + "/api/pc_register",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {tok}"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=4):
+                pass
+        except Exception:
+            pass
+        time.sleep(15)
+
+
 if __name__ == "__main__":
     if not _load_token():
         print("ERROR: Missing PC_AGENT_TOKEN in .env", flush=True)
         raise SystemExit(1)
     threading.Thread(target=_udp_discovery_loop, daemon=True).start()
+    threading.Thread(target=_hub_heartbeat_loop, daemon=True).start()
     print(f"Xiaozhi PC Agent ({BACKEND.os_name}) listening on http://{HOST}:{PORT}", flush=True)
     ThreadingHTTPServer((HOST, PORT), PcAgentHandler).serve_forever()

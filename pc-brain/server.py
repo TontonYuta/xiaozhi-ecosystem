@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""Xiaozhi PC Brain Host — OpenAI-compatible Offline AI Server + UDP LAN Discovery.
+
+Exposes:
+- GET  /health               -> service & hardware readiness
+- GET  /v1/models            -> OpenAI-compatible model list (auto-detected by Mi 10S offline_brain.py!)
+- POST /v1/chat/completions  -> OpenAI-compatible chat endpoint (used seamlessly by Mi 10S / Xiaozhi!)
+- GET  /api/pc_brain/status  -> full hardware + quantized backend + TTS status
+- POST /api/pc_brain/ask     -> simple `{text, model?}` Vietnamese ask endpoint
+- UDP  :8891                 -> responds to `XIAOZHI_PC_BRAIN_DISCOVER` with `XIAOZHI_PC_BRAIN:<port>:<name>`
+"""
+
+from __future__ import annotations
+
+import json
+import socket
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+
+from config import PcBrainConfig, load_config
+import llm_engine
+import tts_engine
+
+CFG: PcBrainConfig = load_config()
+
+
+def build_status(cfg: PcBrainConfig = CFG) -> dict[str, Any]:
+    hw = llm_engine.get_host_hardware()
+    bk = llm_engine.detect_backend(cfg)
+    return {
+        "ok": True,
+        "service": "xiaozhi-pc-brain",
+        "name": cfg.pc_name,
+        "port": cfg.port,
+        "llm_ready": bool(bk.get("ready")),
+        "backend": bk.get("backend", "none"),
+        "models": bk.get("models", []),
+        "default_model": cfg.default_model,
+        "tts_engine": tts_engine.detect_tts_engine(),
+        "hardware": hw,
+    }
+
+
+def _udp_discovery_loop(cfg: PcBrainConfig) -> None:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        sock.bind(("0.0.0.0", cfg.discovery_port))
+    except OSError as exc:
+        print(f"[PC Brain UDP] Bind :{cfg.discovery_port} failed: {exc}", flush=True)
+        return
+    reply = f"XIAOZHI_PC_BRAIN:{cfg.port}:{cfg.pc_name}".encode("utf-8")
+    print(f"[PC Brain UDP] Discovery listening on 0.0.0.0:{cfg.discovery_port}", flush=True)
+    while True:
+        try:
+            data, addr = sock.recvfrom(256)
+            if data.strip() == b"XIAOZHI_PC_BRAIN_DISCOVER":
+                sock.sendto(reply, addr)
+        except Exception:
+            time.sleep(0.2)
+
+
+class PcBrainHandler(BaseHTTPRequestHandler):
+    def log_message(self, fmt: str, *args) -> None:
+        return
+
+    def _authorized(self) -> bool:
+        if not CFG.token:
+            return True
+        return self.headers.get("Authorization", "").strip() == f"Bearer {CFG.token}"
+
+    def _send_json(self, obj: dict[str, Any], code: int = 200) -> None:
+        raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _read_json(self) -> dict[str, Any]:
+        n = int(self.headers.get("Content-Length", "0") or "0")
+        raw = self.rfile.read(n).decode("utf-8", errors="ignore") if n > 0 else "{}"
+        try:
+            d = json.loads(raw)
+            return d if isinstance(d, dict) else {}
+        except Exception:
+            return {}
+
+    def do_GET(self) -> None:
+        path = self.path.split("?", 1)[0]
+        if path == "/health":
+            self._send_json({"ok": True, "service": "xiaozhi-pc-brain", "name": CFG.pc_name})
+            return
+        if path == "/api/pc_brain/status":
+            self._send_json(build_status(CFG))
+            return
+        if path == "/v1/models":
+            bk = llm_engine.detect_backend(CFG)
+            models = [{"id": m, "object": "model"} for m in (bk.get("models") or [CFG.default_model])]
+            self._send_json({"object": "list", "data": models})
+            return
+        self._send_json({"ok": False, "error": "not found"}, 404)
+
+    def do_POST(self) -> None:
+        if not self._authorized():
+            self._send_json({"ok": False, "error": "Unauthorized"}, 401)
+            return
+        path = self.path.split("?", 1)[0]
+        body = self._read_json()
+
+        if path == "/api/pc_brain/ask":
+            text = str(body.get("text") or body.get("prompt") or "").strip()
+            if not text:
+                self._send_json({"ok": False, "message": "Thiếu nội dung câu hỏi."}, 400)
+                return
+            res = llm_engine.chat_completion(
+                CFG,
+                [{"role": "user", "content": text}],
+                model=str(body.get("model") or ""),
+            )
+            self._send_json(res, 200 if res.get("ok") else 503)
+            return
+
+        if path == "/v1/chat/completions":
+            msgs = body.get("messages") or []
+            if not isinstance(msgs, list) or not msgs:
+                self._send_json({"error": "messages required"}, 400)
+                return
+            res = llm_engine.chat_completion(
+                CFG,
+                msgs,
+                model=str(body.get("model") or ""),
+                temperature=float(body.get("temperature") or 0.4),
+                max_tokens=body.get("max_tokens"),
+            )
+            if not res.get("ok"):
+                self._send_json({"error": res.get("message", "PC Brain error")}, 503)
+                return
+            self._send_json({
+                "id": f"pcbrain-{int(time.time())}",
+                "object": "chat.completion",
+                "model": res.get("model", CFG.default_model),
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": res["message"]},
+                    "finish_reason": "stop",
+                }],
+            })
+            return
+
+        self._send_json({"ok": False, "error": "not found"}, 404)
+
+
+def main() -> None:
+    threading.Thread(target=_udp_discovery_loop, args=(CFG,), daemon=True).start()
+    st = build_status(CFG)
+    hw = st["hardware"]
+    print(
+        f"[Xiaozhi PC Brain] {CFG.pc_name} ({hw['os']} {hw['cpu_cores']}C / {hw['ram_total_gb']}GB RAM / {hw['gpu']}) "
+        f"| LLM={st['backend']} | Listening http://{CFG.host}:{CFG.port}",
+        flush=True,
+    )
+    ThreadingHTTPServer((CFG.host, CFG.port), PcBrainHandler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()
