@@ -515,66 +515,98 @@ async def handle_ws_client(ws: Any) -> None:
         await cancel_tts()
 
 
-def _http_on_ws_port(connection: Any, request: Any) -> Any:
-    """Serve HTTP OTA (/xiaozhi/ota/) & status on the SAME port (:8000) as WebSocket for 1-tunnel remote access."""
-    from http import HTTPStatus
-    from websockets.datastructures import Headers
-    from websockets.http11 import Response
+class _AiohttpWsAdapter:
+    """Thin adapter exposing websockets-like async iterator & send() over aiohttp WebSocketResponse."""
 
-    upgrade = str(request.headers.get("Upgrade", "")).lower()
-    if upgrade == "websocket":
-        return None  # Let websockets proceed with WS handshake
+    def __init__(self, ws_resp: Any, remote: tuple[str, int]) -> None:
+        self._ws = ws_resp
+        self.remote_address = remote
 
-    path = str(request.path or "/")
-    host = str(request.headers.get("Host") or "").strip()
-    proto = str(request.headers.get("X-Forwarded-Proto") or "").lower().strip()
-    if not proto and host and not host.startswith(("127.", "192.168.", "10.", "localhost")):
-        proto = "https"
+    async def send(self, data: str | bytes) -> None:
+        if isinstance(data, bytes):
+            await self._ws.send_bytes(data)
+        else:
+            await self._ws.send_str(data)
 
-    def _json_resp(obj: dict[str, Any], status: HTTPStatus = HTTPStatus.OK) -> Response:
-        raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        return Response(
-            status.value,
-            status.phrase,
-            Headers([("Content-Type", "application/json"), ("Content-Length", str(len(raw)))]),
-            raw,
-        )
+    def __aiter__(self):
+        return self._iter_msgs()
 
-    if path.startswith("/xiaozhi/ota") or path == "/health":
-        pub = f"{proto}://{host}" if (proto == "https" and host) else (f"http://{host}" if host else "")
-        print(f"[Xiaozhi Unified OTA] Check-in path={path} host={host} proto={proto or 'http'}", flush=True)
-        return _json_resp(build_ota_response(public_base_url=pub))
-
-    if path.startswith("/api/local_voice/status"):
-        return _json_resp(get_local_voice_status())
-
-    return _json_resp({"ok": False, "error": "not found"}, HTTPStatus.NOT_FOUND)
+    async def _iter_msgs(self):
+        from aiohttp import WSMsgType
+        async for msg in self._ws:
+            if msg.type == WSMsgType.TEXT:
+                yield msg.data
+            elif msg.type == WSMsgType.BINARY:
+                yield msg.data
+            elif msg.type in (WSMsgType.CLOSE, WSMsgType.ERROR):
+                break
 
 
 async def run_server() -> None:
-    import websockets
+    from aiohttp import web
 
     start_ota_http_thread()
     threading.Thread(target=tts_engine.prewarm_vieneu, daemon=True).start()
     threading.Thread(target=_get_whisper, daemon=True).start()
+
+    async def handle_ota(request: web.Request) -> web.Response:
+        if request.method == "POST":
+            try:
+                await request.read()
+            except Exception:
+                pass
+        host = str(request.headers.get("Host") or "").strip()
+        proto = str(request.headers.get("X-Forwarded-Proto") or "").lower().strip()
+        if not proto and host and not host.startswith(("127.", "192.168.", "10.", "localhost")):
+            proto = "https"
+        pub = f"{proto}://{host}" if (proto == "https" and host) else (f"http://{host}" if host else "")
+        print(f"[Xiaozhi Unified OTA] {request.method} {request.path} from {request.remote} (host={host}, proto={proto or 'http'})", flush=True)
+        return web.json_response(build_ota_response(public_base_url=pub))
+
+    async def handle_status(_request: web.Request) -> web.Response:
+        return web.json_response(get_local_voice_status())
+
+    async def handle_set_voice(request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        v = set_active_voice(str((body or {}).get("voice") or ""))
+        return web.json_response({"ok": True, "voice": v})
+
+    async def handle_ws(request: web.Request) -> web.WebSocketResponse:
+        ws_resp = web.WebSocketResponse(max_msg_size=2**20)
+        await ws_resp.prepare(request)
+        peer_ip = str(request.headers.get("CF-Connecting-IP") or request.headers.get("X-Forwarded-For") or request.remote or "?")
+        adapter = _AiohttpWsAdapter(ws_resp, (peer_ip, 0))
+        await handle_ws_client(adapter)
+        return ws_resp
+
+    app = web.Application()
+    app.router.add_route("*", "/xiaozhi/ota/", handle_ota)
+    app.router.add_route("*", "/xiaozhi/ota", handle_ota)
+    app.router.add_get("/health", handle_ota)
+    app.router.add_get("/api/local_voice/status", handle_status)
+    app.router.add_post("/api/local_voice/voice", handle_set_voice)
+    app.router.add_get("/xiaozhi/v1/", handle_ws)
+    app.router.add_get("/xiaozhi/v1", handle_ws)
+
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "0.0.0.0", WS_PORT)
+    await site.start()
+
     ip = get_lan_ip()
     llm_info = f"Cloud ({LLM_API_MODEL})" if LLM_API_KEY else f"Ollama {OLLAMA_URL} ({OLLAMA_MODEL})"
     print(
-        f"[Xiaozhi Voice Server] READY (Unified Port :{WS_PORT} for Remote Tunnel + LAN :{OTA_PORT})!\n"
+        f"[Xiaozhi Voice Server] READY (aiohttp Unified Port :{WS_PORT} HTTP POST/GET OTA + WSS)!\n"
         f"  Unified OTA : http://{ip}:{WS_PORT}/xiaozhi/ota/\n"
         f"  WS URL      : ws://{ip}:{WS_PORT}/xiaozhi/v1/\n"
         f"  LLM         : {llm_info}\n"
         f"  TTS         : VieNeu-TTS ({TTS_VOICE}) 48kHz -> Opus {SERVER_SR}Hz",
         flush=True,
     )
-    async with websockets.serve(
-        handle_ws_client,
-        "0.0.0.0",
-        WS_PORT,
-        max_size=2**20,
-        process_request=_http_on_ws_port,
-    ):
-        await asyncio.Future()
+    await asyncio.Future()
 
 
 if __name__ == "__main__":
