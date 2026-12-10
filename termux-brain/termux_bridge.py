@@ -1408,6 +1408,42 @@ def tool_pc_control(arguments: dict[str, Any]) -> str:
         return f"Không kết nối được máy tính ({base_url}): {exc}"
 
 
+def _trim_desc(text: str, limit: int) -> str:
+    s = " ".join(str(text or "").split())
+    if len(s) <= limit:
+        return s
+    # Drop long parenthetical examples first to preserve core routing intent
+    no_paren = re.sub(r"\([^)]{18,}\)", "", s)
+    no_paren = " ".join(no_paren.split())
+    if len(no_paren) <= limit:
+        return no_paren
+    cut = no_paren[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-")
+    return cut or no_paren[:limit]
+
+
+def _compact_tool_schema(tool: dict[str, Any]) -> dict[str, Any]:
+    """Shrink MCP tool JSON Schema for lower LLM TTFT on Xiaozhi Cloud (~60% fewer tokens)."""
+    schema = tool.get("inputSchema") or {}
+    props = schema.get("properties") or {}
+    c_props: dict[str, Any] = {}
+    for k, v in props.items():
+        if not isinstance(v, dict):
+            c_props[k] = v
+            continue
+        nv = {pk: pv for pk, pv in v.items() if pk != "description"}
+        desc = str(v.get("description") or "").strip()
+        if desc and "enum" not in nv:
+            nv["description"] = _trim_desc(desc, 48)
+        c_props[k] = nv
+    c_schema = {sk: sv for sk, sv in schema.items() if sk != "properties"}
+    c_schema["properties"] = c_props
+    return {
+        "name": tool["name"],
+        "description": _trim_desc(str(tool.get("description") or ""), 105),
+        "inputSchema": c_schema,
+    }
+
+
 async def handle_jsonrpc(msg: dict[str, Any], allowed_tools: set[str] | None = None) -> dict[str, Any] | None:
     method = msg.get("method")
     msg_id = msg.get("id")
@@ -1429,8 +1465,9 @@ async def handle_jsonrpc(msg: dict[str, Any], allowed_tools: set[str] | None = N
     if method == "ping":
         return {"jsonrpc": "2.0", "id": msg_id, "result": {}}
     if method == "tools/list":
-        active_tools = mcp_config.filter_tools(TOOLS, allowed_tool_names=allowed_tools)
-        _emit_line(f"[{_ts()}] [tools/list] Advertising {len(active_tools)}/{len(TOOLS)} tools")
+        raw_tools = mcp_config.filter_tools(TOOLS, allowed_tool_names=allowed_tools)
+        active_tools = [_compact_tool_schema(t) for t in raw_tools]
+        _emit_line(f"[{_ts()}] [tools/list] Advertising {len(active_tools)}/{len(TOOLS)} compact tools")
         return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": active_tools}}
     if method == "tools/call":
         name = params.get("name")

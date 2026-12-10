@@ -67,6 +67,7 @@ _ROBOTS: dict[str, dict] = {}
 _SCAN_LOCK = threading.Lock()
 _SCAN_IN_PROGRESS = False
 _LAST_SCAN_TS = 0.0
+_SCAN_MISS_COUNT = 0
 _NOTES_LOCK = threading.Lock()
 _REMINDERS_LOCK = threading.Lock()
 _REMINDERS: dict[str, dict] = {}
@@ -496,7 +497,7 @@ def _get_local_lan_prefixes() -> tuple[list[str], set[str]]:
 
 def scan_for_robot(force: bool = False) -> dict | None:
     """Fast parallel /24 scan on active Wi-Fi/Hotspot interfaces to auto-locate Xiaozhi ESP32-S3."""
-    global _SCAN_IN_PROGRESS, _LAST_SCAN_TS, _ROBOT_CACHE_DATA, _ROBOT_CACHE_TS
+    global _SCAN_IN_PROGRESS, _LAST_SCAN_TS, _SCAN_MISS_COUNT, _ROBOT_CACHE_DATA, _ROBOT_CACHE_TS
     now = time.time()
     with _SCAN_LOCK:
         if _SCAN_IN_PROGRESS:
@@ -557,9 +558,11 @@ def scan_for_robot(force: bool = False) -> dict | None:
                     _save_last_robot_ip(chosen_ip)
                     _ROBOT_CACHE_DATA = chosen_data
                     _ROBOT_CACHE_TS = time.time()
+            _SCAN_MISS_COUNT = 0
             ips_str = ", ".join(ip for ip, _ in found_all)
             print(f"[{_ts()}] [ROBOT AUTO-DISCOVERED] {ips_str} in {time.time()-t0:.2f}s", flush=True)
             return chosen_data if chosen_data is not None else found_all[0][1]
+        _SCAN_MISS_COUNT = min(_SCAN_MISS_COUNT + 1, 4)
         print(f"[{_ts()}] [ROBOT SCAN] Not found on {prefixes} ({time.time()-t0:.2f}s)", flush=True)
         return None
     finally:
@@ -568,7 +571,8 @@ def scan_for_robot(force: bool = False) -> dict | None:
 
 
 def _trigger_bg_robot_scan() -> None:
-    if not _SCAN_IN_PROGRESS and (time.time() - _LAST_SCAN_TS) >= 25.0:
+    interval = min(180.0, 25.0 * (2 ** min(_SCAN_MISS_COUNT, 3)))
+    if not _SCAN_IN_PROGRESS and (time.time() - _LAST_SCAN_TS) >= interval:
         threading.Thread(target=scan_for_robot, args=(False,), daemon=True).start()
 
 
