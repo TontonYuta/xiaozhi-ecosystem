@@ -199,15 +199,16 @@
   .wf-preview svg { width: 100%; height: 100%; display: block; }
   .wf-label { font-size: 12px; font-weight: 700; line-height: 1.2; }
 
-  /* Layout */
-  .tab-panel { display: none; max-width: 520px; margin: 0 auto; padding: 12px 14px 0; }
-  .tab-panel.active { display: block; animation: fadeSlideUp .18s ease-out; }
+  /* Layout (60fps mobile GPU optimized) */
+  button, .btn, .chip, .tab-btn, .wf-card { touch-action: manipulation; }
+  .tab-panel { display: none; max-width: 520px; margin: 0 auto; padding: 12px 14px 0; contain: layout style; }
+  .tab-panel.active { display: block; }
   .card {
-    background: linear-gradient(180deg, rgba(255,255,255,0.032) 0%, rgba(255,255,255,0.008) 100%), var(--surface);
+    background: var(--surface);
     border: 1px solid var(--border);
     border-radius: var(--radius); padding: 14px; margin-bottom: 12px;
-    box-shadow: inset 0 1px 0 rgba(255,255,255,0.06), 0 8px 24px rgba(0,0,0,0.28);
-    position: relative; overflow: hidden;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.22);
+    position: relative; overflow: hidden; contain: layout style;
   }
   .card.hero-playing {
     border-color: rgba(56,189,248,0.38);
@@ -632,7 +633,7 @@
     border-top: 1px solid var(--border);
     padding: 5px 8px calc(5px + env(safe-area-inset-bottom));
   }
-  .tabbar-inner { max-width: 520px; margin: 0 auto; display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+  .tabbar-inner { max-width: 520px; margin: 0 auto; display: grid; grid-template-columns: repeat(5, 1fr); gap: 2px; }
   .tab-btn {
     background: transparent; border: 0; color: var(--muted);
     display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -1008,38 +1009,14 @@
     </div>
   </section>
 
-  <!-- TAB 3: TIỆN ÍCH (Hỏi đáp Y tế + Điều khiển nhanh PC + Nhắc việc + Ghi chú) -->
-  <section id="tab-utils" class="tab-panel">
-    <div class="card" id="medical-qa-card">
-      <div class="card-head">
-        <h2 class="card-title"><span class="accent-dot" style="background:#10B981"></span>Hỏi đáp Y tế &amp; Trợ lý</h2>
-        <span class="badge" id="med-source-badge">Nội bộ DoAn2</span>
-      </div>
-      <div class="seg compact" style="margin-bottom:8px">
-        <button type="button" id="med-mode-internal" class="active" onclick="setMedMode('internal')">Tra cứu nội bộ (DoAn2)</button>
-        <button type="button" id="med-mode-web" onclick="setMedMode('web')">Web Search Y khoa</button>
-      </div>
-      <div class="input-row" style="margin-bottom:8px">
-        <input type="text" id="med-query-input" placeholder="Hỏi tồn kho, liều dùng, tương tác DDI..." onkeydown="if(event.key==='Enter')submitMedicalQa(false)">
-        <button type="button" class="btn primary" id="btn-med-ask" onclick="submitMedicalQa(false)">Hỏi</button>
-      </div>
-      <div class="chips" style="margin-bottom:8px">
-        <button type="button" class="chip" onclick="quickMedAsk('internal','Kiểm tra tồn kho Paracetamol')">Tồn kho Paracetamol</button>
-        <button type="button" class="chip" onclick="quickMedAsk('internal','Tương tác thuốc Warfarin và Aspirin')">DDI Warfarin + Aspirin</button>
-        <button type="button" class="chip" onclick="quickMedAsk('web','Phác đồ WHO mới nhất điều trị tăng huyết áp')">Web: Phác đồ WHO THA</button>
-      </div>
-      <div id="med-answer-box" style="display:none;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,0.04);border:1px solid var(--border);margin-bottom:8px">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px">
-          <span id="med-answer-src" style="font-size:11px;font-weight:700;color:#10B981">Nguồn: Nội bộ DoAn2</span>
-          <span id="med-answer-time" style="font-size:11px;color:var(--muted)"></span>
-        </div>
-        <div id="med-answer-text" style="font-size:13px;line-height:1.5;white-space:pre-wrap;color:var(--text)"></div>
-        <div style="display:flex;gap:6px;margin-top:8px">
-          <button type="button" class="btn sm" onclick="submitMedicalQa(true)" style="flex:1">Đọc trên loa robot</button>
-          <button type="button" class="btn sm" id="btn-med-more" onclick="readMoreMedicalDetails()" style="display:none">Đọc chi tiết</button>
-        </div>
-      </div>
+  <!-- TAB 3: THIẾT BỊ (Tách gọn 3 tab con: Điện thoại | Máy tính | TV • ĐH • Quạt) -->
+  <section id="tab-devices" class="tab-panel">
+    <div class="seg compact" style="margin-bottom:10px">
+      <button type="button" id="dev-sub-phone" class="active" onclick="switchDeviceSub('phone')">Điện thoại</button>
+      <button type="button" id="dev-sub-pc" onclick="switchDeviceSub('pc')">Máy tính</button>
+      <button type="button" id="dev-sub-ir" onclick="switchDeviceSub('ir')">TV • ĐH • Quạt</button>
     </div>
+    <div id="dev-pane-phone">
     <div class="card" id="phone-ctrl-card">
       <div class="card-head">
         <h2 class="card-title"><span class="accent-dot cyan"></span>Điều khiển điện thoại Mi 10S</h2>
@@ -1066,8 +1043,10 @@
       </div>
       <div id="phone-ctrl-out" style="display:none;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,0.04);font-size:12px;line-height:1.45;color:var(--text)"></div>
     </div>
+    </div>
 
-    <div class="card" id="pc-quick-card" style="display:none">
+    <div id="dev-pane-pc" style="display:none">
+    <div class="card" id="pc-quick-card">
       <div class="card-head">
         <h2 class="card-title"><span class="accent-dot violet"></span>Điều khiển máy tính (PC)</h2>
         <span class="badge" id="pc-status-badge">Offline</span>
@@ -1120,7 +1099,9 @@
         <button type="button" class="btn sm primary full" onclick="copyPcPairCmd()">Sao chép lệnh 1 dòng</button>
       </div>
     </div>
+    </div>
 
+    <div id="dev-pane-ir" style="display:none">
     <div class="card" id="ir-remote-card">
       <div class="card-head">
         <h2 class="card-title"><span class="accent-dot amber"></span>TV • Điều hòa • Quạt (IR)</h2>
@@ -1250,6 +1231,41 @@
 
       <div id="ir-ctrl-out" style="display:none;margin-top:6px;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,0.04);font-size:12px;line-height:1.45;color:var(--text)"></div>
     </div>
+    </div>
+  </section>
+
+  <!-- TAB 4: TRỢ LÝ (Hỏi đáp Y tế + Hẹn nhắc việc + Ghi chú nhanh) -->
+  <section id="tab-utils" class="tab-panel">
+    <div class="card" id="medical-qa-card">
+      <div class="card-head">
+        <h2 class="card-title"><span class="accent-dot" style="background:#10B981"></span>Hỏi đáp Y tế &amp; Trợ lý</h2>
+        <span class="badge" id="med-source-badge">Nội bộ DoAn2</span>
+      </div>
+      <div class="seg compact" style="margin-bottom:8px">
+        <button type="button" id="med-mode-internal" class="active" onclick="setMedMode('internal')">Tra cứu nội bộ (DoAn2)</button>
+        <button type="button" id="med-mode-web" onclick="setMedMode('web')">Web Search Y khoa</button>
+      </div>
+      <div class="input-row" style="margin-bottom:8px">
+        <input type="text" id="med-query-input" placeholder="Hỏi tồn kho, liều dùng, tương tác DDI..." onkeydown="if(event.key==='Enter')submitMedicalQa(false)">
+        <button type="button" class="btn primary" id="btn-med-ask" onclick="submitMedicalQa(false)">Hỏi</button>
+      </div>
+      <div class="chips" style="margin-bottom:8px">
+        <button type="button" class="chip" onclick="quickMedAsk('internal','Kiểm tra tồn kho Paracetamol')">Tồn kho Paracetamol</button>
+        <button type="button" class="chip" onclick="quickMedAsk('internal','Tương tác thuốc Warfarin và Aspirin')">DDI Warfarin + Aspirin</button>
+        <button type="button" class="chip" onclick="quickMedAsk('web','Phác đồ WHO mới nhất điều trị tăng huyết áp')">Web: Phác đồ WHO THA</button>
+      </div>
+      <div id="med-answer-box" style="display:none;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,0.04);border:1px solid var(--border);margin-bottom:8px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px">
+          <span id="med-answer-src" style="font-size:11px;font-weight:700;color:#10B981">Nguồn: Nội bộ DoAn2</span>
+          <span id="med-answer-time" style="font-size:11px;color:var(--muted)"></span>
+        </div>
+        <div id="med-answer-text" style="font-size:13px;line-height:1.5;white-space:pre-wrap;color:var(--text)"></div>
+        <div style="display:flex;gap:6px;margin-top:8px">
+          <button type="button" class="btn sm" onclick="submitMedicalQa(true)" style="flex:1">Đọc trên loa robot</button>
+          <button type="button" class="btn sm" id="btn-med-more" onclick="readMoreMedicalDetails()" style="display:none">Đọc chi tiết</button>
+        </div>
+      </div>
+    </div>
 
     <div class="card">
       <div class="card-head">
@@ -1368,15 +1384,19 @@
     <div class="tabbar-inner">
       <button type="button" class="tab-btn active" data-tab="music" onclick="switchTab('music',this)">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
-        <span>Âm nhạc</span>
+        <span>Nhạc</span>
       </button>
       <button type="button" class="tab-btn" data-tab="oled" onclick="switchTab('oled',this)">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="14" rx="3"/><polygon points="10 8.5 15 11 10 13.5 10 8.5" fill="currentColor" stroke="none"/><line x1="8" y1="21" x2="16" y2="21"/></svg>
-        <span id="tab-oled-lbl">OLED</span>
+        <span id="tab-oled-lbl">Màn hình</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="devices" onclick="switchTab('devices',this)">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+        <span>Thiết bị</span>
       </button>
       <button type="button" class="tab-btn" data-tab="utils" onclick="switchTab('utils',this)">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
-        <span>Tiện ích</span>
+        <span>Trợ lý</span>
       </button>
       <button type="button" class="tab-btn" data-tab="sys" onclick="switchTab('sys',this)">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -1487,9 +1507,15 @@ function fmtUp(s){
 }
 
 async function api(url, opts){
-  const r = await fetch(url, opts);
-  const txt = await r.text();
-  try { return JSON.parse(txt); } catch (e) { return {ok: r.ok, text: txt}; }
+  const ctrl = new AbortController();
+  const tid = setTimeout(() => ctrl.abort(), (opts && opts.timeoutMs) || 8000);
+  try {
+    const r = await fetch(url, { ...(opts || {}), signal: ctrl.signal });
+    const txt = await r.text();
+    try { return JSON.parse(txt); } catch (e) { return {ok: r.ok, text: txt}; }
+  } finally {
+    clearTimeout(tid);
+  }
 }
 function postJson(url, payload){
   return api(url, {
@@ -1499,16 +1525,38 @@ function postJson(url, payload){
   });
 }
 let isRefreshing = false;
+let currentDeviceSub = 'phone';
+const _tabTs = {};
+function _stale(key, ttlMs){
+  const now = Date.now();
+  if ((now - (_tabTs[key] || 0)) < (ttlMs || 15000)) return false;
+  _tabTs[key] = now;
+  return true;
+}
+
+function switchDeviceSub(sub){
+  currentDeviceSub = sub;
+  ['phone', 'pc', 'ir'].forEach(k => {
+    const b = $('dev-sub-' + k), p = $('dev-pane-' + k);
+    if (b) b.classList.toggle('active', k === sub);
+    if (p) p.style.display = k === sub ? 'block' : 'none';
+  });
+  if (sub === 'pc' && _stale('pc', 10000)) refreshPcStatus();
+  if (sub === 'ir' && _stale('ir', 20000)) loadIrStatus();
+}
 
 function switchTab(name, btn){
+  if (currentTab === name && !btn) return;
   currentTab = name;
-  document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
-  const target = $('tab-' + name);
-  if (target) target.classList.add('active');
+  document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === 'tab-' + name));
   document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', btn ? b === btn : b.dataset.tab === name));
-  if (name === 'oled') { refreshOledStatus(); refreshMapStatus(); }
-  if (name === 'utils') { loadReminders(); loadNotes(); refreshPcStatus(); loadIrStatus(); }
-  if (name === 'sys') { loadMcpConfig(); }
+  if (name === 'oled' && _stale('oled', 8000)) { refreshOledStatus(); refreshMapStatus(); }
+  if (name === 'devices') {
+    if (currentDeviceSub === 'pc' && _stale('pc', 10000)) refreshPcStatus();
+    if (currentDeviceSub === 'ir' && _stale('ir', 20000)) loadIrStatus();
+  }
+  if (name === 'utils' && _stale('utils', 15000)) { loadReminders(); loadNotes(); }
+  if (name === 'sys' && _stale('sys', 15000)) { loadMcpConfig(); }
   updateMiniBar();
 }
 
@@ -1750,7 +1798,7 @@ async function refreshStatus(){
     isRefreshing = false;
   }
   if (currentTab === 'oled' || isOledLive) refreshOledStatus();
-  if (pcEnabled && currentTab === 'utils') refreshPcStatus();
+  if (pcEnabled && currentTab === 'devices' && currentDeviceSub === 'pc') refreshPcStatus();
   updateMiniBar();
 }
 
@@ -2666,21 +2714,17 @@ async function restartBrain(){
 }
 
 async function refreshPcStatus(){
-  const card = $('pc-quick-card');
-  if (!pcEnabled) {
-    if (card) card.style.display = 'none';
-    return;
-  }
-  if (card) card.style.display = 'block';
+  const badge = $('pc-status-badge');
+  const meta = $('pc-meta-line');
+  const grid = $('pc-actions-grid');
   try {
     const d = await api('/api/pc_status');
     if (d && d.disabled) {
-      if (card) card.style.display = 'none';
+      if (badge) { badge.textContent = 'Đang tắt'; badge.className = 'badge'; }
+      if (meta) { meta.style.display = 'block'; meta.textContent = 'Bật "Điều khiển PC" trong Tab Cài đặt để sử dụng.'; }
+      if (grid) grid.classList.add('dim');
       return;
     }
-    const badge = $('pc-status-badge');
-    const meta = $('pc-meta-line');
-    const grid = $('pc-actions-grid');
     const chips = $('pc-list-chips');
     const pcs = Array.isArray(d && d.pcs) ? d.pcs : [];
     if (chips) {
@@ -3033,10 +3077,10 @@ let pollTimer = null;
 function startPolling(){
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = setInterval(() => {
-    if (document.hidden) return;
+    if (document.hidden || isRefreshing) return;
     refreshStatus();
     if (currentTab === 'oled') refreshMapStatus();
-  }, 5000);
+  }, 6000);
 }
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) {
