@@ -93,10 +93,20 @@ bool MusicVisualizer::Start(const VisualizerConfig& cfg, const MusicInfo& initia
         info = info_provider_();
     }
 
-    // Build music overlay inside LVGL lock
+    // Build music overlay inside LVGL lock — ALWAYS build UI & bring to front BEFORE hiding main UI
     if (lvgl_port_lock(3000)) {
-        if (overlay_cb_) overlay_cb_(true);   // hide main UI
+        if (info.source == SourceType::NONE) {
+            info.source = SourceType::ONLINE;
+            info.is_playing = true;
+        }
         BuildMusicUI(info);
+        if (music_root_ && lv_obj_is_valid(music_root_)) {
+            if (overlay_cb_) overlay_cb_(true);   // hide main UI only when music UI is guaranteed visible
+            lv_obj_t* cvs = spectrum_mgr_->GetRenderer() ? spectrum_mgr_->GetRenderer()->GetCanvas() : nullptr;
+            if (cvs && lv_obj_is_valid(cvs)) lv_obj_move_foreground(cvs);
+            lv_obj_move_foreground(music_root_);
+            lv_obj_invalidate(lv_screen_active());
+        }
         lvgl_port_unlock();
     }
 
@@ -120,6 +130,7 @@ void MusicVisualizer::Stop() {
 
     if (lvgl_port_lock(3000)) {
         if (overlay_cb_) overlay_cb_(false);  // restore main UI
+        lv_obj_invalidate(lv_screen_active());
         lvgl_port_unlock();
     }
 

@@ -1587,14 +1587,22 @@ esp_err_t OtaServer::HandleApiControlPost(httpd_req_t* req) {
       std::string artist;
     };
     auto* args = new MusicArgs{song, artist};
-    if (xTaskCreate(
+    if (xTaskCreateWithCaps(
+            [](void* p) {
+              auto* a = static_cast<MusicArgs*>(p);
+              Application::GetInstance().PlayMusic(a->song, a->artist);
+              delete a;
+              vTaskDeleteWithCaps(nullptr);
+            },
+            "web_music", 8192, args, 5, nullptr, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS &&
+        xTaskCreate(
             [](void* p) {
               auto* a = static_cast<MusicArgs*>(p);
               Application::GetInstance().PlayMusic(a->song, a->artist);
               delete a;
               vTaskDelete(nullptr);
             },
-            "web_music", 8192, args, 5, nullptr) != pdPASS) {
+            "web_music", 6144, args, 5, nullptr) != pdPASS) {
       delete args;
       httpd_resp_sendstr(req, "{\"success\":false,\"message\":\"Không tạo được tác vụ phát nhạc\"}");
       return ESP_OK;
