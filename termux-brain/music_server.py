@@ -640,12 +640,28 @@ def proxy_robot_control(payload: dict) -> tuple[int, dict]:
     elif act == "volume":
         norm_payload["action"] = "set_volume"
     elif act in ("play_music", "play_radio"):
+        # Only stop active video/map streams (NEVER send redundant async stop_media before
+        # play_music/play_radio: ESP32 PlayMusic() stops prior audio sequentially itself;
+        # firing web_stop concurrently with web_music races MusicVisualizer -> black screen!).
         try:
-            _robot_request(_LAST_ROBOT_IP, "POST", "/api/control", b'{"action":"stop_media"}', timeout=3.0)
-            _abort_active_streams()
-            time.sleep(0.2)
+            video_or_map_active = False
+            try:
+                import oled_local_worker
+                if oled_local_worker.get_local_stream_status().get("active"):
+                    video_or_map_active = True
+            except Exception:
+                pass
+            try:
+                import map_nav
+                if map_nav.get_map_status().get("active"):
+                    video_or_map_active = True
+            except Exception:
+                pass
+            if video_or_map_active:
+                _abort_active_streams()
+                time.sleep(0.35)
         except Exception:
-            _abort_active_streams()
+            pass
     try:
         raw = json.dumps(norm_payload, ensure_ascii=False).encode("utf-8")
         status, text = _robot_request(_LAST_ROBOT_IP, "POST", "/api/control", raw, timeout=4.0)
