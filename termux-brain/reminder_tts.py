@@ -49,7 +49,24 @@ def load_voice_config() -> dict[str, object]:
         default["voice"] = VOICE_NAME
     if default.get("rate") not in ALLOWED_RATES:
         default["rate"] = "+0%"
-    return {"voice": default["voice"], "rate": default["rate"], "voices": AVAILABLE_VOICES}
+    local_on = bool(default.get("local_voice_server", False))
+    local_ota = str(default.get("local_ota_url") or "").strip()
+    if not local_ota:
+        try:
+            import offline_voice
+            urls = offline_voice._discover_pc_brain_tts_urls()
+            if urls:
+                host = urls[0].split("://", 1)[-1].split(":")[0]
+                local_ota = f"http://{host}:8003/xiaozhi/ota/"
+        except Exception:
+            pass
+    return {
+        "voice": default["voice"],
+        "rate": default["rate"],
+        "local_voice_server": local_on,
+        "local_ota_url": local_ota,
+        "voices": AVAILABLE_VOICES,
+    }
 
 
 def save_voice_config(updates: dict[str, object]) -> dict[str, object]:
@@ -61,9 +78,23 @@ def save_voice_config(updates: dict[str, object]) -> dict[str, object]:
         cfg["voice"] = v
     if r in ALLOWED_RATES:
         cfg["rate"] = r
+    if "local_voice_server" in updates:
+        cfg["local_voice_server"] = bool(updates.get("local_voice_server"))
+    if "local_ota_url" in updates:
+        cfg["local_ota_url"] = str(updates.get("local_ota_url") or "").strip()
     try:
         with open(VOICE_CONFIG_PATH, "w", encoding="utf-8") as f:
-            json.dump({"voice": cfg["voice"], "rate": cfg["rate"]}, f, ensure_ascii=False, indent=2)
+            json.dump(
+                {
+                    "voice": cfg["voice"],
+                    "rate": cfg["rate"],
+                    "local_voice_server": cfg["local_voice_server"],
+                    "local_ota_url": cfg["local_ota_url"],
+                },
+                f,
+                ensure_ascii=False,
+                indent=2,
+            )
     except Exception:
         pass
     return cfg
