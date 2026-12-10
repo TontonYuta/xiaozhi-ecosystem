@@ -2605,6 +2605,11 @@ class MusicHandler(BaseHTTPRequestHandler):
                 res = smart_scenes.run_scene(str(body.get("scene") or body.get("name") or ""))
             self._send_json(res, 200 if res.get("ok") else 400)
             return
+        if path == "/api/iot_control":
+            import iot_hub
+            res = iot_hub.iot_control(self._read_json_body())
+            self._send_json(res, 200 if res.get("ok") else 400)
+            return
         if path == "/api/mcp_config":
             import mcp_config
             payload = self._read_json_body()
@@ -2696,6 +2701,11 @@ class MusicHandler(BaseHTTPRequestHandler):
         if path == "/api/device_timers":
             import smart_scenes
             self._send_json({"ok": True, "timers": smart_scenes.list_device_timers()}, 200)
+            return
+
+        if path == "/api/iot_status":
+            import iot_hub
+            self._send_json(iot_hub.get_iot_status(), 200)
             return
 
         if path == "/api/pc_pair_info":

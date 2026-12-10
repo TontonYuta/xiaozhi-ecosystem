@@ -24,6 +24,7 @@ import time
 import urllib.request
 from typing import Any
 
+import iot_hub
 import ir_remote
 import oled_proxy
 import phone_device
@@ -48,6 +49,7 @@ def run_scene(
     ir_fn=ir_remote.ir_control,
     phone_fn=phone_device.phone_utility,
     pc_fn=oled_proxy.proxy_pc_quick,
+    lights_fn=iot_hub.control_all_lights,
 ) -> dict[str, Any]:
     s = str(scene_name or "").strip().lower()
     alias = {
@@ -66,15 +68,21 @@ def run_scene(
         steps.append(f"TV: {r_tv.get('message', 'OK')}")
         r_ac = ir_fn({"device": "ac", "action": "set", "temp": 25, "mode": "cool", "fan": "low"})
         steps.append(f"Điều hòa: {r_ac.get('message', 'OK')}")
+        r_lt = lights_fn("on", brightness=20)
+        if r_lt.get("count", 0) > 0:
+            steps.append(f"Đèn: {r_lt.get('message')}")
         r_ph = phone_fn({"action": "silent_mode", "target": "silent"})
         steps.append(f"Mi 10S: {r_ph}")
-        return {"ok": True, "scene": "movie", "steps": steps, "message": "Đã bật chế độ Xem phim (TV + Điều hòa 25°C êm + Điện thoại im lặng)."}
+        return {"ok": True, "scene": "movie", "steps": steps, "message": "Đã bật chế độ Xem phim (TV + Điều hòa 25°C + Dịu đèn 20% + Điện thoại im lặng)."}
 
     if key == "sleep":
         r_tv = tv_fn({"action": "power"})
         steps.append(f"TV: {r_tv.get('message', 'OK')}")
         r_ac = ir_fn({"device": "ac", "action": "set", "temp": 27, "mode": "cool", "fan": "low"})
         steps.append(f"Điều hòa: {r_ac.get('message', 'OK')}")
+        r_lt = lights_fn("off")
+        if r_lt.get("count", 0) > 0:
+            steps.append(f"Đèn: {r_lt.get('message')}")
         r_ph = phone_fn({"action": "silent_mode", "target": "silent"})
         steps.append(f"Mi 10S: {r_ph}")
         try:
@@ -82,23 +90,29 @@ def run_scene(
             steps.append("PC: Đã khóa màn hình")
         except Exception:
             pass
-        return {"ok": True, "scene": "sleep", "steps": steps, "message": "Đã bật chế độ Đi ngủ (Tắt TV + Điều hòa 27°C gió nhẹ + Im lặng điện thoại + Khóa PC)."}
+        return {"ok": True, "scene": "sleep", "steps": steps, "message": "Đã bật chế độ Đi ngủ (Tắt TV + Tắt đèn + Điều hòa 27°C + Im lặng điện thoại + Khóa PC)."}
 
     if key == "work":
         r_tv = tv_fn({"action": "power"})
         steps.append(f"TV: {r_tv.get('message', 'OK')}")
+        r_lt = lights_fn("on", brightness=100)
+        if r_lt.get("count", 0) > 0:
+            steps.append(f"Đèn: {r_lt.get('message')}")
         st, r_pc = pc_fn({"action": "focus_mode", "value": "on"})
         steps.append(f"PC: {r_pc.get('message') or r_pc.get('error') or st}")
-        return {"ok": True, "scene": "work", "steps": steps, "message": "Đã bật chế độ Làm việc (Tắt TV + Bật chế độ tập trung trên PC)."}
+        return {"ok": True, "scene": "work", "steps": steps, "message": "Đã bật chế độ Làm việc (Tắt TV + Đèn sáng 100% + Chế độ tập trung trên PC)."}
 
     if key == "welcome":
+        r_lt = lights_fn("on")
+        if r_lt.get("count", 0) > 0:
+            steps.append(f"Đèn: {r_lt.get('message')}")
         r_ac = ir_fn({"device": "ac", "action": "set", "temp": 25, "mode": "cool", "fan": "auto"})
         steps.append(f"Điều hòa: {r_ac.get('message', 'OK')}")
         r_fan = ir_fn({"device": "fan", "action": "power"})
         steps.append(f"Quạt: {r_fan.get('message', 'OK')}")
         r_tv = tv_fn({"action": "power"})
         steps.append(f"TV: {r_tv.get('message', 'OK')}")
-        return {"ok": True, "scene": "welcome", "steps": steps, "message": "Chào mừng bạn về nhà! Đã bật điều hòa 25°C, quạt và TV."}
+        return {"ok": True, "scene": "welcome", "steps": steps, "message": "Chào mừng bạn về nhà! Đã bật đèn, điều hòa 25°C, quạt và TV."}
 
     return {"ok": False, "message": f"Chưa hỗ trợ kịch bản '{scene_name}'. Hỗ trợ: movie (Xem phim), sleep (Đi ngủ), work (Làm việc), welcome (Về nhà)."}
 

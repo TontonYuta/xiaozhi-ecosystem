@@ -14,8 +14,8 @@ def test_default_config_enables_all_21_tools(tmp_path):
     payload = mcp_config.build_api_payload(cfg_path)
     assert payload["ok"] is True
     assert payload["enabled"] is True
-    assert payload["total_tools"] == len(termux_bridge.TOOLS) == 24
-    assert payload["enabled_tools"] == 24
+    assert payload["total_tools"] == len(termux_bridge.TOOLS) == 25
+    assert payload["enabled_tools"] == 25
     assert len(payload["groups"]) == 6
 
 
@@ -30,7 +30,7 @@ def test_toggle_single_group_filters_tools(tmp_path):
     assert "medical_web_search" not in names
     assert "read_more_details" not in names
     assert "pc_control" in names
-    assert len(filtered) == 21
+    assert len(filtered) == 22
 
 
 def test_master_disable_blocks_all_tools(tmp_path):
@@ -57,7 +57,7 @@ def test_handle_jsonrpc_respects_disabled_group(tmp_path, monkeypatch):
     assert "gdrive_search" not in listed
     assert "gsheet_tool" not in listed
     assert "gdoc_tool" not in listed
-    assert len(listed) == 21
+    assert len(listed) == 22
 
     res_call = asyncio.run(
         termux_bridge.handle_jsonrpc({
@@ -106,7 +106,7 @@ def test_modular_4_endpoints_shared_vs_dedicated(tmp_path, monkeypatch):
         cfg=mcp_config.load_mcp_config(cfg_path),
     )
     assert len(sessions_shared) == 1
-    assert len(sessions_shared[0]["allowed_tools"]) == 24
+    assert len(sessions_shared[0]["allowed_tools"]) == 25
     assert set(sessions_shared[0]["endpoint_ids"]) == {"med_internal", "web_research", "device_media", "workspace_pc"}
 
     # 2) Dedicated URLs for med_internal & web_research -> spawns 3 isolated sessions
@@ -121,7 +121,7 @@ def test_modular_4_endpoints_shared_vs_dedicated(tmp_path, monkeypatch):
     by_url = {s["url"]: s for s in sessions_split}
     assert by_url["wss://api.xiaozhi.me/mcp/?token=MED_INT"]["allowed_tools"] == {"ask_medical_copilot", "read_more_details"}
     assert by_url["wss://api.xiaozhi.me/mcp/?token=WEB_PUB"]["allowed_tools"] == {"medical_web_search", "web_search"}
-    assert len(by_url["wss://api.xiaozhi.me/mcp/?token=SHARED"]["allowed_tools"]) == 20
+    assert len(by_url["wss://api.xiaozhi.me/mcp/?token=SHARED"]["allowed_tools"]) == 21
 
     # 3) handle_jsonrpc strictly enforces allowed_tools per endpoint session
     med_only = by_url["wss://api.xiaozhi.me/mcp/?token=MED_INT"]["allowed_tools"]

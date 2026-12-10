@@ -1020,7 +1020,8 @@
     <div class="seg compact" style="margin-bottom:10px">
       <button type="button" id="dev-sub-phone" class="active" onclick="switchDeviceSub('phone')">Điện thoại</button>
       <button type="button" id="dev-sub-pc" onclick="switchDeviceSub('pc')">Máy tính</button>
-      <button type="button" id="dev-sub-ir" onclick="switchDeviceSub('ir')">TV • ĐH • Quạt</button>
+      <button type="button" id="dev-sub-ir" onclick="switchDeviceSub('ir')">TV • ĐH</button>
+      <button type="button" id="dev-sub-iot" onclick="switchDeviceSub('iot')">Nhà IoT</button>
     </div>
     <div id="dev-pane-phone">
     <div class="card" id="phone-ctrl-card">
@@ -1243,6 +1244,53 @@
       </div>
 
       <div id="ir-ctrl-out" style="display:none;margin-top:6px;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,0.04);font-size:12px;line-height:1.45;color:var(--text)"></div>
+    </div>
+    </div>
+
+    <div id="dev-pane-iot" style="display:none">
+    <div class="card" id="iot-hub-card">
+      <div class="card-head">
+        <h2 class="card-title"><span class="accent-dot emerald"></span>Nhà thông minh IoT</h2>
+        <span class="badge" id="iot-count-badge">0 thiết bị</span>
+      </div>
+      <div class="chips" style="margin-bottom:8px">
+        <button type="button" class="chip" onclick="iotSend({action:'on',target:'tất cả đèn'})">Bật hết đèn</button>
+        <button type="button" class="chip" onclick="iotSend({action:'off',target:'tất cả đèn'})">Tắt hết đèn</button>
+        <button type="button" class="chip" onclick="iotSend({action:'sensors'})">Cảm biến</button>
+        <button type="button" class="chip" onclick="iotSend({action:'discover'})">Quét LAN</button>
+      </div>
+      <div id="iot-device-list" class="list" style="margin-bottom:8px"><div class="empty">Chưa có thiết bị IoT. Bấm nút bên dưới để thêm đèn/ổ cắm Wi-Fi hoặc nối Home Assistant.</div></div>
+      <div id="iot-ctrl-out" style="display:none;margin-bottom:8px;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,0.04);font-size:12px;line-height:1.45;color:var(--text)"></div>
+      <div class="input-row" style="margin-bottom:6px">
+        <button type="button" class="btn sm full" onclick="toggleIotBox('iot-add-box')">+ Thêm đèn / ổ cắm LAN</button>
+        <button type="button" class="btn sm full" onclick="toggleIotBox('iot-ha-box')">Kết nối Home Assistant</button>
+      </div>
+      <div id="iot-add-box" style="display:none;margin-top:8px;padding:10px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid var(--border)">
+        <div class="input-row" style="margin-bottom:6px">
+          <input type="text" id="iot-dev-name" placeholder="Tên (VD: Đèn phòng ngủ)">
+          <select id="iot-dev-driver" style="padding:8px;border-radius:10px;background:var(--surface2);color:var(--text);border:1px solid var(--border)">
+            <option value="tasmota">Tasmota</option>
+            <option value="shelly">Shelly</option>
+            <option value="esphome">ESPHome</option>
+            <option value="webhook">Webhook URL</option>
+          </select>
+        </div>
+        <div class="input-row" style="margin-bottom:6px">
+          <input type="text" id="iot-dev-ip" placeholder="IP thiết bị (VD: 192.168.1.80) hoặc URL bật">
+          <select id="iot-dev-type" style="padding:8px;border-radius:10px;background:var(--surface2);color:var(--text);border:1px solid var(--border)">
+            <option value="light">Đèn</option>
+            <option value="switch">Ổ cắm / Công tắc</option>
+            <option value="fan">Quạt</option>
+            <option value="cover">Rèm cửa</option>
+          </select>
+        </div>
+        <button type="button" class="btn sm primary full" onclick="iotAddLocalDevice()">Lưu thiết bị</button>
+      </div>
+      <div id="iot-ha-box" style="display:none;margin-top:8px;padding:10px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid var(--border)">
+        <div class="input-row" style="margin-bottom:6px"><input type="text" id="iot-ha-url" placeholder="Home Assistant URL (VD: http://192.168.1.100:8123)"></div>
+        <div class="input-row" style="margin-bottom:6px"><input type="password" id="iot-ha-token" placeholder="Long-Lived Access Token"></div>
+        <button type="button" class="btn sm primary full" onclick="iotSaveHa()">Lưu &amp; Đồng bộ thiết bị</button>
+      </div>
     </div>
     </div>
   </section>
@@ -1549,13 +1597,14 @@ function _stale(key, ttlMs){
 
 function switchDeviceSub(sub){
   currentDeviceSub = sub;
-  ['phone', 'pc', 'ir'].forEach(k => {
+  ['phone', 'pc', 'ir', 'iot'].forEach(k => {
     const b = $('dev-sub-' + k), p = $('dev-pane-' + k);
     if (b) b.classList.toggle('active', k === sub);
     if (p) p.style.display = k === sub ? 'block' : 'none';
   });
   if (sub === 'pc' && _stale('pc', 10000)) refreshPcStatus();
   if (sub === 'ir' && _stale('ir', 20000)) loadIrStatus();
+  if (sub === 'iot' && _stale('iot', 12000)) loadIotStatus();
 }
 
 function switchTab(name, btn){
@@ -2932,6 +2981,70 @@ async function sceneApi(payload){
 
 function runScene(name){
   sceneApi({ action: 'scene', scene: name });
+}
+
+function toggleIotBox(id){
+  ['iot-add-box', 'iot-ha-box'].forEach(k => {
+    const el = $(k);
+    if (!el) return;
+    el.style.display = (k === id && el.style.display === 'none') ? 'block' : 'none';
+  });
+}
+
+function renderIotDevices(devs){
+  const list = $('iot-device-list');
+  const badge = $('iot-count-badge');
+  const arr = Array.isArray(devs) ? devs : [];
+  if (badge) { badge.textContent = `${arr.length} thiết bị`; badge.className = arr.length ? 'badge ok' : 'badge'; }
+  if (!list) return;
+  if (!arr.length) {
+    list.innerHTML = '<div class="empty">Chưa có thiết bị IoT. Bấm nút bên dưới để thêm đèn/ổ cắm Wi-Fi hoặc nối Home Assistant.</div>';
+    return;
+  }
+  list.innerHTML = arr.map(d => {
+    const isOn = String(d.state || '').toLowerCase() === 'on';
+    const isSensor = d.type === 'sensor';
+    const right = isSensor
+      ? `<span class="badge ok">${esc(d.state || '?')}${esc(d.unit || '')}</span>`
+      : `<button type="button" class="btn sm ${isOn ? 'primary' : ''}" onclick="iotSend({action:'${isOn ? 'off' : 'on'}',target:'${esc(d.id)}'})">${isOn ? 'Đang Bật' : 'Đang Tắt'}</button>`;
+    return `<div class="item"><div class="meta"><div class="t">${esc(d.name)}</div><div class="s">${esc(d.type || 'iot')} • ${esc(d.driver || 'lan')}</div></div>${right}</div>`;
+  }).join('');
+}
+
+async function loadIotStatus(){
+  try {
+    const d = await api('/api/iot_status');
+    if (d && d.ok) renderIotDevices(d.devices || []);
+  } catch (e) {}
+}
+
+async function iotSend(payload){
+  const out = $('iot-ctrl-out');
+  try {
+    const d = await postJson('/api/iot_control', payload);
+    const msg = (d && d.message) || 'Đã gửi lệnh IoT';
+    toast(msg);
+    if (out) { out.style.display = 'block'; out.textContent = msg; }
+    if (d && Array.isArray(d.devices)) renderIotDevices(d.devices);
+    else loadIotStatus();
+  } catch (e) { toast('Lỗi điều khiển nhà thông minh IoT'); }
+}
+
+function iotAddLocalDevice(){
+  const name = ($('iot-dev-name') ? $('iot-dev-name').value : '').trim();
+  const driver = $('iot-dev-driver') ? $('iot-dev-driver').value : 'tasmota';
+  const type = $('iot-dev-type') ? $('iot-dev-type').value : 'light';
+  const ipOrUrl = ($('iot-dev-ip') ? $('iot-dev-ip').value : '').trim();
+  const body = { action: 'add_device', name, driver, type };
+  if (driver === 'webhook') body.on_url = ipOrUrl;
+  else body.ip = ipOrUrl;
+  iotSend(body);
+}
+
+function iotSaveHa(){
+  const ha_url = ($('iot-ha-url') ? $('iot-ha-url').value : '').trim();
+  const ha_token = ($('iot-ha-token') ? $('iot-ha-token').value : '').trim();
+  iotSend({ action: 'configure_ha', ha_url, ha_token });
 }
 
 async function irSend(payload){

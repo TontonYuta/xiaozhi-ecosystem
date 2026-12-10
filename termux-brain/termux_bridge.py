@@ -275,6 +275,23 @@ TOOLS = [
         },
     },
     {
+        "name": "iot_control",
+        "description": (
+            "Điều khiển Nhà thông minh IoT (Đèn, Ổ cắm, Công tắc Wi-Fi, Rèm cửa, Cảm biến nhiệt độ/độ ẩm) qua Home Assistant, Tasmota, Shelly, ESPHome, hoặc Webhook LAN: "
+            "bật/tắt/đảo trạng thái (on/off/toggle), chỉnh độ sáng đèn 1-100% (brightness), tắt/bật hết đèn (target='tất cả đèn'), "
+            "xem danh sách thiết bị (list), đọc cảm biến (sensors), quét Home Assistant/ESPHome trên Wi-Fi (discover)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "description": "on, off, toggle, list, sensors, discover, sync_ha."},
+                "target": {"type": "string", "description": "Tên thiết bị (VD: 'đèn phòng ngủ', 'ổ cắm quạt', 'rèm cửa', hoặc 'tất cả đèn')."},
+                "brightness": {"type": "integer", "description": "Độ sáng đèn từ 1 đến 100% (tùy chọn)."},
+            },
+            "required": ["action"],
+        },
+    },
+    {
         "name": "note_manage",
         "description": "Ghi chú nhanh trên điện thoại: add (thêm ghi chú), list (đọc ghi chú), clear (xóa hết).",
         "inputSchema": {
@@ -845,6 +862,12 @@ def tool_smart_home_scene(arguments: dict[str, Any]) -> str:
         res = smart_scenes.upgrade_android_tv(act, tv_ip=str(arguments.get("tv_ip") or ""))
         return str(res.get("message") or "Đã xử lý nâng cấp TV.")
     return "Hành động smart_home_scene hợp lệ: scene, sleep_timer, list_timers, cancel_timer, install_smarttube, boost_tv."
+
+
+def tool_iot_control(arguments: dict[str, Any]) -> str:
+    import iot_hub
+    res = iot_hub.iot_control(arguments)
+    return str(res.get("message") or "Đã gửi lệnh điều khiển nhà thông minh.")
 
 
 def _load_notes() -> list[dict[str, str]]:
@@ -1435,6 +1458,8 @@ async def handle_jsonrpc(msg: dict[str, Any], allowed_tools: set[str] | None = N
             text = await asyncio.to_thread(tool_tv_control, args)
         elif name == "smart_home_scene":
             text = await asyncio.to_thread(tool_smart_home_scene, args)
+        elif name == "iot_control":
+            text = await asyncio.to_thread(tool_iot_control, args)
         elif name == "note_manage":
             text = tool_note_manage(args)
         elif name == "reminder_set":
