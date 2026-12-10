@@ -524,7 +524,9 @@ _STT_HALLUCINATIONS = (
     "subscribe cho kênh",
     "đăng ký kênh",
     "cảm ơn các bạn đã xem",
+    "cảm ơn các bạn đã đón xem",
     "hẹn gặp lại các bạn",
+    "hẹn gặp lại trong",
     "xin chào tất cả các bạn",
     "xin chào các bạn",
     "cảm ơn các bạn đã theo dõi",
@@ -538,22 +540,19 @@ def transcribe_pcm16k(pcm: np.ndarray) -> str:
     if peak < 0.004:
         print(f"[Xiaozhi STT] Too quiet (rms={rms:.4f}, peak={peak:.4f}), skipping.", flush=True)
         return ""
-    # Silero VAD ONNX (~6ms): reject quiet background noise; NEVER drop loud close-mic speech (rms >= 0.025)
+    # Silero VAD ONNX (~6ms): always trust Silero to reject mic pop/static/noise (even peak > 1.0!)
     try:
         from faster_whisper.vad import VadOptions, get_speech_timestamps
         ts = get_speech_timestamps(
             work,
-            VadOptions(threshold=0.25, min_speech_duration_ms=140, min_silence_duration_ms=300),
+            VadOptions(threshold=0.28, min_speech_duration_ms=160, min_silence_duration_ms=300),
         )
-        if ts:
-            s0 = max(0, int(ts[0]["start"]) - 2400)
-            s1 = min(len(work), int(ts[-1]["end"]) + 2400)
-            work = work[s0:s1]
-        elif rms < 0.025:
-            print(f"[Xiaozhi Silero VAD] Quiet non-speech rejected (rms={rms:.4f}, peak={peak:.4f})", flush=True)
+        if not ts:
+            print(f"[Xiaozhi Silero VAD] Non-speech/static rejected (rms={rms:.4f}, peak={peak:.4f})", flush=True)
             return ""
-        else:
-            print(f"[Xiaozhi Silero VAD] Keeping loud close-mic audio (rms={rms:.4f}, peak={peak:.4f})", flush=True)
+        s0 = max(0, int(ts[0]["start"]) - 2400)
+        s1 = min(len(work), int(ts[-1]["end"]) + 2400)
+        work = work[s0:s1]
     except Exception:
         pass
     try:
