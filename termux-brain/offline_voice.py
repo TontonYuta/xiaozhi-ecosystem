@@ -262,6 +262,11 @@ def synthesize_vieneu_wav(text: str, voice: str = "Hải Đăng", *, pc_urls: li
     clean = str(text or "").strip()[:500]
     if not clean:
         return False, "Thiếu nội dung cần đọc.", "none"
+    try:
+        import vn_tts_norm
+        clean = vn_tts_norm.normalize_for_tts(clean)[:500]
+    except Exception:
+        pass
 
     cache_key = (str(voice or "Hải Đăng").strip(), clean)
     if pc_urls is None and cache_key in _VIENEU_WAV_CACHE:
@@ -319,6 +324,11 @@ def synthesize_vietnamese_wav(text: str, *, model_path: str = "") -> tuple[bool,
     clean = str(text or "").strip()[:500]
     if not clean:
         return False, "Thiếu nội dung cần đọc.", "none"
+    try:
+        import vn_tts_norm
+        clean = vn_tts_norm.normalize_for_tts(clean)[:500]
+    except Exception:
+        pass
 
     m_path, c_path = _find_piper_model(model_path)
     if m_path:
