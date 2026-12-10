@@ -212,12 +212,27 @@ def encode_wav_to_opus_frames(wav_bytes: bytes, target_sr: int = SERVER_SR, fram
     return frames_out
 
 
+_STT_HALLUCINATIONS = (
+    "la la school",
+    "lalaschool",
+    "ghiền mì gõ",
+    "subscribe cho kênh",
+    "đăng ký kênh",
+    "cảm ơn các bạn đã xem video",
+    "hẹn gặp lại các bạn trong những video",
+)
+
+
 def transcribe_pcm16k(pcm: np.ndarray) -> str:
     if len(pcm) < 3200:  # < 0.2s
         return ""
     model = _get_whisper()
     segs, _ = model.transcribe(pcm, language="vi", beam_size=1, vad_filter=True)
-    return " ".join(s.text.strip() for s in segs if s.text.strip()).strip()
+    text = " ".join(s.text.strip() for s in segs if s.text.strip()).strip()
+    low = text.lower()
+    if any(h in low for h in _STT_HALLUCINATIONS):
+        return ""
+    return text
 
 
 def query_ollama_llm(history: list[dict[str, str]], user_text: str) -> str:

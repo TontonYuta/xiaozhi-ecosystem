@@ -954,7 +954,7 @@ def handle_medical_qa(payload: dict) -> dict:
                     target=lambda: (
                         reminder_tts.build_reminder_mp3(rid, clean, CACHE_DIR),
                         reminder_tts.announce_reminder_on_robot(
-                            rid, _LAST_ROBOT_IP, _local_ip_for(_LAST_ROBOT_IP), PORT, CACHE_DIR
+                            rid, clean, CACHE_DIR, robot_ip=_LAST_ROBOT_IP, server_port=PORT
                         ),
                         reminder_tts.cleanup_reminder_audio(rid, CACHE_DIR, delay_sec=45.0),
                     ),
