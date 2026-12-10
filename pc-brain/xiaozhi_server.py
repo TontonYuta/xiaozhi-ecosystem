@@ -336,11 +336,38 @@ _STT_HALLUCINATIONS = (
 def transcribe_pcm16k(pcm: np.ndarray) -> str:
     if len(pcm) < 3200:  # < 0.2s
         return ""
+    rms = float(np.sqrt(np.mean(pcm * pcm)))
+    peak = float(np.max(np.abs(pcm)))
+    if peak < 0.004:
+        print(f"[Xiaozhi STT] Too quiet (rms={rms:.4f}, peak={peak:.4f}), skipping.", flush=True)
+        return ""
+    # Auto-gain normalize quiet ESP32-S3 mic audio so Whisper hears it clearly
+    work = pcm
+    if peak < 0.65:
+        gain = min(18.0, 0.75 / max(peak, 1e-6))
+        work = np.clip(pcm * gain, -1.0, 1.0).astype(np.float32)
+    try:
+        with wave.open("/tmp/last_domee_stt.wav", "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes((np.clip(work, -1.0, 1.0) * 32767.0).astype(np.int16).tobytes())
+    except Exception:
+        pass
     model = _get_whisper()
-    segs, _ = model.transcribe(pcm, language="vi", beam_size=1, vad_filter=True)
+    segs, _ = model.transcribe(
+        work,
+        language="vi",
+        beam_size=1,
+        vad_filter=False,
+        condition_on_previous_text=False,
+        no_speech_threshold=0.7,
+    )
     text = " ".join(s.text.strip() for s in segs if s.text.strip()).strip()
+    print(f"[Xiaozhi STT raw] rms={rms:.4f} peak={peak:.4f} text={text!r}", flush=True)
     low = text.lower()
     if any(h in low for h in _STT_HALLUCINATIONS):
+        print(f"[Xiaozhi STT] Filtered hallucination: {text!r}", flush=True)
         return ""
     return text
 
