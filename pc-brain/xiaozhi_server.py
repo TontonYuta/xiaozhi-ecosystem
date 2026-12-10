@@ -31,7 +31,14 @@ import tts_engine
 
 OTA_PORT = int(os.environ.get("XIAOZHI_OTA_PORT", "8003"))
 WS_PORT = int(os.environ.get("XIAOZHI_WS_PORT", "8000"))
-OLLAMA_URL = os.environ.get("XIAOZHI_OLLAMA_URL", "http://192.168.94.192:11434").rstrip("/")
+PUBLIC_URL = os.environ.get("XIAOZHI_PUBLIC_URL", "").strip().rstrip("/")
+LLM_API_KEY = os.environ.get("XIAOZHI_LLM_API_KEY", os.environ.get("GEMINI_API_KEY", "")).strip()
+LLM_API_URL = os.environ.get(
+    "XIAOZHI_LLM_URL",
+    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+).strip()
+LLM_API_MODEL = os.environ.get("XIAOZHI_LLM_MODEL", "gemini-2.5-flash").strip()
+OLLAMA_URL = os.environ.get("XIAOZHI_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 OLLAMA_MODEL = os.environ.get("XIAOZHI_OLLAMA_MODEL", "qwen2.5:1.5b")
 TTS_VOICE = os.environ.get("XIAOZHI_TTS_VOICE", "Hải Đăng")
 WHISPER_MODEL = os.environ.get("XIAOZHI_WHISPER_MODEL", "base")
@@ -41,9 +48,9 @@ FRAME_MS = 60
 SAMPLES_PER_FRAME = SERVER_SR * FRAME_MS // 1000  # 1440 samples @ 24kHz
 
 SYSTEM_PROMPT = (
-    "Bạn là robot trợ lý thông minh Xiaozhi chạy cục bộ với giọng Hải Đăng. "
-    "Luôn trả lời bằng tiếng Việt tự nhiên, thân thiện và CỰC KỲ NGẮN GỌN tối đa 1 đến 2 câu (dưới 35 từ). "
-    "Không dùng markdown, không liệt kê gạch đầu dòng."
+    "Bạn là robot trợ lý thông minh Xiaozhi với giọng Hải Đăng. "
+    "CHỈ trả lời 100% bằng tiếng Việt có dấu tự nhiên, TUYỆT ĐỐI KHÔNG dùng chữ Hán hay tiếng Trung. "
+    "Trả lời CỰC KỲ NGẮN GỌN tối đa 1 đến 2 câu (dưới 35 từ), không dùng markdown, không dùng ký hiệu '/'."
 )
 
 _WHISPER_LOCK = threading.Lock()
@@ -108,11 +115,21 @@ def _get_whisper() -> Any:
         return _WHISPER_INST
 
 
-def build_ota_response(host_ip: str | None = None, ws_port: int = WS_PORT) -> dict[str, Any]:
-    ip = host_ip or get_lan_ip()
+def build_ota_response(
+    host_ip: str | None = None,
+    ws_port: int = WS_PORT,
+    *,
+    public_base_url: str = "",
+) -> dict[str, Any]:
+    pub = (public_base_url or PUBLIC_URL).strip().rstrip("/")
+    if pub:
+        ws_url = pub.replace("https://", "wss://", 1).replace("http://", "ws://", 1) + "/xiaozhi/v1/"
+    else:
+        ip = host_ip or get_lan_ip()
+        ws_url = f"ws://{ip}:{ws_port}/xiaozhi/v1/"
     return {
         "websocket": {
-            "url": f"ws://{ip}:{ws_port}/xiaozhi/v1/",
+            "url": ws_url,
             "token": "local-haidang",
             "version": 1,
         },
@@ -237,6 +254,35 @@ def transcribe_pcm16k(pcm: np.ndarray) -> str:
 
 def query_ollama_llm(history: list[dict[str, str]], user_text: str) -> str:
     msgs = [{"role": "system", "content": SYSTEM_PROMPT}] + history[-6:] + [{"role": "user", "content": user_text}]
+    # 1) Prefer fast Cloud OpenAI-compatible API (e.g. Gemini 2.5 Flash) when API key is configured
+    if LLM_API_KEY:
+        try:
+            payload = json.dumps({
+                "model": LLM_API_MODEL,
+                "messages": msgs,
+                "temperature": 0.4,
+                "max_tokens": 120,
+            }, ensure_ascii=False).encode("utf-8")
+            req = urllib.request.Request(
+                LLM_API_URL,
+                data=payload,
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {LLM_API_KEY}",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=15.0) as resp:
+                d = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                choices = d.get("choices") or []
+                if choices:
+                    reply = str((choices[0].get("message") or {}).get("content") or "").strip()
+                    if reply:
+                        return reply
+        except Exception as exc:
+            print(f"[Xiaozhi LLM] Cloud API fallback to Ollama: {exc}", flush=True)
+
+    # 2) Local Ollama fallback
     payload = json.dumps({
         "model": OLLAMA_MODEL,
         "messages": msgs,
@@ -256,7 +302,7 @@ def query_ollama_llm(history: list[dict[str, str]], user_text: str) -> str:
             return reply or "Xin lỗi, tôi chưa nghe rõ, bạn nói lại nhé."
     except Exception as exc:
         print(f"[Xiaozhi Local LLM] Ollama error ({OLLAMA_URL}): {exc}", flush=True)
-        return "Không kết nối được bộ não Ollama trên điện thoại."
+        return "Chưa cấu hình API Key hoặc Ollama trên máy chủ Laptop."
 
 
 class OtaHandler(BaseHTTPRequestHandler):
@@ -447,6 +493,42 @@ async def handle_ws_client(ws: Any) -> None:
         await cancel_tts()
 
 
+def _http_on_ws_port(connection: Any, request: Any) -> Any:
+    """Serve HTTP OTA (/xiaozhi/ota/) & status on the SAME port (:8000) as WebSocket for 1-tunnel remote access."""
+    from http import HTTPStatus
+    from websockets.datastructures import Headers
+    from websockets.http11 import Response
+
+    upgrade = str(request.headers.get("Upgrade", "")).lower()
+    if upgrade == "websocket":
+        return None  # Let websockets proceed with WS handshake
+
+    path = str(request.path or "/")
+    host = str(request.headers.get("Host") or "").strip()
+    proto = str(request.headers.get("X-Forwarded-Proto") or "").lower().strip()
+    if not proto and host and not host.startswith(("127.", "192.168.", "10.", "localhost")):
+        proto = "https"
+
+    def _json_resp(obj: dict[str, Any], status: HTTPStatus = HTTPStatus.OK) -> Response:
+        raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        return Response(
+            status.value,
+            status.phrase,
+            Headers([("Content-Type", "application/json"), ("Content-Length", str(len(raw)))]),
+            raw,
+        )
+
+    if path.startswith("/xiaozhi/ota") or path == "/health":
+        pub = f"{proto}://{host}" if (proto == "https" and host) else (f"http://{host}" if host else "")
+        print(f"[Xiaozhi Unified OTA] Check-in path={path} host={host} proto={proto or 'http'}", flush=True)
+        return _json_resp(build_ota_response(public_base_url=pub))
+
+    if path.startswith("/api/local_voice/status"):
+        return _json_resp(get_local_voice_status())
+
+    return _json_resp({"ok": False, "error": "not found"}, HTTPStatus.NOT_FOUND)
+
+
 async def run_server() -> None:
     import websockets
 
@@ -454,15 +536,22 @@ async def run_server() -> None:
     threading.Thread(target=tts_engine.prewarm_vieneu, daemon=True).start()
     threading.Thread(target=_get_whisper, daemon=True).start()
     ip = get_lan_ip()
+    llm_info = f"Cloud ({LLM_API_MODEL})" if LLM_API_KEY else f"Ollama {OLLAMA_URL} ({OLLAMA_MODEL})"
     print(
-        f"[Xiaozhi Local Voice Server] READY!\n"
-        f"  OTA URL : http://{ip}:{OTA_PORT}/xiaozhi/ota/\n"
-        f"  WS  URL : ws://{ip}:{WS_PORT}/xiaozhi/v1/\n"
-        f"  LLM     : {OLLAMA_URL} ({OLLAMA_MODEL})\n"
-        f"  TTS     : VieNeu-TTS ({TTS_VOICE}) 48kHz -> Opus {SERVER_SR}Hz",
+        f"[Xiaozhi Voice Server] READY (Unified Port :{WS_PORT} for Remote Tunnel + LAN :{OTA_PORT})!\n"
+        f"  Unified OTA : http://{ip}:{WS_PORT}/xiaozhi/ota/\n"
+        f"  WS URL      : ws://{ip}:{WS_PORT}/xiaozhi/v1/\n"
+        f"  LLM         : {llm_info}\n"
+        f"  TTS         : VieNeu-TTS ({TTS_VOICE}) 48kHz -> Opus {SERVER_SR}Hz",
         flush=True,
     )
-    async with websockets.serve(handle_ws_client, "0.0.0.0", WS_PORT, max_size=2**20):
+    async with websockets.serve(
+        handle_ws_client,
+        "0.0.0.0",
+        WS_PORT,
+        max_size=2**20,
+        process_request=_http_on_ws_port,
+    ):
         await asyncio.Future()
 
 
