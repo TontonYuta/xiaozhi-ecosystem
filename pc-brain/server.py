@@ -101,6 +101,9 @@ class PcBrainHandler(BaseHTTPRequestHandler):
             models = [{"id": m, "object": "model"} for m in (bk.get("models") or [CFG.default_model])]
             self._send_json({"object": "list", "data": models})
             return
+        if path == "/api/pc_brain/voices":
+            self._send_json({"ok": True, "engine": tts_engine.detect_tts_engine(), "voices": tts_engine.list_vieneu_voices()})
+            return
         self._send_json({"ok": False, "error": "not found"}, 404)
 
     def do_POST(self) -> None:
@@ -121,6 +124,24 @@ class PcBrainHandler(BaseHTTPRequestHandler):
                 model=str(body.get("model") or ""),
             )
             self._send_json(res, 200 if res.get("ok") else 503)
+            return
+
+        if path in ("/api/pc_brain/tts", "/v1/audio/speech"):
+            text = str(body.get("text") or body.get("input") or "").strip()
+            voice = str(body.get("voice") or "Hải Đăng").strip()
+            if voice.lower() in ("alloy", "echo", "fable", "onyx", "nova", "shimmer", "default"):
+                voice = "Hải Đăng"
+            ok, data = tts_engine.synthesize_wav(text, voice=voice)
+            if not ok or not isinstance(data, (bytes, bytearray)):
+                self._send_json({"ok": False, "error": str(data)}, 503)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav")
+            self.send_header("X-TTS-Engine", tts_engine.detect_tts_engine())
+            self.send_header("X-TTS-Voice", voice.encode("ascii", "ignore").decode("ascii") or "vieneu")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
             return
 
         if path == "/v1/chat/completions":
@@ -155,6 +176,7 @@ class PcBrainHandler(BaseHTTPRequestHandler):
 
 def main() -> None:
     threading.Thread(target=_udp_discovery_loop, args=(CFG,), daemon=True).start()
+    threading.Thread(target=tts_engine.prewarm_vieneu, daemon=True).start()
     st = build_status(CFG)
     hw = st["hardware"]
     print(

@@ -2660,6 +2660,64 @@ class MusicHandler(BaseHTTPRequestHandler):
             )
             self._send_json(res, 200)
             return
+        if path == "/api/offline/tts":
+            import offline_voice
+            body = self._read_json_body()
+            txt = str(body.get("text") or "").strip()
+            if body.get("play"):
+                ok, eng = offline_voice.speak_vietnamese_offline(txt)
+                self._send_json({"ok": ok, "engine": eng, "message": f"Đã đọc offline ({eng})." if ok else eng}, 200 if ok else 400)
+                return
+            ok, data, eng = offline_voice.synthesize_vietnamese_wav(txt)
+            if not ok or not isinstance(data, (bytes, bytearray)):
+                self._send_json({"ok": False, "engine": eng, "error": str(data)}, 400)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav")
+            self.send_header("X-TTS-Engine", eng)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if path == "/v1/audio/speech":
+            import offline_voice
+            import reminder_tts
+            body = self._read_json_body()
+            txt = str(body.get("input") or body.get("text") or "").strip()
+            v_req = str(body.get("voice") or "").strip()
+            if not v_req or v_req.lower() in ("alloy", "echo", "fable", "onyx", "nova", "shimmer", "default"):
+                v_cfg = str(reminder_tts.load_voice_config().get("voice") or "vieneu:Hải Đăng")
+                v_req = v_cfg.split(":", 1)[1] if v_cfg.startswith("vieneu:") else "Hải Đăng"
+            ok, data, eng = offline_voice.synthesize_vieneu_wav(txt, voice=v_req)
+            if not ok or not isinstance(data, (bytes, bytearray)):
+                self._send_json({"ok": False, "engine": eng, "error": str(data)}, 503)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav")
+            self.send_header("X-TTS-Engine", eng)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if path == "/api/system/optimize_ram":
+            import ram_optimizer
+            self._send_json(ram_optimizer.optimize_ram(), 200)
+            return
+        if path == "/api/voice/config":
+            import reminder_tts
+            cfg = reminder_tts.save_voice_config(self._read_json_body())
+            lbl = next((v["label"] for v in cfg["voices"] if v["id"] == cfg["voice"]), cfg["voice"])
+            self._send_json({"ok": True, **cfg, "message": f"Đã đổi giọng robot sang {lbl} ({cfg['rate']})."}, 200)
+            return
+        if path == "/api/voice/test":
+            import reminder_tts
+            body = self._read_json_body()
+            client_audio = bool(body.get("client_audio"))
+            ok, msg = reminder_tts.test_voice_preview(str(body.get("text") or ""), play_local=not client_audio)
+            p_path, _ = reminder_tts.get_voice_preview_file()
+            audio_url = f"/api/voice/preview_audio?t={int(time.time() * 1000)}" if (ok and p_path) else ""
+            self._send_json({"ok": ok, "message": msg, "audio_url": audio_url}, 200 if ok else 400)
+            return
         if path == "/api/mcp_config":
             import mcp_config
             payload = self._read_json_body()
@@ -2766,6 +2824,37 @@ class MusicHandler(BaseHTTPRequestHandler):
         if path == "/api/offline/status":
             import offline_brain
             self._send_json(offline_brain.get_offline_status(), 200)
+            return
+
+        if path == "/api/offline/voice_status":
+            import offline_voice
+            self._send_json(offline_voice.get_offline_voice_status(), 200)
+            return
+
+        if path == "/api/system/ram":
+            import ram_optimizer
+            self._send_json(ram_optimizer.get_ram_status(), 200)
+            return
+
+        if path == "/api/voice/config":
+            import reminder_tts
+            self._send_json({"ok": True, **reminder_tts.load_voice_config()}, 200)
+            return
+
+        if path == "/api/voice/preview_audio":
+            import reminder_tts
+            p_path, mime = reminder_tts.get_voice_preview_file()
+            if p_path and os.path.isfile(p_path):
+                with open(p_path, "rb") as f:
+                    data = f.read()
+                self.send_response(200)
+                self.send_header("Content-Type", mime)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            else:
+                self._send_json({"ok": False, "error": "no preview audio"}, 404)
             return
 
         if path == "/api/vision/last.jpg":

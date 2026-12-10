@@ -1410,6 +1410,35 @@
         <input type="text" id="off-llm-url" placeholder="Local LLM URL (VD: http://127.0.0.1:8080 hoặc Ollama :11434)">
         <button type="button" class="btn sm primary" onclick="saveOfflineLlmUrl()">Lưu</button>
       </div>
+      <div class="ctrl-row" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border)">
+        <div class="ctrl-meta">
+          <div class="ctrl-name">Tối ưu RAM Mi 10S</div>
+          <div class="ctrl-desc" id="ram-status-desc">Giải phóng cache AI/TTS & tiến trình treo</div>
+        </div>
+        <button type="button" class="btn sm" id="btn-opt-ram" onclick="optimizeMi10sRam()">Dọn RAM</button>
+      </div>
+    </div>
+
+    <div class="card" id="voice-select-card">
+      <div class="card-head">
+        <h2 class="card-title"><span class="accent-dot amber"></span>Giọng nói của Robot</h2>
+        <span class="badge" id="voice-cur-badge">Hoài My</span>
+      </div>
+      <div class="chips" id="voice-chips-list" style="margin-bottom:8px">
+        <button type="button" class="chip" data-voice="vieneu:Hải Đăng" onclick="pickRobotVoice('vieneu:Hải Đăng')">VieNeu — Hải Đăng</button>
+        <button type="button" class="chip" data-voice="vieneu:Trúc Ly" onclick="pickRobotVoice('vieneu:Trúc Ly')">VieNeu — Trúc Ly</button>
+        <button type="button" class="chip active" data-voice="vi-VN-HoaiMyNeural" onclick="pickRobotVoice('vi-VN-HoaiMyNeural')">Hoài My (Nữ VN)</button>
+        <button type="button" class="chip" data-voice="vi-VN-NamMinhNeural" onclick="pickRobotVoice('vi-VN-NamMinhNeural')">Nam Minh (Nam VN)</button>
+        <button type="button" class="chip" data-voice="piper:vi_VN-vais1000-medium" onclick="pickRobotVoice('piper:vi_VN-vais1000-medium')">Piper Neural (Offline)</button>
+        <button type="button" class="chip" data-voice="android:vi" onclick="pickRobotVoice('android:vi')">Android TTS (Offline)</button>
+        <button type="button" class="chip" data-voice="en-US-JennyNeural" onclick="pickRobotVoice('en-US-JennyNeural')">Jenny (English)</button>
+      </div>
+      <div class="seg compact" style="margin-bottom:8px">
+        <button type="button" id="vrate-slow" onclick="pickRobotRate('-15%')">Chậm</button>
+        <button type="button" id="vrate-norm" class="active" onclick="pickRobotRate('+0%')">Bình thường</button>
+        <button type="button" id="vrate-fast" onclick="pickRobotRate('+15%')">Nhanh</button>
+      </div>
+      <button type="button" id="btn-voice-test" class="btn sm primary full" onclick="testRobotVoice()">Nghe thử giọng đang chọn</button>
     </div>
 
     <div class="card" id="mcp-card">
@@ -1666,7 +1695,7 @@ function switchTab(name, btn){
     if (currentDeviceSub === 'ir' && _stale('ir', 20000)) loadIrStatus();
   }
   if (name === 'utils' && _stale('utils', 15000)) { loadReminders(); loadNotes(); loadVisionStatus(); }
-  if (name === 'sys' && _stale('sys', 15000)) { loadMcpConfig(); loadOfflineStatus(); }
+  if (name === 'sys' && _stale('sys', 15000)) { loadMcpConfig(); loadOfflineStatus(); loadVoiceConfig(); }
   updateMiniBar();
 }
 
@@ -3207,6 +3236,92 @@ async function saveOfflineLlmUrl(){
     if (d && d.status) renderOfflineStatus(d.status);
     toast('Đã lưu địa chỉ Local LLM');
   } catch (e) { toast('Lỗi lưu địa chỉ Local LLM'); }
+}
+
+function renderVoiceConfig(cfg){
+  if (!cfg) return;
+  const v = cfg.voice || 'vi-VN-HoaiMyNeural';
+  const r = cfg.rate || '+0%';
+  document.querySelectorAll('#voice-chips-list .chip').forEach(el => {
+    el.classList.toggle('active', el.dataset.voice === v);
+  });
+  if ($('vrate-slow')) $('vrate-slow').classList.toggle('active', r === '-15%');
+  if ($('vrate-norm')) $('vrate-norm').classList.toggle('active', r === '+0%');
+  if ($('vrate-fast')) $('vrate-fast').classList.toggle('active', r === '+15%');
+  const b = $('voice-cur-badge');
+  if (b) {
+    const found = (cfg.voices || []).find(x => x.id === v);
+    b.textContent = found ? found.label : v;
+    b.className = v.startsWith('piper:') || v.startsWith('android:') ? 'badge warn' : 'badge ok';
+  }
+}
+
+async function loadVoiceConfig(){
+  try {
+    const d = await api('/api/voice/config');
+    if (d && d.ok) renderVoiceConfig(d);
+  } catch (e) {}
+}
+
+async function pickRobotVoice(voice){
+  try {
+    const d = await postJson('/api/voice/config', { voice });
+    if (d && d.ok) { renderVoiceConfig(d); toast(d.message || 'Đã đổi giọng robot'); }
+  } catch (e) { toast('Lỗi đổi giọng robot'); }
+}
+
+async function pickRobotRate(rate){
+  try {
+    const d = await postJson('/api/voice/config', { rate });
+    if (d && d.ok) { renderVoiceConfig(d); toast(d.message || 'Đã đổi tốc độ đọc'); }
+  } catch (e) { toast('Lỗi đổi tốc độ đọc'); }
+}
+
+async function optimizeMi10sRam(){
+  const btn = document.getElementById('btn-opt-ram');
+  const desc = document.getElementById('ram-status-desc');
+  if (btn) { btn.disabled = true; btn.textContent = 'Đang dọn...'; }
+  try {
+    const d = await postJson('/api/system/optimize_ram', {});
+    if (d && d.ok) {
+      if (desc && d.after) desc.textContent = `Trống ${d.after.available_mb} / ${d.after.total_mb} MB (Server ${d.after.server_rss_mb} MB)`;
+      toast(d.message || 'Đã tối ưu RAM Mi 10S');
+    }
+  } catch (e) { toast('Lỗi dọn RAM'); }
+  finally { if (btn) { btn.disabled = false; btn.textContent = 'Dọn RAM'; } }
+}
+
+let _voicePreviewAudio = null;
+async function testRobotVoice(){
+  const btn = document.getElementById('btn-voice-test');
+  if (btn && btn.disabled) return;
+  if (_voicePreviewAudio) { try { _voicePreviewAudio.pause(); _voicePreviewAudio.currentTime = 0; } catch(_){} }
+  if (btn) { btn.disabled = true; btn.textContent = 'Đang tạo giọng...'; }
+  const ctl = new AbortController();
+  const tid = setTimeout(() => ctl.abort(), 20000);
+  try {
+    const r = await fetch('/api/voice/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ client_audio: true }),
+      signal: ctl.signal,
+    });
+    const d = await r.json();
+    if (!d || !d.ok) { toast((d && d.message) || 'Lỗi phát thử giọng'); return; }
+    toast(d.message || 'Đang phát thử giọng');
+    if (d.audio_url) {
+      _voicePreviewAudio = new Audio(d.audio_url);
+      _voicePreviewAudio.play().catch(() => {
+        // Fallback: if browser blocks autoplay, trigger local Mi 10S speaker playback
+        postJson('/api/voice/test', { client_audio: false }).catch(()=>{});
+      });
+    }
+  } catch (e) {
+    toast(e && e.name === 'AbortError' ? 'Quá thời gian tạo giọng (PC Brain đang tải model)' : 'Lỗi phát thử giọng');
+  } finally {
+    clearTimeout(tid);
+    if (btn) { btn.disabled = false; btn.textContent = 'Nghe thử giọng đang chọn'; }
+  }
 }
 
 async function irSend(payload){
