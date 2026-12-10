@@ -1,0 +1,401 @@
+"""Self-Hosted Xiaozhi ESP32-S3 Voice Server (100% Offline, VieNeu Hải Đăng TTS + Mi 10S Ollama).
+
+Replaces Xiaozhi Cloud (`api.tenclass.net`) completely for Domee / Round LCD / OLED robots:
+  - HTTP OTA Server   (:8003) -> `POST /xiaozhi/ota/` returns local WebSocket URL
+  - WebSocket Server  (:8000) -> `/xiaozhi/v1/` (Xiaozhi binary v1/v2/v3 Opus protocol)
+  - STT (Vietnamese)  -> `faster-whisper` (int8 CPU, offline)
+  - LLM (Vietnamese)  -> Mi 10S Ollama (`http://192.168.94.192:11434`, `qwen2.5:1.5b`)
+  - TTS (48kHz->24k)  -> `VieNeu-TTS` (`Hải Đăng` / `Trúc Ly`) via `tts_engine.py`
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import os
+import socket
+import struct
+import threading
+import time
+import urllib.request
+import uuid
+import wave
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+
+import av
+import numpy as np
+
+import tts_engine
+
+OTA_PORT = int(os.environ.get("XIAOZHI_OTA_PORT", "8003"))
+WS_PORT = int(os.environ.get("XIAOZHI_WS_PORT", "8000"))
+OLLAMA_URL = os.environ.get("XIAOZHI_OLLAMA_URL", "http://192.168.94.192:11434").rstrip("/")
+OLLAMA_MODEL = os.environ.get("XIAOZHI_OLLAMA_MODEL", "qwen2.5:1.5b")
+TTS_VOICE = os.environ.get("XIAOZHI_TTS_VOICE", "Hải Đăng")
+WHISPER_MODEL = os.environ.get("XIAOZHI_WHISPER_MODEL", "base")
+
+SERVER_SR = 24000
+FRAME_MS = 60
+SAMPLES_PER_FRAME = SERVER_SR * FRAME_MS // 1000  # 1440 samples @ 24kHz
+
+SYSTEM_PROMPT = (
+    "Bạn là robot trợ lý thông minh Xiaozhi chạy cục bộ với giọng Hải Đăng. "
+    "Luôn trả lời bằng tiếng Việt tự nhiên, thân thiện và CỰC KỲ NGẮN GỌN tối đa 1 đến 2 câu (dưới 35 từ). "
+    "Không dùng markdown, không liệt kê gạch đầu dòng."
+)
+
+_WHISPER_LOCK = threading.Lock()
+_WHISPER_INST: Any = None
+
+
+def get_lan_ip() -> str:
+    env_ip = os.environ.get("XIAOZHI_LAN_IP", "").strip()
+    if env_ip:
+        return env_ip
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("192.168.94.192", 80))
+        return s.getsockname()[0]
+    except OSError:
+        try:
+            s.connect(("8.8.8.8", 80))
+            return s.getsockname()[0]
+        except OSError:
+            return "127.0.0.1"
+    finally:
+        s.close()
+
+
+def _get_whisper() -> Any:
+    global _WHISPER_INST
+    with _WHISPER_LOCK:
+        if _WHISPER_INST is None:
+            from faster_whisper import WhisperModel
+            print(f"[Xiaozhi Local] Loading faster-whisper '{WHISPER_MODEL}' (int8 CPU)...", flush=True)
+            _WHISPER_INST = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8", cpu_threads=4)
+            print(f"[Xiaozhi Local] faster-whisper '{WHISPER_MODEL}' ready!", flush=True)
+        return _WHISPER_INST
+
+
+def build_ota_response(host_ip: str | None = None, ws_port: int = WS_PORT) -> dict[str, Any]:
+    ip = host_ip or get_lan_ip()
+    return {
+        "websocket": {
+            "url": f"ws://{ip}:{ws_port}/xiaozhi/v1/",
+            "token": "local-haidang",
+            "version": 1,
+        },
+        "server_time": {
+            "timestamp": int(time.time() * 1000),
+            "timezone_offset": 420,
+        },
+        "firmware": {
+            "version": "0.0.1",
+            "url": "",
+        },
+    }
+
+
+def unpack_binary_audio(data: bytes, version: int) -> bytes:
+    if version == 2 and len(data) > 16:
+        _, _, _, payload_size = struct.unpack("!HHII", data[:12])
+        return data[16 : 16 + payload_size] if len(data) >= 16 + payload_size else data[16:]
+    if version == 3 and len(data) > 4:
+        _, _, payload_size = struct.unpack("!BBH", data[:4])
+        return data[4 : 4 + payload_size] if len(data) >= 4 + payload_size else data[4:]
+    return data
+
+
+def pack_binary_audio(opus_payload: bytes, version: int, timestamp: int = 0) -> bytes:
+    if version == 2:
+        return struct.pack("!HHII", 2, 0, 0, timestamp) + struct.pack("!I", len(opus_payload))[:0] + opus_payload
+    if version == 3:
+        return struct.pack("!BBH", 0, 0, len(opus_payload)) + opus_payload
+    return opus_payload
+
+
+def decode_opus_packets_to_pcm16k(packets: list[bytes]) -> np.ndarray:
+    """Decode raw Opus packets from ESP32-S3 (16kHz mono) into float32 numpy array."""
+    if not packets:
+        return np.zeros(0, dtype=np.float32)
+    dec = av.CodecContext.create("opus", "r")
+    dec.sample_rate = 16000
+    dec.layout = "mono"
+    resampler = av.AudioResampler(format="fltp", layout="mono", rate=16000)
+    chunks: list[np.ndarray] = []
+    for raw in packets:
+        if not raw:
+            continue
+        try:
+            for frame in dec.decode(av.Packet(raw)):
+                for rf in resampler.resample(frame):
+                    arr = rf.to_ndarray().reshape(-1).astype(np.float32)
+                    chunks.append(arr)
+        except Exception:
+            continue
+    return np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.float32)
+
+
+def encode_wav_to_opus_frames(wav_bytes: bytes, target_sr: int = SERVER_SR, frame_ms: int = FRAME_MS) -> list[bytes]:
+    """Convert WAV bytes (e.g. 48kHz VieNeu) into fixed 60ms Opus frames for ESP32-S3."""
+    with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+        in_sr = wf.getframerate()
+        n_ch = wf.getnchannels()
+        raw_pcm = wf.readframes(wf.getnframes())
+    pcm = np.frombuffer(raw_pcm, dtype=np.int16)
+    if n_ch > 1:
+        pcm = pcm.reshape(-1, n_ch).mean(axis=1).astype(np.int16)
+
+    # Linear resample to target_sr (24kHz)
+    if in_sr != target_sr and len(pcm) > 1:
+        n_out = int(round(len(pcm) * target_sr / in_sr))
+        x_old = np.linspace(0.0, 1.0, len(pcm), endpoint=False)
+        x_new = np.linspace(0.0, 1.0, n_out, endpoint=False)
+        pcm = np.interp(x_new, x_old, pcm.astype(np.float32)).astype(np.int16)
+
+    enc = av.CodecContext.create("opus", "w")
+    enc.sample_rate = target_sr
+    enc.layout = "mono"
+    enc.format = "s16"
+    enc.bit_rate = 32000
+    enc.options = {"frame_duration": str(frame_ms), "application": "voip"}
+    enc.open()
+
+    step = target_sr * frame_ms // 1000
+    rem = len(pcm) % step
+    if rem:
+        pcm = np.pad(pcm, (0, step - rem), mode="constant")
+
+    frames_out: list[bytes] = []
+    pts = 0
+    for i in range(0, len(pcm), step):
+        chunk = pcm[i : i + step].reshape(1, -1)
+        af = av.AudioFrame.from_ndarray(chunk, format="s16", layout="mono")
+        af.sample_rate = target_sr
+        af.pts = pts
+        pts += step
+        for pkt in enc.encode(af):
+            frames_out.append(bytes(pkt))
+    for pkt in enc.encode(None):
+        frames_out.append(bytes(pkt))
+    return frames_out
+
+
+def transcribe_pcm16k(pcm: np.ndarray) -> str:
+    if len(pcm) < 3200:  # < 0.2s
+        return ""
+    model = _get_whisper()
+    segs, _ = model.transcribe(pcm, language="vi", beam_size=1, vad_filter=True)
+    return " ".join(s.text.strip() for s in segs if s.text.strip()).strip()
+
+
+def query_ollama_llm(history: list[dict[str, str]], user_text: str) -> str:
+    msgs = [{"role": "system", "content": SYSTEM_PROMPT}] + history[-6:] + [{"role": "user", "content": user_text}]
+    payload = json.dumps({
+        "model": OLLAMA_MODEL,
+        "messages": msgs,
+        "stream": False,
+        "options": {"temperature": 0.4, "num_ctx": 1024, "num_thread": 4, "num_predict": 80},
+    }, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        f"{OLLAMA_URL}/api/chat",
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=25.0) as resp:
+            d = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            reply = str((d.get("message") or {}).get("content") or "").strip()
+            return reply or "Xin lỗi, tôi chưa nghe rõ, bạn nói lại nhé."
+    except Exception as exc:
+        print(f"[Xiaozhi Local LLM] Ollama error ({OLLAMA_URL}): {exc}", flush=True)
+        return "Không kết nối được bộ não Ollama trên điện thoại."
+
+
+class OtaHandler(BaseHTTPRequestHandler):
+    def log_message(self, fmt: str, *args) -> None:
+        return
+
+    def _send_ota(self) -> None:
+        host_hdr = (self.headers.get("Host") or "").split(":")[0].strip()
+        ip = host_hdr if (host_hdr and host_hdr not in ("localhost", "0.0.0.0")) else get_lan_ip()
+        raw = json.dumps(build_ota_response(host_ip=ip), ensure_ascii=False).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self) -> None:
+        if self.path.startswith("/xiaozhi/ota") or self.path == "/health":
+            self._send_ota()
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def do_POST(self) -> None:
+        n = int(self.headers.get("Content-Length") or "0")
+        if n > 0:
+            _ = self.rfile.read(min(n, 65536))
+        print(f"[Xiaozhi OTA] Device check-in from {self.client_address[0]} ({self.path})", flush=True)
+        self._send_ota()
+
+
+def start_ota_http_thread() -> ThreadingHTTPServer:
+    srv = ThreadingHTTPServer(("0.0.0.0", OTA_PORT), OtaHandler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    print(f"[Xiaozhi OTA] Listening http://0.0.0.0:{OTA_PORT}/xiaozhi/ota/", flush=True)
+    return srv
+
+
+async def handle_ws_client(ws: Any) -> None:
+    session_id = uuid.uuid4().hex[:12]
+    version = 1
+    listening = False
+    audio_packets: list[bytes] = []
+    speech_started = False
+    silence_frames = 0
+    history: list[dict[str, str]] = []
+    tts_task: asyncio.Task[None] | None = None
+    peer = getattr(ws, "remote_address", ("?", 0))
+    print(f"[Xiaozhi WS] Connected: {peer} (session={session_id})", flush=True)
+
+    async def send_json(obj: dict[str, Any]) -> None:
+        obj.setdefault("session_id", session_id)
+        await ws.send(json.dumps(obj, ensure_ascii=False))
+
+    async def cancel_tts() -> None:
+        nonlocal tts_task
+        if tts_task and not tts_task.done():
+            tts_task.cancel()
+            try:
+                await tts_task
+            except BaseException:
+                pass
+        tts_task = None
+
+    async def process_utterance(packets_snap: list[bytes]) -> None:
+        t0 = time.perf_counter()
+        pcm = await asyncio.to_thread(decode_opus_packets_to_pcm16k, packets_snap)
+        text = await asyncio.to_thread(transcribe_pcm16k, pcm)
+        if not text:
+            print(f"[Xiaozhi WS] Empty STT ({len(packets_snap)} pkts), ignoring.", flush=True)
+            return
+        print(f"[Xiaozhi STT] ({time.perf_counter()-t0:.2f}s) User: {text}", flush=True)
+        await send_json({"type": "stt", "text": text})
+
+        t1 = time.perf_counter()
+        reply = await asyncio.to_thread(query_ollama_llm, history, text)
+        history.append({"role": "user", "content": text})
+        history.append({"role": "assistant", "content": reply})
+        if len(history) > 12:
+            del history[:-12]
+        print(f"[Xiaozhi LLM] ({time.perf_counter()-t1:.2f}s) Bot: {reply}", flush=True)
+
+        t2 = time.perf_counter()
+        ok, wav_or_err = await asyncio.to_thread(tts_engine.synthesize_vieneu_wav, reply, TTS_VOICE)
+        if not ok or not isinstance(wav_or_err, (bytes, bytearray)):
+            print(f"[Xiaozhi TTS] Error: {wav_or_err}", flush=True)
+            return
+        opus_frames = await asyncio.to_thread(encode_wav_to_opus_frames, bytes(wav_or_err), SERVER_SR, FRAME_MS)
+        print(f"[Xiaozhi TTS] ({time.perf_counter()-t2:.2f}s) {TTS_VOICE}: {len(opus_frames)} Opus frames", flush=True)
+
+        await send_json({"type": "tts", "state": "start"})
+        await send_json({"type": "tts", "state": "sentence_start", "text": reply})
+        try:
+            for idx, frame in enumerate(opus_frames):
+                await ws.send(pack_binary_audio(frame, version))
+                if idx >= 3:  # 180ms initial burst buffer, then pace at 55ms/frame
+                    await asyncio.sleep(0.055)
+        finally:
+            await send_json({"type": "tts", "state": "stop"})
+
+    try:
+        async for raw in ws:
+            if isinstance(raw, bytes):
+                if not listening:
+                    continue
+                payload = unpack_binary_audio(raw, version)
+                audio_packets.append(payload)
+                # Lightweight packet-size VAD (Opus DTX/silence frames are typically < 35 bytes)
+                if len(payload) > 45:
+                    speech_started = True
+                    silence_frames = 0
+                elif speech_started:
+                    silence_frames += 1
+                    if silence_frames >= 13:  # ~780ms silence after speech
+                        listening = False
+                        snap = list(audio_packets)
+                        audio_packets.clear()
+                        speech_started = False
+                        silence_frames = 0
+                        await cancel_tts()
+                        tts_task = asyncio.create_task(process_utterance(snap))
+            else:
+                try:
+                    msg = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                mtype = msg.get("type")
+                if mtype == "hello":
+                    version = int(msg.get("version") or 1)
+                    await send_json({
+                        "type": "hello",
+                        "transport": "websocket",
+                        "audio_params": {
+                            "format": "opus",
+                            "sample_rate": SERVER_SR,
+                            "channels": 1,
+                            "frame_duration": FRAME_MS,
+                        },
+                    })
+                elif mtype == "listen":
+                    state = msg.get("state")
+                    if state == "start":
+                        await cancel_tts()
+                        listening = True
+                        audio_packets.clear()
+                        speech_started = False
+                        silence_frames = 0
+                    elif state == "stop" and listening:
+                        listening = False
+                        snap = list(audio_packets)
+                        audio_packets.clear()
+                        speech_started = False
+                        silence_frames = 0
+                        await cancel_tts()
+                        tts_task = asyncio.create_task(process_utterance(snap))
+                elif mtype == "abort":
+                    await cancel_tts()
+                    listening = False
+                    audio_packets.clear()
+    except Exception as exc:
+        print(f"[Xiaozhi WS] Closed ({peer}): {exc}", flush=True)
+    finally:
+        await cancel_tts()
+
+
+async def run_server() -> None:
+    import websockets
+
+    start_ota_http_thread()
+    threading.Thread(target=tts_engine.prewarm_vieneu, daemon=True).start()
+    threading.Thread(target=_get_whisper, daemon=True).start()
+    ip = get_lan_ip()
+    print(
+        f"[Xiaozhi Local Voice Server] READY!\n"
+        f"  OTA URL : http://{ip}:{OTA_PORT}/xiaozhi/ota/\n"
+        f"  WS  URL : ws://{ip}:{WS_PORT}/xiaozhi/v1/\n"
+        f"  LLM     : {OLLAMA_URL} ({OLLAMA_MODEL})\n"
+        f"  TTS     : VieNeu-TTS ({TTS_VOICE}) 48kHz -> Opus {SERVER_SR}Hz",
+        flush=True,
+    )
+    async with websockets.serve(handle_ws_client, "0.0.0.0", WS_PORT, max_size=2**20):
+        await asyncio.Future()
+
+
+if __name__ == "__main__":
+    asyncio.run(run_server())

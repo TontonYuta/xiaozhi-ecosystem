@@ -32,8 +32,8 @@ def test_voice_config_save_and_load(tmp_path, monkeypatch):
     assert d1["voice"] == "piper:vi_VN-vais1000-medium" and d1["rate"] == "+15%"
     d2 = reminder_tts.load_voice_config()
     assert d2["voice"] == "piper:vi_VN-vais1000-medium" and len(d2["voices"]) == 7
-    d3 = reminder_tts.save_voice_config({"voice": "vieneu:Hải Đăng", "rate": "+0%"})
-    assert d3["voice"] == "vieneu:Hải Đăng"
+    d3 = reminder_tts.save_voice_config({"voice": "vieneu:Hải Đăng", "rate": "+0%", "local_voice_server": True})
+    assert d3["voice"] == "vieneu:Hải Đăng" and d3["local_voice_server"] is True
 
 
 def test_synthesize_vieneu_wav_empty_rejected():
