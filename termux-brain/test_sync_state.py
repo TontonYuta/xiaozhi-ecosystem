@@ -39,3 +39,17 @@ def test_sync_state_reports_local_pc_when_robot_connected_to_ws():
     )
     assert st["voice"]["robot_on_local_server"] is True
     assert st["voice"]["direct_channel"] == "local_pc"
+
+
+def test_play_music_does_not_fire_redundant_stop_media(monkeypatch):
+    import music_server
+    calls = []
+    monkeypatch.setattr(music_server, "_LAST_ROBOT_IP", "192.168.94.127")
+    monkeypatch.setattr(
+        music_server,
+        "_robot_request",
+        lambda ip, method, path, body=None, timeout=3.0: (calls.append((path, body)), (200, '{"success":true}'))[1],
+    )
+    code, res = music_server.proxy_robot_control({"action": "play_music", "song": "Test"})
+    assert code == 200 and res["ok"] is True
+    assert len(calls) == 1 and b"play_music" in calls[0][1]
