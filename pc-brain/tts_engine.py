@@ -70,6 +70,11 @@ def synthesize_vieneu_wav(text: str, voice: str = "Hải Đăng") -> tuple[bool,
     clean = str(text or "").strip()[:600]
     if not clean:
         return False, "Thiếu nội dung văn bản."
+    try:
+        import vn_tts_norm
+        clean = vn_tts_norm.normalize_for_tts(clean)[:600]
+    except Exception:
+        pass
     v_key = str(voice or "Hải Đăng").strip() or "Hải Đăng"
     cache_key = (v_key, clean)
     with _WAV_CACHE_LOCK:
