@@ -412,8 +412,8 @@ def iter_ollama_stream_clauses(
         "model": OLLAMA_MODEL,
         "messages": msgs,
         "stream": True,
-        "keep_alive": "30m",
-        "options": {"temperature": 0.4, "num_ctx": 768 if tool_context else 512, "num_thread": 4, "num_predict": 80},
+        "keep_alive": -1,
+        "options": {"temperature": 0.4, "num_ctx": 768 if tool_context else 512, "num_predict": 80},
     }, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
         f"{OLLAMA_URL}/api/chat",
@@ -452,7 +452,7 @@ def prewarm_ollama() -> None:
             "model": OLLAMA_MODEL,
             "messages": [{"role": "user", "content": "chào"}],
             "stream": False,
-            "keep_alive": "30m",
+            "keep_alive": -1,
             "options": {"num_predict": 1},
         }).encode("utf-8")
         req = urllib.request.Request(
@@ -579,8 +579,8 @@ def query_ollama_llm(history: list[dict[str, str]], user_text: str) -> str:
         "model": OLLAMA_MODEL,
         "messages": msgs,
         "stream": False,
-        "keep_alive": "30m",
-        "options": {"temperature": 0.4, "num_ctx": 512, "num_thread": 4, "num_predict": 70},
+        "keep_alive": -1,
+        "options": {"temperature": 0.4, "num_ctx": 512, "num_predict": 70},
     }, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
         f"{OLLAMA_URL}/api/chat",
