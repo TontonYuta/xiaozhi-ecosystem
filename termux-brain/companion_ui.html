@@ -1391,8 +1391,27 @@
     </div>
   </section>
 
-  <!-- TAB 4: CÀI ĐẶT (MCP Endpoint theo nhóm & Hệ thống gọn gàng) -->
+  <!-- TAB 5: CÀI ĐẶT (Chế độ Hybrid Offline + Chức năng phụ + Hệ thống) -->
   <section id="tab-sys" class="tab-panel">
+    <div class="card" id="offline-hybrid-card">
+      <div class="card-head">
+        <h2 class="card-title"><span class="accent-dot cyan"></span>Chế độ Hybrid &amp; AI Offline</h2>
+        <span class="badge ok" id="off-status-badge">Online</span>
+      </div>
+      <div class="seg compact" style="margin-bottom:8px">
+        <button type="button" id="off-mode-auto" class="active" onclick="setOfflineMode('auto')">Tự động (Hybrid)</button>
+        <button type="button" id="off-mode-online" onclick="setOfflineMode('online')">Chỉ Online</button>
+        <button type="button" id="off-mode-offline" onclick="setOfflineMode('offline')">Offline 100%</button>
+      </div>
+      <div id="off-meta-line" style="font-size:12px;color:var(--muted);line-height:1.45;margin-bottom:8px">
+        Tự chuyển sang xử lý cục bộ (TV/ĐH/Quạt/IoT/PC/Nhạc cache + Local LLM GGUF) khi mất Internet.
+      </div>
+      <div class="input-row" style="margin-bottom:6px">
+        <input type="text" id="off-llm-url" placeholder="Local LLM URL (VD: http://127.0.0.1:8080 hoặc Ollama :11434)">
+        <button type="button" class="btn sm primary" onclick="saveOfflineLlmUrl()">Lưu</button>
+      </div>
+    </div>
+
     <div class="card" id="mcp-card">
       <div class="card-head">
         <h2 class="card-title"><span class="accent-dot emerald"></span>Chức năng phụ trợ lý AI</h2>
@@ -1647,7 +1666,7 @@ function switchTab(name, btn){
     if (currentDeviceSub === 'ir' && _stale('ir', 20000)) loadIrStatus();
   }
   if (name === 'utils' && _stale('utils', 15000)) { loadReminders(); loadNotes(); loadVisionStatus(); }
-  if (name === 'sys' && _stale('sys', 15000)) { loadMcpConfig(); }
+  if (name === 'sys' && _stale('sys', 15000)) { loadMcpConfig(); loadOfflineStatus(); }
   updateMiniBar();
 }
 
@@ -3142,6 +3161,52 @@ async function runVisionAsk(speak){
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = 'Chụp & Hỏi'; }
   }
+}
+
+function renderOfflineStatus(st){
+  if (!st) return;
+  ['auto', 'online', 'offline'].forEach(m => {
+    const el = $('off-mode-' + m);
+    if (el) el.classList.toggle('active', st.mode === m);
+  });
+  const b = $('off-status-badge');
+  if (b) {
+    b.textContent = st.effective_mode === 'offline' ? 'Đang Offline' : (st.local_llm_ready ? 'Hybrid + GGUF' : 'Online');
+    b.className = st.effective_mode === 'offline' ? 'badge warn' : 'badge ok';
+  }
+  const meta = $('off-meta-line');
+  if (meta) {
+    const netTxt = st.internet_online ? 'Có Internet' : 'Mất Internet';
+    const llmTxt = st.local_llm_ready ? `Local LLM: Sẵn sàng (${st.local_llm_url})` : 'Local LLM: Chưa bật (vẫn chạy lệnh cục bộ 0ms)';
+    meta.textContent = `${netTxt} • Nhạc cache offline: ${st.cached_songs || 0} bài • ${llmTxt}`;
+  }
+  if ($('off-llm-url') && st.local_llm_url && document.activeElement !== $('off-llm-url')) {
+    $('off-llm-url').value = st.local_llm_url;
+  }
+}
+
+async function loadOfflineStatus(){
+  try {
+    const d = await api('/api/offline/status');
+    if (d && d.ok) renderOfflineStatus(d);
+  } catch (e) {}
+}
+
+async function setOfflineMode(mode){
+  try {
+    const d = await postJson('/api/offline/config', { mode });
+    if (d && d.status) renderOfflineStatus(d.status);
+    toast((d && d.message) || 'Đã đổi chế độ Hybrid');
+  } catch (e) { toast('Lỗi đổi chế độ Hybrid'); }
+}
+
+async function saveOfflineLlmUrl(){
+  const local_llm_url = ($('off-llm-url') ? $('off-llm-url').value : '').trim();
+  try {
+    const d = await postJson('/api/offline/config', { local_llm_url });
+    if (d && d.status) renderOfflineStatus(d.status);
+    toast('Đã lưu địa chỉ Local LLM');
+  } catch (e) { toast('Lỗi lưu địa chỉ Local LLM'); }
 }
 
 async function irSend(payload){

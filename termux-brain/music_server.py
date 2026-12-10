@@ -2463,7 +2463,12 @@ class MusicHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/voice_command":
             body = self._read_json_body()
-            self._send_json(handle_voice_command(str(body.get("text", ""))), 200)
+            cmd_txt = str(body.get("text", ""))
+            import offline_brain
+            if offline_brain.should_use_offline():
+                self._send_json(offline_brain.handle_offline_command(cmd_txt, speak=bool(body.get("speak", False))), 200)
+                return
+            self._send_json(handle_voice_command(cmd_txt), 200)
             return
         if path == "/api/medical_qa":
             body = self._read_json_body()
@@ -2628,6 +2633,23 @@ class MusicHandler(BaseHTTPRequestHandler):
             vision_eye.save_vision_config(body)
             self._send_json({"ok": True, "status": vision_eye.get_vision_status(), "message": "Đã lưu cấu hình Mắt AI thành công!"}, 200)
             return
+        if path == "/api/offline/config":
+            import offline_brain
+            body = self._read_json_body()
+            offline_brain.save_offline_config(body)
+            st = offline_brain.get_offline_status()
+            mode_vi = {"auto": "Tự động (Hybrid)", "online": "Chỉ Online", "offline": "Offline 100%"}.get(st["mode"], st["mode"])
+            self._send_json({"ok": True, "status": st, "message": f"Đã chuyển sang chế độ {mode_vi}."}, 200)
+            return
+        if path == "/api/offline/ask":
+            import offline_brain
+            body = self._read_json_body()
+            res = offline_brain.handle_offline_command(
+                str(body.get("text") or body.get("command") or ""),
+                speak=bool(body.get("speak", False)),
+            )
+            self._send_json(res, 200)
+            return
         if path == "/api/mcp_config":
             import mcp_config
             payload = self._read_json_body()
@@ -2729,6 +2751,11 @@ class MusicHandler(BaseHTTPRequestHandler):
         if path == "/api/vision/status":
             import vision_eye
             self._send_json(vision_eye.get_vision_status(), 200)
+            return
+
+        if path == "/api/offline/status":
+            import offline_brain
+            self._send_json(offline_brain.get_offline_status(), 200)
             return
 
         if path == "/api/vision/last.jpg":
