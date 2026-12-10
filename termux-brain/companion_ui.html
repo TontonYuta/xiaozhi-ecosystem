@@ -1439,6 +1439,19 @@
         <button type="button" id="vrate-fast" onclick="pickRobotRate('+15%')">Nhanh</button>
       </div>
       <button type="button" id="btn-voice-test" class="btn sm primary full" onclick="testRobotVoice()">Nghe thử giọng đang chọn</button>
+      <div class="ctrl-row" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border)">
+        <div class="ctrl-meta">
+          <div class="ctrl-name">Server giọng Hải Đăng cục bộ</div>
+          <div class="ctrl-desc" id="local-voice-srv-desc">Tắt = dùng Xiaozhi Cloud mặc định · Bật = dùng PC Local (không qua Cloud)</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="toggle-local-voice-srv" onchange="toggleLocalVoiceServer(this.checked)"><span class="slider"></span></label>
+      </div>
+      <div id="local-ota-box" style="display:none;margin-top:6px;padding:8px;border-radius:10px;background:var(--surface2);font-size:12px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+          <code id="local-ota-url-txt" style="word-break:break-all;color:var(--accent)">http://192.168.94.163:8003/xiaozhi/ota/</code>
+          <button type="button" class="btn sm" onclick="copyLocalOtaUrl()">Copy</button>
+        </div>
+      </div>
       <div class="ctrl-desc" style="margin-top:6px;line-height:1.35">Áp dụng cho Nhắc việc, Thông báo, AI Offline &amp; Xiaozhi tự host (<code>/v1/audio/speech</code>). Hội thoại Xiaozhi Cloud mặc định đổi giọng tại <b>xiaozhi.me</b>.</div>
     </div>
 
@@ -3255,6 +3268,30 @@ function renderVoiceConfig(cfg){
     b.textContent = found ? found.label : v;
     b.className = v.startsWith('piper:') || v.startsWith('android:') ? 'badge warn' : 'badge ok';
   }
+  const tog = $('toggle-local-voice-srv');
+  const box = $('local-ota-box');
+  const uTxt = $('local-ota-url-txt');
+  const isLocal = !!cfg.local_voice_server;
+  if (tog) tog.checked = isLocal;
+  if (box) box.style.display = isLocal ? 'block' : 'none';
+  if (uTxt && cfg.local_ota_url) uTxt.textContent = cfg.local_ota_url;
+}
+
+async function toggleLocalVoiceServer(enabled){
+  try {
+    const d = await postJson('/api/voice/config', { local_voice_server: !!enabled });
+    if (d && d.ok) {
+      renderVoiceConfig(d);
+      toast(enabled ? 'Đã BẬT chế độ Server Hải Đăng cục bộ' : 'Đã TẮT — dùng Xiaozhi Cloud mặc định');
+    }
+  } catch (e) { toast('Lỗi đổi chế độ server giọng nói'); }
+}
+
+function copyLocalOtaUrl(){
+  const txt = ($('local-ota-url-txt') && $('local-ota-url-txt').textContent || '').trim();
+  if (!txt) return;
+  if (navigator.clipboard) navigator.clipboard.writeText(txt).then(() => toast('Đã copy OTA URL')).catch(() => toast(txt));
+  else toast(txt);
 }
 
 async function loadVoiceConfig(){
