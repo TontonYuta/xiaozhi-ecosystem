@@ -1755,6 +1755,22 @@ esp_err_t OtaServer::HandleApiControlPost(httpd_req_t* req) {
     return ESP_OK;
   }
 
+  if (action == "set_ota_url") {
+    cJSON* j_url = cJSON_GetObjectItem(root, "url");
+    std::string url = cJSON_IsString(j_url) ? j_url->valuestring : "";
+    cJSON_Delete(root);
+    Settings wifi_settings("wifi", true);
+    if (url.empty()) {
+      wifi_settings.EraseKey("ota_url");
+      httpd_resp_sendstr(req, "{\"success\":true,\"ota_url\":\"\",\"message\":\"Đã chuyển về Xiaozhi Cloud mặc định, đang khởi động lại...\"}");
+    } else {
+      wifi_settings.SetString("ota_url", url);
+      httpd_resp_sendstr(req, "{\"success\":true,\"message\":\"Đã chuyển sang Server giọng Hải Đăng cục bộ, đang khởi động lại...\"}");
+    }
+    ScheduleDelayedReboot(1200);
+    return ESP_OK;
+  }
+
   if (action == "reboot") {
     cJSON_Delete(root);
     httpd_resp_sendstr(req, "{\"success\":true,\"message\":\"Robot đang khởi động lại...\"}");

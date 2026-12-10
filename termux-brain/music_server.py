@@ -2737,9 +2737,21 @@ class MusicHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/voice/config":
             import reminder_tts
-            cfg = reminder_tts.save_voice_config(self._read_json_body())
+            payload = self._read_json_body()
+            cfg = reminder_tts.save_voice_config(payload)
             lbl = next((v["label"] for v in cfg["voices"] if v["id"] == cfg["voice"]), cfg["voice"])
-            self._send_json({"ok": True, **cfg, "message": f"Đã đổi giọng robot sang {lbl} ({cfg['rate']})."}, 200)
+            msg = f"Đã đổi giọng robot sang {lbl} ({cfg['rate']})."
+            if "local_voice_server" in payload:
+                target_url = str(cfg.get("local_ota_url") or "") if cfg.get("local_voice_server") else ""
+                if cfg.get("local_voice_server") and not target_url:
+                    msg = "Chưa tìm thấy OTA URL của Server Laptop."
+                else:
+                    st_code, r_body = proxy_robot_control({"action": "set_ota_url", "url": target_url})
+                    if st_code == 200 and r_body.get("ok"):
+                        msg = str(r_body.get("message") or ("Đã chuyển robot sang Server Hải Đăng!" if target_url else "Đã trả robot về Xiaozhi Cloud!"))
+                    else:
+                        msg = ("Đã bật chế độ Local (robot chưa hỗ trợ chuyển tự động hoặc đang offline)." if target_url else "Đã tắt chế độ Local.")
+            self._send_json({"ok": True, **cfg, "message": msg}, 200)
             return
         if path == "/api/voice/test":
             import reminder_tts
