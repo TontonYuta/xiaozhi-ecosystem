@@ -32,8 +32,18 @@ MusicVisualizer::~MusicVisualizer() {
 }
 
 bool MusicVisualizer::Start(const VisualizerConfig& cfg, const MusicInfo& initial_info) {
+    std::lock_guard<std::mutex> lock(lifecycle_mtx_);
     if (spectrum_mgr_ && spectrum_mgr_->IsRunning()) {
-        ESP_LOGW(TAG, "Already running");
+        // Refresh UI metadata even if already running (track switch without Stop)
+        if (lvgl_port_lock(1000)) {
+            if (!music_root_) {
+                if (overlay_cb_) overlay_cb_(true);
+                BuildMusicUI(initial_info);
+            } else {
+                UpdateMusicUI();
+            }
+            lvgl_port_unlock();
+        }
         return true;
     }
 
@@ -97,6 +107,7 @@ bool MusicVisualizer::Start(const VisualizerConfig& cfg, const MusicInfo& initia
 }
 
 void MusicVisualizer::Stop() {
+    std::lock_guard<std::mutex> lock(lifecycle_mtx_);
     // Destroy Music UI BEFORE SpectrumManager deletes its parent canvas!
     if (lvgl_port_lock(3000)) {
         DestroyMusicUI();
