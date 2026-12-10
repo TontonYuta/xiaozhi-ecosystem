@@ -1584,7 +1584,7 @@ async def _run_single_session(session: dict[str, Any], stop_event: asyncio.Event
         _set_endpoints_status(endpoint_ids, False, dedicated)
         try:
             _emit_line(f"[{_ts()}] [{tag}] Connecting to Xiaozhi MCP ({len(allowed_tools)} tools)...")
-            async with websockets.connect(url, ping_interval=20, ping_timeout=20) as ws:
+            async with websockets.connect(url, ping_interval=45, ping_timeout=25) as ws:
                 backoff = 1
                 _set_endpoints_status(endpoint_ids, True, dedicated)
                 _emit_line(f"[{_ts()}] [{tag}] Connected! Ready ({len(allowed_tools)} tools).")

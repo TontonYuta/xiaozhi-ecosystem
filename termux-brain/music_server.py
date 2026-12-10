@@ -580,7 +580,7 @@ def scan_for_robot(force: bool = False) -> dict | None:
 
 
 def _trigger_bg_robot_scan() -> None:
-    interval = min(180.0, 25.0 * (2 ** min(_SCAN_MISS_COUNT, 3)))
+    interval = min(300.0, 60.0 * (2 ** min(_SCAN_MISS_COUNT, 3)))
     if not _SCAN_IN_PROGRESS and (time.time() - _LAST_SCAN_TS) >= interval:
         threading.Thread(target=scan_for_robot, args=(False,), daemon=True).start()
 
@@ -2735,6 +2735,27 @@ class MusicHandler(BaseHTTPRequestHandler):
             import ram_optimizer
             self._send_json(ram_optimizer.optimize_ram(), 200)
             return
+        if path == "/api/system/eco_mode":
+            payload = self._read_json_body()
+            enabled = bool(payload.get("enabled", True))
+            eco_flag = os.path.join(BASE_DIR, ".eco_mode")
+            try:
+                if enabled:
+                    with open(eco_flag, "w", encoding="utf-8") as ef:
+                        ef.write("1\n")
+                    subprocess.Popen(["termux-wake-unlock"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                else:
+                    if os.path.exists(eco_flag):
+                        os.remove(eco_flag)
+                    subprocess.Popen(["termux-wake-lock"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception:
+                pass
+            self._send_json({
+                "ok": True,
+                "eco_mode": enabled,
+                "message": "Đã bật Tiết kiệm Pin (nhả wake-lock)." if enabled else "Đã tắt Tiết kiệm Pin (giữ wake-lock 24/7).",
+            }, 200)
+            return
         if path == "/api/voice/config":
             import reminder_tts
             payload = self._read_json_body()
@@ -2877,7 +2898,9 @@ class MusicHandler(BaseHTTPRequestHandler):
 
         if path == "/api/system/ram":
             import ram_optimizer
-            self._send_json(ram_optimizer.get_ram_status(), 200)
+            st = ram_optimizer.get_ram_status()
+            st["eco_mode"] = os.path.exists(os.path.join(BASE_DIR, ".eco_mode"))
+            self._send_json(st, 200)
             return
 
         if path == "/api/sync_state":
@@ -3146,7 +3169,7 @@ def _auto_maintenance_loop() -> None:
     time.sleep(5.0)
     _optimize_legacy_cache_once()
     while True:
-        time.sleep(300.0)
+        time.sleep(1800.0)
         if _ACTIVE_STREAMS == 0:
             cleanup_cache()
             _trim_large_logs()
