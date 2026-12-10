@@ -1544,6 +1544,11 @@ async def handle_jsonrpc(msg: dict[str, Any], allowed_tools: set[str] | None = N
                 "id": msg_id,
                 "result": {"content": [{"type": "text", "text": f"Unknown tool: {name}"}], "isError": True},
             }
+        try:
+            import vn_tts_norm
+            text = vn_tts_norm.normalize_for_tts(text)
+        except Exception:
+            pass
         _emit_line(f"[{_ts()}] <<< MCP DONE: {name} ({time.time() - t0:.1f}s) -> {text[:140]}")
         return {
             "jsonrpc": "2.0",

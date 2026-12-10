@@ -200,6 +200,11 @@ def _synthesize_voice_mp3(
     chosen = str(voice or vcfg["voice"])
     rate = str(vcfg.get("rate") or "+0%")
     spoken = f"{prefix}{text.strip()}" if prefix else text.strip()
+    try:
+        import vn_tts_norm
+        spoken = vn_tts_norm.normalize_for_tts(spoken)
+    except Exception:
+        pass
 
     if chosen.startswith("vieneu:"):
         v_name = chosen.split(":", 1)[1].strip() or "Hải Đăng"
