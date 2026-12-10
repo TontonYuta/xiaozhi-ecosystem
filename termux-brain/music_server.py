@@ -2591,6 +2591,20 @@ class MusicHandler(BaseHTTPRequestHandler):
             res = smart_tv.tv_control(self._read_json_body())
             self._send_json(res, 200 if res.get("ok") else 400)
             return
+        if path == "/api/scene":
+            import smart_scenes
+            body = self._read_json_body()
+            act = str(body.get("action") or "scene").strip().lower()
+            if act == "sleep_timer":
+                res = smart_scenes.set_device_timer(str(body.get("device") or "tv"), int(body.get("minutes") or 30))
+            elif act == "cancel_timer":
+                res = smart_scenes.cancel_device_timer(str(body.get("timer_id") or "all"))
+            elif act in ("install_smarttube", "boost_tv"):
+                res = smart_scenes.upgrade_android_tv(act, tv_ip=str(body.get("tv_ip") or ""))
+            else:
+                res = smart_scenes.run_scene(str(body.get("scene") or body.get("name") or ""))
+            self._send_json(res, 200 if res.get("ok") else 400)
+            return
         if path == "/api/mcp_config":
             import mcp_config
             payload = self._read_json_body()
@@ -2677,6 +2691,11 @@ class MusicHandler(BaseHTTPRequestHandler):
         if path == "/api/tv_status":
             import smart_tv
             self._send_json(smart_tv.get_tv_status(), 200)
+            return
+
+        if path == "/api/device_timers":
+            import smart_scenes
+            self._send_json({"ok": True, "timers": smart_scenes.list_device_timers()}, 200)
             return
 
         if path == "/api/pc_pair_info":

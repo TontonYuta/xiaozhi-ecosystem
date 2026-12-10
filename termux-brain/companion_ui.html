@@ -1011,6 +1011,12 @@
 
   <!-- TAB 3: THIẾT BỊ (Tách gọn 3 tab con: Điện thoại | Máy tính | TV • ĐH • Quạt) -->
   <section id="tab-devices" class="tab-panel">
+    <div class="chips" style="margin-bottom:8px">
+      <button type="button" class="chip" onclick="runScene('movie')">Xem phim</button>
+      <button type="button" class="chip" onclick="runScene('sleep')">Đi ngủ</button>
+      <button type="button" class="chip" onclick="runScene('work')">Làm việc</button>
+      <button type="button" class="chip" onclick="runScene('welcome')">Về nhà</button>
+    </div>
     <div class="seg compact" style="margin-bottom:10px">
       <button type="button" id="dev-sub-phone" class="active" onclick="switchDeviceSub('phone')">Điện thoại</button>
       <button type="button" id="dev-sub-pc" onclick="switchDeviceSub('pc')">Máy tính</button>
@@ -1156,11 +1162,17 @@
           <button type="button" class="btn sm" onclick="tvSend({action:'home'})">Home</button>
           <button type="button" class="btn sm" onclick="tvSend({action:'back'})">Back</button>
         </div>
-        <div class="grid4" style="margin-bottom:6px">
+        <div class="grid4" style="margin-bottom:8px">
           <button type="button" class="btn sm" onclick="tvSend({action:'left'})">◀</button>
           <button type="button" class="btn sm" onclick="tvSend({action:'up'})">▲</button>
           <button type="button" class="btn sm primary" onclick="tvSend({action:'ok'})">OK</button>
           <button type="button" class="btn sm" onclick="tvSend({action:'right'})">▶</button>
+        </div>
+        <div class="chips" style="margin-bottom:4px">
+          <button type="button" class="chip" onclick="sceneApi({action:'sleep_timer',device:'tv',minutes:30})">Hẹn tắt TV 30p</button>
+          <button type="button" class="chip" onclick="sceneApi({action:'sleep_timer',device:'all',minutes:60})">Tắt hết sau 60p</button>
+          <button type="button" class="chip" onclick="sceneApi({action:'install_smarttube'})">Cài SmartTube</button>
+          <button type="button" class="chip" onclick="sceneApi({action:'boost_tv'})">Tăng tốc TV</button>
         </div>
       </div>
 
@@ -2905,6 +2917,21 @@ function tvPlayYoutube(){
   const q = inp ? inp.value.trim() : '';
   if (!q) { toast('Nhập tên video YouTube cần mở lên TV'); return; }
   tvSend({ action: 'play_youtube', query: q });
+}
+
+async function sceneApi(payload){
+  const out = $('ir-ctrl-out');
+  try {
+    toast('Đang thực hiện...');
+    const d = await postJson('/api/scene', payload);
+    const msg = (d && d.message) || 'Đã thực hiện';
+    toast(msg);
+    if (out) { out.style.display = 'block'; out.textContent = msg; }
+  } catch (e) { toast('Lỗi chạy kịch bản / nâng cấp TV'); }
+}
+
+function runScene(name){
+  sceneApi({ action: 'scene', scene: name });
 }
 
 async function irSend(payload){

@@ -254,6 +254,27 @@ TOOLS = [
         },
     },
     {
+        "name": "smart_home_scene",
+        "description": (
+            "Kịch bản tự động thông minh & Nâng cấp TV bằng giọng nói: "
+            "chạy kịch bản cả phòng 1 lệnh (scene: movie=Xem phim, sleep=Đi ngủ, work=Làm việc, welcome=Về nhà), "
+            "hẹn giờ tự động tắt TV/Điều hòa/Quạt (sleep_timer: device=tv/ac/fan/all, minutes=1-720; list_timers; cancel_timer), "
+            "hoặc nâng cấp Android TV qua Wi-Fi ADB (install_smarttube=cài YouTube không quảng cáo SmartTube, boost_tv=dọn rác tăng tốc TV)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "description": "scene, sleep_timer, list_timers, cancel_timer, install_smarttube, hoặc boost_tv."},
+                "scene": {"type": "string", "description": "Tên kịch bản: movie, sleep, work, welcome."},
+                "device": {"type": "string", "description": "Thiết bị hẹn tắt: tv, ac, fan, all."},
+                "minutes": {"type": "integer", "description": "Số phút hẹn tắt (1-720)."},
+                "timer_id": {"type": "string", "description": "ID hẹn giờ cần hủy (hoặc 'all')."},
+                "tv_ip": {"type": "string", "description": "IP Android TV khi nâng cấp/tăng tốc TV."},
+            },
+            "required": ["action"],
+        },
+    },
+    {
         "name": "note_manage",
         "description": "Ghi chú nhanh trên điện thoại: add (thêm ghi chú), list (đọc ghi chú), clear (xóa hết).",
         "inputSchema": {
@@ -798,6 +819,32 @@ def tool_tv_control(arguments: dict[str, Any]) -> str:
     import smart_tv
     res = smart_tv.tv_control(arguments, ir_runner=_run_termux_cmd)
     return str(res.get("message") or "Đã gửi lệnh điều khiển TV.")
+
+
+def tool_smart_home_scene(arguments: dict[str, Any]) -> str:
+    import smart_scenes
+    act = str(arguments.get("action") or "").strip().lower()
+    if act == "scene":
+        res = smart_scenes.run_scene(str(arguments.get("scene") or ""))
+        return str(res.get("message") or "Đã chạy kịch bản.")
+    if act == "sleep_timer":
+        res = smart_scenes.set_device_timer(
+            str(arguments.get("device") or "tv"),
+            int(arguments.get("minutes") or 30),
+        )
+        return str(res.get("message") or "Đã hẹn giờ tắt.")
+    if act == "list_timers":
+        timers = smart_scenes.list_device_timers()
+        if not timers:
+            return "Hiện không có hẹn giờ tắt TV/điều hòa/quạt nào đang chạy."
+        return "Hẹn giờ tắt đang chạy: " + ", ".join(f"{t['label']} (còn {t['remaining_min']} phút)" for t in timers) + "."
+    if act == "cancel_timer":
+        res = smart_scenes.cancel_device_timer(str(arguments.get("timer_id") or "all"))
+        return str(res.get("message") or "Đã hủy hẹn giờ.")
+    if act in ("install_smarttube", "boost_tv"):
+        res = smart_scenes.upgrade_android_tv(act, tv_ip=str(arguments.get("tv_ip") or ""))
+        return str(res.get("message") or "Đã xử lý nâng cấp TV.")
+    return "Hành động smart_home_scene hợp lệ: scene, sleep_timer, list_timers, cancel_timer, install_smarttube, boost_tv."
 
 
 def _load_notes() -> list[dict[str, str]]:
@@ -1386,6 +1433,8 @@ async def handle_jsonrpc(msg: dict[str, Any], allowed_tools: set[str] | None = N
             text = await asyncio.to_thread(tool_ir_remote, args)
         elif name == "tv_control":
             text = await asyncio.to_thread(tool_tv_control, args)
+        elif name == "smart_home_scene":
+            text = await asyncio.to_thread(tool_smart_home_scene, args)
         elif name == "note_manage":
             text = tool_note_manage(args)
         elif name == "reminder_set":
