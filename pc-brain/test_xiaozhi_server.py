@@ -33,3 +33,29 @@ def test_opus_encode_and_decode_roundtrip():
     assert len(frames) >= 5
     decoded = xs.decode_opus_packets_to_pcm16k(frames)
     assert len(decoded) >= 3200
+
+
+def test_streaming_opus_vad_triggers_on_speech_then_silence():
+    sr = 16000
+    # 0.3s silence + 0.5s speech tone + 1.0s silence
+    sil1 = np.zeros(int(sr * 0.3), dtype=np.int16)
+    t = np.linspace(0.0, 0.5, int(sr * 0.5), endpoint=False)
+    speech = (np.sin(2 * np.pi * 400.0 * t) * 12000.0).astype(np.int16)
+    sil2 = np.zeros(int(sr * 1.0), dtype=np.int16)
+    full = np.concatenate([sil1, speech, sil2])
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(full.tobytes())
+    frames = xs.encode_wav_to_opus_frames(buf.getvalue(), target_sr=16000, frame_ms=60)
+    vad = xs._StreamingOpusVad()
+    triggered_pcm = None
+    for f in frames:
+        trig, pcm = vad.feed(f)
+        if trig:
+            triggered_pcm = pcm
+            break
+    assert triggered_pcm is not None
+    assert len(triggered_pcm) >= 8000

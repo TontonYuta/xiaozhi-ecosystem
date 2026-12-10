@@ -168,7 +168,7 @@ def build_ota_response(
 
 def unpack_binary_audio(data: bytes, version: int) -> bytes:
     if version == 2 and len(data) > 16:
-        _, _, _, payload_size = struct.unpack("!HHII", data[:12])
+        _, _, _, _, payload_size = struct.unpack("!HHIII", data[:16])
         return data[16 : 16 + payload_size] if len(data) >= 16 + payload_size else data[16:]
     if version == 3 and len(data) > 4:
         _, _, payload_size = struct.unpack("!BBH", data[:4])
@@ -178,10 +178,81 @@ def unpack_binary_audio(data: bytes, version: int) -> bytes:
 
 def pack_binary_audio(opus_payload: bytes, version: int, timestamp: int = 0) -> bytes:
     if version == 2:
-        return struct.pack("!HHII", 2, 0, 0, timestamp) + struct.pack("!I", len(opus_payload))[:0] + opus_payload
+        return struct.pack("!HHIII", 2, 0, 0, timestamp, len(opus_payload)) + opus_payload
     if version == 3:
         return struct.pack("!BBH", 0, 0, len(opus_payload)) + opus_payload
     return opus_payload
+
+
+class _StreamingOpusVad:
+    """Real-time PCM-RMS adaptive VAD for ESP32-S3 CBR Opus frames (16kHz mono)."""
+
+    def __init__(self) -> None:
+        self._dec = av.CodecContext.create("opus", "r")
+        self._dec.sample_rate = 16000
+        self._dec.layout = "mono"
+        self._resampler = av.AudioResampler(format="fltp", layout="mono", rate=16000)
+        self.reset()
+
+    def reset(self) -> None:
+        self.pcm_chunks: list[np.ndarray] = []
+        self.speech_started = False
+        self.speech_frames = 0
+        self.silence_frames = 0
+        self.noise_floor = 0.008
+        self.peak_rms = 0.0
+
+    def feed(self, payload: bytes) -> tuple[bool, np.ndarray | None]:
+        """Feed one raw Opus payload. Returns (triggered, pcm_float32_or_None)."""
+        if not payload:
+            return False, None
+        frame_chunks: list[np.ndarray] = []
+        try:
+            for frame in self._dec.decode(av.Packet(payload)):
+                for rf in self._resampler.resample(frame):
+                    frame_chunks.append(rf.to_ndarray().reshape(-1).astype(np.float32))
+        except Exception:
+            return False, None
+        if not frame_chunks:
+            return False, None
+        pcm = np.concatenate(frame_chunks)
+        rms = float(np.sqrt(np.mean(pcm * pcm))) if pcm.size else 0.0
+        if rms > self.peak_rms:
+            self.peak_rms = rms
+
+        speech_thresh = max(0.018, self.noise_floor * 2.5)
+        silence_thresh = max(0.012, self.noise_floor * 1.7)
+
+        self.pcm_chunks.append(pcm)
+        if not self.speech_started:
+            # Keep 6-frame (~360ms) pre-roll and adapt background noise floor
+            if len(self.pcm_chunks) > 6:
+                del self.pcm_chunks[:-6]
+            if rms < speech_thresh:
+                self.noise_floor = max(0.003, min(0.035, 0.92 * self.noise_floor + 0.08 * rms))
+
+        if rms >= speech_thresh:
+            self.speech_started = True
+            self.speech_frames += 1
+            self.silence_frames = 0
+        elif self.speech_started and rms < silence_thresh:
+            self.silence_frames += 1
+
+        if self.speech_started and (
+            (self.speech_frames >= 3 and self.silence_frames >= 13)
+            or len(self.pcm_chunks) >= 200
+        ):
+            full_pcm = np.concatenate(self.pcm_chunks)
+            self.reset()
+            return True, full_pcm
+        return False, None
+
+    def flush(self) -> np.ndarray:
+        if not self.pcm_chunks:
+            return np.zeros(0, dtype=np.float32)
+        full_pcm = np.concatenate(self.pcm_chunks)
+        self.reset()
+        return full_pcm
 
 
 def decode_opus_packets_to_pcm16k(packets: list[bytes]) -> np.ndarray:
@@ -385,9 +456,7 @@ async def handle_ws_client(ws: Any) -> None:
     session_id = uuid.uuid4().hex[:12]
     version = 1
     listening = False
-    audio_packets: list[bytes] = []
-    speech_started = False
-    silence_frames = 0
+    vad = _StreamingOpusVad()
     history: list[dict[str, str]] = []
     tts_task: asyncio.Task[None] | None = None
     peer = getattr(ws, "remote_address", ("?", 0))
@@ -410,12 +479,14 @@ async def handle_ws_client(ws: Any) -> None:
                 pass
         tts_task = None
 
-    async def process_utterance(packets_snap: list[bytes]) -> None:
+    async def process_utterance(pcm: np.ndarray) -> None:
+        nonlocal listening
         t0 = time.perf_counter()
-        pcm = await asyncio.to_thread(decode_opus_packets_to_pcm16k, packets_snap)
         text = await asyncio.to_thread(transcribe_pcm16k, pcm)
         if not text:
-            print(f"[Xiaozhi WS] Empty STT ({len(packets_snap)} pkts), ignoring.", flush=True)
+            print(f"[Xiaozhi WS] Empty STT ({len(pcm)} samples), resuming listen.", flush=True)
+            vad.reset()
+            listening = True
             return
         print(f"[Xiaozhi STT] ({time.perf_counter()-t0:.2f}s) User: {text}", flush=True)
         await send_json({"type": "stt", "text": text})
@@ -454,21 +525,12 @@ async def handle_ws_client(ws: Any) -> None:
                 if not listening:
                     continue
                 payload = unpack_binary_audio(raw, version)
-                audio_packets.append(payload)
-                # Lightweight packet-size VAD (Opus DTX/silence frames are typically < 35 bytes)
-                if len(payload) > 45:
-                    speech_started = True
-                    silence_frames = 0
-                elif speech_started:
-                    silence_frames += 1
-                    if silence_frames >= 13:  # ~780ms silence after speech
-                        listening = False
-                        snap = list(audio_packets)
-                        audio_packets.clear()
-                        speech_started = False
-                        silence_frames = 0
-                        await cancel_tts()
-                        tts_task = asyncio.create_task(process_utterance(snap))
+                triggered, pcm_snap = vad.feed(payload)
+                if triggered and pcm_snap is not None:
+                    print(f"[Xiaozhi VAD] Speech end detected ({len(pcm_snap)/16000:.2f}s audio)", flush=True)
+                    listening = False
+                    await cancel_tts()
+                    tts_task = asyncio.create_task(process_utterance(pcm_snap))
             else:
                 try:
                     msg = json.loads(raw)
@@ -477,6 +539,7 @@ async def handle_ws_client(ws: Any) -> None:
                 mtype = msg.get("type")
                 if mtype == "hello":
                     version = int(msg.get("version") or 1)
+                    print(f"[Xiaozhi WS] Hello v{version} (session={session_id})", flush=True)
                     await send_json({
                         "type": "hello",
                         "transport": "websocket",
@@ -489,24 +552,26 @@ async def handle_ws_client(ws: Any) -> None:
                     })
                 elif mtype == "listen":
                     state = msg.get("state")
+                    mode = msg.get("mode", "")
+                    print(f"[Xiaozhi WS] Listen state={state} mode={mode}", flush=True)
                     if state == "start":
                         await cancel_tts()
                         listening = True
-                        audio_packets.clear()
-                        speech_started = False
-                        silence_frames = 0
+                        vad.reset()
                     elif state == "stop" and listening:
                         listening = False
-                        snap = list(audio_packets)
-                        audio_packets.clear()
-                        speech_started = False
-                        silence_frames = 0
+                        pcm_snap = vad.flush()
                         await cancel_tts()
-                        tts_task = asyncio.create_task(process_utterance(snap))
+                        if pcm_snap.size > 0:
+                            tts_task = asyncio.create_task(process_utterance(pcm_snap))
+                    elif state == "detect":
+                        # Wake word detected; robot immediately enters listening right after
+                        vad.reset()
                 elif mtype == "abort":
+                    print(f"[Xiaozhi WS] Abort ({msg.get('reason', '')})", flush=True)
                     await cancel_tts()
                     listening = False
-                    audio_packets.clear()
+                    vad.reset()
     except Exception as exc:
         print(f"[Xiaozhi WS] Closed ({peer}): {exc}", flush=True)
     finally:
