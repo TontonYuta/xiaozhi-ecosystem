@@ -653,6 +653,18 @@
   }
   body.has-mini .toast { bottom: calc(126px + env(safe-area-inset-bottom)); }
   .toast.show { opacity: 1; transform: translate(-50%, 0); }
+  /* Compact collapsible cards for clutter-free Settings */
+  details.fold-card { padding: 0; overflow: hidden; }
+  details.fold-card > summary {
+    list-style: none; cursor: pointer; display: flex; align-items: center; justify-content: space-between;
+    gap: 8px; padding: 13px 14px; user-select: none;
+  }
+  details.fold-card > summary::-webkit-details-marker { display: none; }
+  details.fold-card > summary .fold-right { display: flex; align-items: center; gap: 6px; }
+  details.fold-card > summary .fold-chev { font-size: 12px; color: var(--muted); transition: transform .18s; }
+  details.fold-card[open] > summary .fold-chev { transform: rotate(180deg); }
+  details.fold-card .fold-body { padding: 0 14px 14px; border-top: 1px solid var(--border); padding-top: 10px; }
+  body.robot-offline .robot-dep { opacity: .55; }
 </style>
 </head>
 <body>
@@ -1403,11 +1415,12 @@
       <span>Robot đang <b>Offline</b> trên Wi-Fi — điều khiển trực tiếp tạm khóa.</span>
       <button type="button" class="btn sm" onclick="rescanRobotsNow()">Quét lại</button>
     </div>
-    <div class="card" id="offline-hybrid-card">
-      <div class="card-head">
+    <details class="card fold-card" id="offline-hybrid-card">
+      <summary>
         <h2 class="card-title"><span class="accent-dot cyan"></span>Chế độ Hybrid &amp; AI Offline</h2>
-        <span class="badge ok" id="off-status-badge">Online</span>
-      </div>
+        <span class="fold-right"><span class="badge ok" id="off-status-badge">Online</span><span class="fold-chev">▾</span></span>
+      </summary>
+      <div class="fold-body">
       <div class="seg compact" style="margin-bottom:8px">
         <button type="button" id="off-mode-auto" class="active" onclick="setOfflineMode('auto')">Tự động (Hybrid)</button>
         <button type="button" id="off-mode-online" onclick="setOfflineMode('online')">Chỉ Online</button>
@@ -1427,13 +1440,15 @@
         </div>
         <button type="button" class="btn sm" id="btn-opt-ram" onclick="optimizeMi10sRam()">Dọn RAM</button>
       </div>
-    </div>
-
-    <div class="card" id="voice-select-card">
-      <div class="card-head">
-        <h2 class="card-title"><span class="accent-dot amber"></span><span id="voice-card-title">Giọng nói của Robot</span></h2>
-        <span class="badge" id="voice-cur-badge">Hoài My</span>
       </div>
+    </details>
+
+    <details class="card fold-card" id="voice-select-card">
+      <summary>
+        <h2 class="card-title"><span class="accent-dot amber"></span><span id="voice-card-title">Giọng nói &amp; Thông báo</span></h2>
+        <span class="fold-right"><span class="badge" id="voice-cur-badge">Hoài My</span><span class="fold-chev">▾</span></span>
+      </summary>
+      <div class="fold-body">
       <div id="voice-channel-banner" style="margin-bottom:8px;padding:7px 10px;border-radius:10px;background:var(--surface2);font-size:12px;line-height:1.4;color:var(--muted)">
         Đang đồng bộ kênh hội thoại của robot...
       </div>
@@ -1466,13 +1481,15 @@
         </div>
       </div>
       <div class="ctrl-desc" style="margin-top:6px;line-height:1.35">Áp dụng cho Nhắc việc, Thông báo, AI Offline &amp; Xiaozhi tự host (<code>/v1/audio/speech</code>). Hội thoại Xiaozhi Cloud mặc định đổi giọng tại <b>xiaozhi.me</b>.</div>
-    </div>
-
-    <div class="card" id="mcp-card">
-      <div class="card-head">
-        <h2 class="card-title"><span class="accent-dot emerald"></span>Chức năng phụ trợ lý AI</h2>
-        <span class="badge" id="mcp-count-badge">...</span>
       </div>
+    </details>
+
+    <details class="card fold-card" id="mcp-card">
+      <summary>
+        <h2 class="card-title"><span class="accent-dot emerald"></span>Chức năng phụ trợ lý AI</h2>
+        <span class="fold-right"><span class="badge" id="mcp-count-badge">...</span><span class="fold-chev">▾</span></span>
+      </summary>
+      <div class="fold-body">
       <div class="ctrl-row" style="padding-top:0">
         <div class="ctrl-meta">
           <div class="ctrl-name">Bật tất cả chức năng phụ</div>
@@ -1483,7 +1500,8 @@
       <div id="mcp-groups-list">
         <div class="empty">Đang tải danh sách chức năng...</div>
       </div>
-    </div>
+      </div>
+    </details>
 
     <div class="card">
       <div class="card-head">
@@ -3308,11 +3326,24 @@ function applySyncState(st){
   const eco = st.ecosystem || {};
   const ram = st.ram || {};
 
-  // 1) Ecosystem 4-pill real-time strip
+  // 1) Ecosystem 4-pill real-time strip + persistent Top Header live telemetry
   const pRob = $('sync-pill-robot');
   if (pRob) {
-    pRob.textContent = r.online ? `Robot: ${r.name || r.ip || 'Online'}` : 'Robot: Offline';
+    const batTxt = (r.battery_level !== null && r.battery_level !== undefined) ? ` · ${r.battery_level}%` : '';
+    pRob.textContent = r.online ? `Robot: ${r.name || r.ip || 'Online'}${batTxt}` : 'Robot: Offline';
     pRob.className = r.online ? 'badge ok' : 'badge warn';
+  }
+  const hState = $('robot-state-badge');
+  if (hState) {
+    hState.textContent = r.online ? (r.state_label || 'Sẵn sàng') : 'Offline';
+  }
+  const hBat = $('battery-pill');
+  if (hBat && r.online && r.battery_level !== null && r.battery_level !== undefined) {
+    hBat.style.display = 'inline-flex';
+    if ($('bat-pct')) $('bat-pct').textContent = `${r.battery_level}%`;
+    if ($('bat-bolt')) $('bat-bolt').style.display = r.battery_charging ? 'inline' : 'none';
+  } else if (hBat && !r.online) {
+    hBat.style.display = 'none';
   }
   const offBan = $('robot-offline-banner');
   if (offBan) offBan.style.display = r.online ? 'none' : 'flex';
