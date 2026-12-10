@@ -17,7 +17,58 @@ import sys
 import threading
 import urllib.request
 
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+VOICE_CONFIG_PATH = os.path.join(BASE_DIR, "voice_config.json")
 VOICE_NAME = os.environ.get("REMINDER_TTS_VOICE", "vi-VN-HoaiMyNeural")
+
+AVAILABLE_VOICES: list[dict[str, str]] = [
+    {"id": "vieneu:Hải Đăng", "label": "VieNeu — Hải Đăng (Nam VN)", "mode": "hybrid"},
+    {"id": "vieneu:Trúc Ly", "label": "VieNeu — Trúc Ly (Nữ VN)", "mode": "hybrid"},
+    {"id": "vi-VN-HoaiMyNeural", "label": "Hoài My (Nữ VN)", "mode": "online"},
+    {"id": "vi-VN-NamMinhNeural", "label": "Nam Minh (Nam VN)", "mode": "online"},
+    {"id": "piper:vi_VN-vais1000-medium", "label": "Piper Neural VN", "mode": "offline"},
+    {"id": "android:vi", "label": "Android TTS", "mode": "offline"},
+    {"id": "en-US-JennyNeural", "label": "Jenny (English)", "mode": "online"},
+]
+
+ALLOWED_RATES = ("-15%", "+0%", "+15%")
+
+
+def load_voice_config() -> dict[str, object]:
+    default = {"voice": VOICE_NAME, "rate": "+0%"}
+    try:
+        if os.path.isfile(VOICE_CONFIG_PATH):
+            with open(VOICE_CONFIG_PATH, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                default.update(data)
+    except Exception:
+        pass
+    valid_ids = {v["id"] for v in AVAILABLE_VOICES}
+    if default.get("voice") not in valid_ids:
+        default["voice"] = VOICE_NAME
+    if default.get("rate") not in ALLOWED_RATES:
+        default["rate"] = "+0%"
+    return {"voice": default["voice"], "rate": default["rate"], "voices": AVAILABLE_VOICES}
+
+
+def save_voice_config(updates: dict[str, object]) -> dict[str, object]:
+    cfg = load_voice_config()
+    valid_ids = {v["id"] for v in AVAILABLE_VOICES}
+    v = str(updates.get("voice") or "").strip()
+    r = str(updates.get("rate") or "").strip()
+    if v in valid_ids:
+        cfg["voice"] = v
+    if r in ALLOWED_RATES:
+        cfg["rate"] = r
+    try:
+        with open(VOICE_CONFIG_PATH, "w", encoding="utf-8") as f:
+            json.dump({"voice": cfg["voice"], "rate": cfg["rate"]}, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+    return cfg
+
+
 AUDIO_DSP_FILTER = os.environ.get(
     "REMINDER_DSP_FILTER",
     "highpass=f=120,dynaudnorm=f=150:g=15:p=0.9",
@@ -68,20 +119,66 @@ def _generate_chime_wav(wav_path: str, timeout: float = 8.0) -> bool:
         return False
 
 
+def _synthesize_wav_to_mp3(wav_bytes: bytes, out_mp3: str) -> bool:
+    cmd = [
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "wav", "-i", "pipe:0",
+        "-ar", str(SAMPLE_RATE), "-ac", "1", "-b:a", BITRATE, out_mp3,
+    ]
+    res = subprocess.run(cmd, input=bytes(wav_bytes), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+    return res.returncode == 0 and os.path.isfile(out_mp3) and os.path.getsize(out_mp3) > 512
+
+
+def _synthesize_piper_mp3(spoken: str, out_mp3: str) -> bool:
+    try:
+        import offline_voice
+        ok, wav_bytes, _ = offline_voice.synthesize_vietnamese_wav(spoken)
+        if not ok or not isinstance(wav_bytes, (bytes, bytearray)):
+            return False
+        return _synthesize_wav_to_mp3(bytes(wav_bytes), out_mp3)
+    except Exception:
+        return False
+
+
+def _synthesize_vieneu_mp3(spoken: str, out_mp3: str, voice_name: str = "Hải Đăng") -> bool:
+    try:
+        import offline_voice
+        ok, wav_bytes, _ = offline_voice.synthesize_vieneu_wav(spoken, voice=voice_name)
+        if not ok or not isinstance(wav_bytes, (bytes, bytearray)):
+            return False
+        return _synthesize_wav_to_mp3(bytes(wav_bytes), out_mp3)
+    except Exception:
+        return False
+
+
 def _synthesize_voice_mp3(
     text: str,
     out_mp3: str,
-    voice: str = VOICE_NAME,
+    voice: str = "",
     timeout: float = 18.0,
+    prefix: str = "Đến giờ nhắc việc rồi: ",
 ) -> bool:
-    """Generate Vietnamese speech using edge-tts in an isolated subprocess."""
-    spoken = f"Đến giờ nhắc việc rồi: {text.strip()}"
+    """Generate speech using user-selected voice (VieNeu Hải Đăng Hybrid, Edge-TTS, or Piper Neural)."""
+    vcfg = load_voice_config()
+    chosen = str(voice or vcfg["voice"])
+    rate = str(vcfg.get("rate") or "+0%")
+    spoken = f"{prefix}{text.strip()}" if prefix else text.strip()
+
+    if chosen.startswith("vieneu:"):
+        v_name = chosen.split(":", 1)[1].strip() or "Hải Đăng"
+        return _synthesize_vieneu_mp3(spoken, out_mp3, voice_name=v_name)
+
+    if chosen.startswith("piper:") or chosen.startswith("android:"):
+        return _synthesize_piper_mp3(spoken, out_mp3)
+
     cmd = [
         sys.executable,
         "-m",
         "edge_tts",
         "--voice",
-        voice,
+        chosen,
+        "--rate",
+        rate,
         "--text",
         spoken,
         "--write-media",
@@ -89,9 +186,101 @@ def _synthesize_voice_mp3(
     ]
     try:
         res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout)
-        return res.returncode == 0 and os.path.isfile(out_mp3) and os.path.getsize(out_mp3) > 512
+        if res.returncode == 0 and os.path.isfile(out_mp3) and os.path.getsize(out_mp3) > 512:
+            return True
     except Exception:
-        return False
+        pass
+    # Seamless offline fallback to Piper Neural Vietnamese TTS
+    return _synthesize_piper_mp3(spoken, out_mp3)
+
+
+_PREVIEW_PROC: subprocess.Popen | None = None
+_LAST_PREVIEW_FILE: str = ""
+
+
+def _stop_prev_preview() -> None:
+    global _PREVIEW_PROC
+    if _PREVIEW_PROC is not None and _PREVIEW_PROC.poll() is None:
+        try:
+            _PREVIEW_PROC.terminate()
+        except Exception:
+            pass
+    _PREVIEW_PROC = None
+
+
+def get_voice_preview_file() -> tuple[str, str]:
+    """Return (file_path, mime_type) of the latest synthesized voice preview."""
+    if _LAST_PREVIEW_FILE and os.path.isfile(_LAST_PREVIEW_FILE):
+        mime = "audio/wav" if _LAST_PREVIEW_FILE.endswith(".wav") else "audio/mpeg"
+        return _LAST_PREVIEW_FILE, mime
+    return "", ""
+
+
+def test_voice_preview(text: str = "", *, play_local: bool = True) -> tuple[bool, str]:
+    """Synthesize preview audio (for browser <audio> AND optional Mi 10S speaker playback)."""
+    global _PREVIEW_PROC, _LAST_PREVIEW_FILE
+    import shutil
+    import tempfile
+
+    vcfg = load_voice_config()
+    chosen = str(vcfg["voice"])
+    sample = text.strip() or (
+        "Hello, I am your Xiaozhi assistant."
+        if chosen.startswith("en-")
+        else "Xin chào, tôi là trợ lý Xiaozhi."
+    )
+    preview_dir = os.path.dirname(VOICE_CONFIG_PATH) or tempfile.gettempdir()
+    os.makedirs(preview_dir, exist_ok=True)
+
+    def _play_file_locally(path: str) -> None:
+        global _PREVIEW_PROC
+        if not play_local:
+            return
+        _stop_prev_preview()
+        player = shutil.which("mpv") or shutil.which("play-audio") or shutil.which("aplay")
+        if player:
+            cmd = [player, "--no-video", "--really-quiet", path] if "mpv" in player else [player, path]
+            _PREVIEW_PROC = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    if chosen.startswith("android:"):
+        _LAST_PREVIEW_FILE = ""
+        if shutil.which("termux-tts-speak"):
+            subprocess.Popen(["termux-tts-speak", "-l", "vi", sample], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True, f"Đang phát thử giọng {chosen} trên Mi 10S."
+        return False, "Thiếu termux-tts-speak trên Mi 10S."
+
+    if chosen.startswith("vieneu:"):
+        import offline_voice
+        v_name = chosen.split(":", 1)[1].strip() or "Hải Đăng"
+        ok, wav_data, eng = offline_voice.synthesize_vieneu_wav(sample, voice=v_name)
+        if not ok or not isinstance(wav_data, (bytes, bytearray)):
+            return False, f"Lỗi tổng hợp giọng VieNeu ({v_name}): {wav_data}"
+        wav_path = os.path.join(preview_dir, "voice_preview.wav")
+        with open(wav_path, "wb") as f:
+            f.write(wav_data)
+        _LAST_PREVIEW_FILE = wav_path
+        _play_file_locally(wav_path)
+        return True, f"Đang phát giọng VieNeu — {v_name} ({eng})."
+
+    if chosen.startswith("piper:"):
+        import offline_voice
+        ok, wav_data, eng = offline_voice.synthesize_vietnamese_wav(sample)
+        if not ok or not isinstance(wav_data, (bytes, bytearray)):
+            return False, f"Lỗi phát thử Piper: {wav_data}"
+        wav_path = os.path.join(preview_dir, "voice_preview.wav")
+        with open(wav_path, "wb") as f:
+            f.write(wav_data)
+        _LAST_PREVIEW_FILE = wav_path
+        _play_file_locally(wav_path)
+        return True, f"Đang phát giọng Piper Neural ({eng})."
+
+    mp3_path = os.path.join(preview_dir, "voice_preview.mp3")
+    ok = _synthesize_voice_mp3(sample, mp3_path, voice=chosen, prefix="")
+    if not ok:
+        return False, f"Không tổng hợp được giọng thử {chosen}."
+    _LAST_PREVIEW_FILE = mp3_path
+    _play_file_locally(mp3_path)
+    return True, f"Đang phát giọng {chosen}."
 
 
 def build_reminder_mp3(
