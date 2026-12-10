@@ -22,6 +22,8 @@ VOICE_CONFIG_PATH = os.path.join(BASE_DIR, "voice_config.json")
 VOICE_NAME = os.environ.get("REMINDER_TTS_VOICE", "vi-VN-HoaiMyNeural")
 
 AVAILABLE_VOICES: list[dict[str, str]] = [
+    {"id": "vieneu:Hải Đăng", "label": "VieNeu — Hải Đăng (Nam VN)", "mode": "hybrid"},
+    {"id": "vieneu:Trúc Ly", "label": "VieNeu — Trúc Ly (Nữ VN)", "mode": "hybrid"},
     {"id": "vi-VN-HoaiMyNeural", "label": "Hoài My (Nữ VN)", "mode": "online"},
     {"id": "vi-VN-NamMinhNeural", "label": "Nam Minh (Nam VN)", "mode": "online"},
     {"id": "piper:vi_VN-vais1000-medium", "label": "Piper Neural VN", "mode": "offline"},
@@ -117,19 +119,34 @@ def _generate_chime_wav(wav_path: str, timeout: float = 8.0) -> bool:
         return False
 
 
+def _synthesize_wav_to_mp3(wav_bytes: bytes, out_mp3: str) -> bool:
+    cmd = [
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "wav", "-i", "pipe:0",
+        "-ar", str(SAMPLE_RATE), "-ac", "1", "-b:a", BITRATE, out_mp3,
+    ]
+    res = subprocess.run(cmd, input=bytes(wav_bytes), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+    return res.returncode == 0 and os.path.isfile(out_mp3) and os.path.getsize(out_mp3) > 512
+
+
 def _synthesize_piper_mp3(spoken: str, out_mp3: str) -> bool:
     try:
         import offline_voice
         ok, wav_bytes, _ = offline_voice.synthesize_vietnamese_wav(spoken)
         if not ok or not isinstance(wav_bytes, (bytes, bytearray)):
             return False
-        cmd = [
-            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-            "-f", "wav", "-i", "pipe:0",
-            "-ar", str(SAMPLE_RATE), "-ac", "1", "-b:a", BITRATE, out_mp3,
-        ]
-        res = subprocess.run(cmd, input=bytes(wav_bytes), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12)
-        return res.returncode == 0 and os.path.isfile(out_mp3) and os.path.getsize(out_mp3) > 512
+        return _synthesize_wav_to_mp3(bytes(wav_bytes), out_mp3)
+    except Exception:
+        return False
+
+
+def _synthesize_vieneu_mp3(spoken: str, out_mp3: str, voice_name: str = "Hải Đăng") -> bool:
+    try:
+        import offline_voice
+        ok, wav_bytes, _ = offline_voice.synthesize_vieneu_wav(spoken, voice=voice_name)
+        if not ok or not isinstance(wav_bytes, (bytes, bytearray)):
+            return False
+        return _synthesize_wav_to_mp3(bytes(wav_bytes), out_mp3)
     except Exception:
         return False
 
@@ -141,11 +158,15 @@ def _synthesize_voice_mp3(
     timeout: float = 18.0,
     prefix: str = "Đến giờ nhắc việc rồi: ",
 ) -> bool:
-    """Generate speech using user-selected voice (Edge-TTS online or Piper Neural offline)."""
+    """Generate speech using user-selected voice (VieNeu Hải Đăng Hybrid, Edge-TTS, or Piper Neural)."""
     vcfg = load_voice_config()
     chosen = str(voice or vcfg["voice"])
     rate = str(vcfg.get("rate") or "+0%")
     spoken = f"{prefix}{text.strip()}" if prefix else text.strip()
+
+    if chosen.startswith("vieneu:"):
+        v_name = chosen.split(":", 1)[1].strip() or "Hải Đăng"
+        return _synthesize_vieneu_mp3(spoken, out_mp3, voice_name=v_name)
 
     if chosen.startswith("piper:") or chosen.startswith("android:"):
         return _synthesize_piper_mp3(spoken, out_mp3)
@@ -188,6 +209,22 @@ def test_voice_preview(text: str = "") -> tuple[bool, str]:
             subprocess.Popen(["termux-tts-speak", "-l", "vi", sample], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return True, f"Đang phát thử giọng {chosen} trên Mi 10S."
         return False, "Thiếu termux-tts-speak trên Mi 10S."
+    if chosen.startswith("vieneu:"):
+        import offline_voice
+        import shutil
+        import tempfile
+        v_name = chosen.split(":", 1)[1].strip() or "Hải Đăng"
+        ok, wav_data, eng = offline_voice.synthesize_vieneu_wav(sample, voice=v_name)
+        if not ok or not isinstance(wav_data, (bytes, bytearray)):
+            return False, f"Lỗi tổng hợp giọng VieNeu ({v_name}): {wav_data}"
+        player = shutil.which("mpv") or shutil.which("play-audio") or shutil.which("aplay")
+        if player:
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
+                tf.write(wav_data)
+                wav_path = tf.name
+            cmd = [player, "--no-video", "--really-quiet", wav_path] if "mpv" in player else [player, wav_path]
+            subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True, f"Đang phát thử giọng VieNeu — {v_name} ({eng})."
     if chosen.startswith("piper:"):
         import offline_voice
         ok, eng = offline_voice.speak_vietnamese_offline(sample)

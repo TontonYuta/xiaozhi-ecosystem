@@ -165,6 +165,133 @@ def _synthesize_via_piper_cli(text: str, model_path: str) -> tuple[bool, bytes |
             pass
 
 
+_VIENEU_LOCAL_INST: Any = None
+
+
+def _local_broadcast_targets() -> list[str]:
+    targets = ["255.255.255.255"]
+    for cmd in (["ifconfig"], ["ip", "-4", "addr"], ["/system/bin/ip", "-4", "addr"]):
+        try:
+            out = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=1.5)
+        except Exception:
+            continue
+        tokens = out.split()
+        for i, tok in enumerate(tokens):
+            if tok == "broadcast" and i + 1 < len(tokens) and tokens[i + 1].count(".") == 3:
+                if tokens[i + 1] not in targets:
+                    targets.append(tokens[i + 1])
+            elif "/" in tok and tok.count(".") == 3:
+                ip = tok.split("/")[0]
+                if not ip.startswith("127."):
+                    bcast = ".".join(ip.split(".")[:3]) + ".255"
+                    if bcast not in targets:
+                        targets.append(bcast)
+        if len(targets) > 1:
+            break
+    return targets
+
+
+def _discover_pc_brain_udp(timeout: float = 0.5) -> str:
+    """Broadcast UDP :8891 probe to zero-config discover any Xiaozhi PC Brain on LAN/Hotspot."""
+    import socket
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        sock.settimeout(timeout)
+        for bcast in _local_broadcast_targets():
+            try:
+                sock.sendto(b"XIAOZHI_PC_BRAIN_DISCOVER", (bcast, 8891))
+            except Exception:
+                continue
+        data, addr = sock.recvfrom(256)
+        txt = data.decode("utf-8", errors="ignore").strip()
+        if txt.startswith("XIAOZHI_PC_BRAIN:"):
+            parts = txt.split(":")
+            port = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 8890
+            return f"http://{addr[0]}:{port}"
+    except Exception:
+        pass
+    finally:
+        sock.close()
+    return ""
+
+
+def _discover_pc_brain_tts_urls() -> list[str]:
+    urls: list[str] = []
+    env_u = os.environ.get("PC_BRAIN_URL", "").strip().rstrip("/")
+    if env_u:
+        urls.append(env_u)
+    udp_u = _discover_pc_brain_udp(timeout=0.45)
+    if udp_u and udp_u not in urls:
+        urls.append(udp_u)
+    try:
+        import oled_proxy
+        for p in oled_proxy.list_pcs():
+            if p.get("online") and p.get("ip"):
+                u = f"http://{p['ip']}:8890"
+                if u not in urls:
+                    urls.append(u)
+        found = oled_proxy.discover_pc_agent(timeout=0.35)
+        if found:
+            u = f"http://{found[0]}:8890"
+            if u not in urls:
+                urls.append(u)
+    except Exception:
+        pass
+    return urls
+
+
+def synthesize_vieneu_wav(text: str, voice: str = "Hải Đăng", *, pc_urls: list[str] | None = None) -> tuple[bool, bytes | str, str]:
+    """Hybrid VieNeu-TTS (Cách B: PC Brain :8890 -> Cách A: Local vieneu on Mi 10S -> Piper fallback)."""
+    global _VIENEU_LOCAL_INST
+    import urllib.request
+
+    clean = str(text or "").strip()[:500]
+    if not clean:
+        return False, "Thiếu nội dung cần đọc.", "none"
+
+    # 1) Cách B — Offload to PC Brain (:8890) if online (48kHz studio quality, keeps Mi 10S cool!)
+    for base in (pc_urls if pc_urls is not None else _discover_pc_brain_tts_urls()):
+        try:
+            req = urllib.request.Request(
+                base.rstrip("/") + "/api/pc_brain/tts",
+                data=json.dumps({"text": clean, "voice": voice}, ensure_ascii=False).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=20.0) as r:
+                wav_data = r.read()
+                if r.status == 200 and len(wav_data) > 44:
+                    return True, wav_data, "vieneu_pc"
+        except Exception:
+            continue
+
+    # 2) Cách A — Local `vieneu` directly on Mi 10S (100% portable offline!)
+    try:
+        import numpy as np
+        import vieneu
+
+        if _VIENEU_LOCAL_INST is None:
+            _VIENEU_LOCAL_INST = vieneu.Vieneu()
+        v_obj = _VIENEU_LOCAL_INST.get_preset_voice(voice) if hasattr(_VIENEU_LOCAL_INST, "get_preset_voice") else voice
+        audio = _VIENEU_LOCAL_INST.infer(text=clean, voice=v_obj)
+        arr = np.asarray(audio, dtype=np.float32).squeeze()
+        pcm = np.clip(arr * 32767.0, -32768.0, 32767.0).astype(np.int16)
+        sr = int(getattr(_VIENEU_LOCAL_INST, "sample_rate", 48000) or 48000)
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(sr)
+            wf.writeframes(pcm.tobytes())
+        return True, buf.getvalue(), "vieneu_local"
+    except Exception:
+        pass
+
+    # 3) Seamless fallback to Piper Neural VN on Mi 10S
+    return synthesize_vietnamese_wav(clean)
+
+
 def synthesize_vietnamese_wav(text: str, *, model_path: str = "") -> tuple[bool, bytes | str, str]:
     """Synthesize Vietnamese text offline to WAV bytes. Returns (ok, wav_or_err, engine_name)."""
     clean = str(text or "").strip()[:500]
