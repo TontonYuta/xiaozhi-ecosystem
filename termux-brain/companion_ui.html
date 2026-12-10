@@ -1295,8 +1295,37 @@
     </div>
   </section>
 
-  <!-- TAB 4: TRỢ LÝ (Hỏi đáp Y tế + Hẹn nhắc việc + Ghi chú nhanh) -->
+  <!-- TAB 4: TRỢ LÝ (Mắt AI Camera + Hỏi đáp Y tế + Hẹn nhắc việc + Ghi chú nhanh) -->
   <section id="tab-utils" class="tab-panel">
+    <div class="card" id="vision-eye-card">
+      <div class="card-head">
+        <h2 class="card-title"><span class="accent-dot violet"></span>Mắt AI (Camera Mi 10S)</h2>
+        <span class="badge" id="vision-status-badge">Camera sẵn sàng</span>
+      </div>
+      <div class="chips" style="margin-bottom:8px">
+        <button type="button" class="chip active" id="vis-mode-general" onclick="setVisionMode('general')">Mô tả</button>
+        <button type="button" class="chip" id="vis-mode-medicine" onclick="setVisionMode('medicine')">Đọc thuốc</button>
+        <button type="button" class="chip" id="vis-mode-translate" onclick="setVisionMode('translate')">Dịch chữ</button>
+        <button type="button" class="chip" id="vis-mode-ocr" onclick="setVisionMode('ocr')">Hóa đơn</button>
+        <button type="button" class="chip" id="vis-cam-btn" onclick="toggleVisionCam()">Cam sau</button>
+      </div>
+      <div class="input-row" style="margin-bottom:8px">
+        <input type="text" id="vision-q-input" placeholder="Hỏi về vật trước camera (tùy chọn)..." onkeydown="if(event.key==='Enter')runVisionAsk(false)">
+        <button type="button" class="btn primary" id="btn-vision-go" onclick="runVisionAsk(false)">Chụp &amp; Hỏi</button>
+      </div>
+      <div id="vision-result-box" style="display:none;margin-bottom:8px;padding:10px;border-radius:10px;background:rgba(255,255,255,0.04);border:1px solid var(--border)">
+        <img id="vision-preview-img" alt="Ảnh từ Mắt AI" style="display:none;width:100%;max-height:220px;object-fit:contain;border-radius:8px;margin-bottom:8px;background:#05070d">
+        <div id="vision-answer-text" style="font-size:13px;line-height:1.5;white-space:pre-wrap;color:var(--text)"></div>
+        <button type="button" class="btn sm full" style="margin-top:8px" onclick="runVisionAsk(true)">Chụp lại &amp; Đọc trên loa robot</button>
+      </div>
+      <button type="button" class="btn sm full" onclick="toggleVisionKeyBox()">Cấu hình Gemini / Vision API Key</button>
+      <div id="vision-key-box" style="display:none;margin-top:8px;padding:10px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid var(--border)">
+        <div class="input-row" style="margin-bottom:6px"><input type="password" id="vis-gemini-key" placeholder="Dán Gemini API Key (aistudio.google.com)"></div>
+        <div class="input-row" style="margin-bottom:6px"><input type="text" id="vis-openai-url" placeholder="Hoặc OpenAI/Groq URL (tùy chọn)"></div>
+        <button type="button" class="btn sm primary full" onclick="saveVisionKey()">Lưu API Key</button>
+      </div>
+    </div>
+
     <div class="card" id="medical-qa-card">
       <div class="card-head">
         <h2 class="card-title"><span class="accent-dot" style="background:#10B981"></span>Hỏi đáp Y tế &amp; Trợ lý</h2>
@@ -1617,7 +1646,7 @@ function switchTab(name, btn){
     if (currentDeviceSub === 'pc' && _stale('pc', 10000)) refreshPcStatus();
     if (currentDeviceSub === 'ir' && _stale('ir', 20000)) loadIrStatus();
   }
-  if (name === 'utils' && _stale('utils', 15000)) { loadReminders(); loadNotes(); }
+  if (name === 'utils' && _stale('utils', 15000)) { loadReminders(); loadNotes(); loadVisionStatus(); }
   if (name === 'sys' && _stale('sys', 15000)) { loadMcpConfig(); }
   updateMiniBar();
 }
@@ -3045,6 +3074,74 @@ function iotSaveHa(){
   const ha_url = ($('iot-ha-url') ? $('iot-ha-url').value : '').trim();
   const ha_token = ($('iot-ha-token') ? $('iot-ha-token').value : '').trim();
   iotSend({ action: 'configure_ha', ha_url, ha_token });
+}
+
+let _visionMode = 'general';
+let _visionCam = '0';
+
+function setVisionMode(m){
+  _visionMode = m;
+  ['general', 'medicine', 'translate', 'ocr'].forEach(k => {
+    const el = $('vis-mode-' + k);
+    if (el) el.classList.toggle('active', k === m);
+  });
+}
+
+function toggleVisionCam(){
+  _visionCam = _visionCam === '0' ? '1' : '0';
+  if ($('vis-cam-btn')) $('vis-cam-btn').textContent = _visionCam === '0' ? 'Cam sau' : 'Cam trước';
+}
+
+function toggleVisionKeyBox(){
+  const b = $('vision-key-box');
+  if (b) b.style.display = b.style.display === 'none' ? 'block' : 'none';
+}
+
+async function loadVisionStatus(){
+  try {
+    const d = await api('/api/vision/status');
+    const b = $('vision-status-badge');
+    if (b && d) {
+      b.textContent = d.ai_configured ? `AI: ${d.provider.toUpperCase()}` : 'Chưa nhập Key';
+      b.className = d.ai_configured ? 'badge ok' : 'badge';
+    }
+  } catch (e) {}
+}
+
+async function saveVisionKey(){
+  const gemini_api_key = ($('vis-gemini-key') ? $('vis-gemini-key').value : '').trim();
+  const openai_api_url = ($('vis-openai-url') ? $('vis-openai-url').value : '').trim();
+  try {
+    const d = await postJson('/api/vision/config', { gemini_api_key, openai_api_url });
+    toast((d && d.message) || 'Đã lưu API Key');
+    loadVisionStatus();
+    toggleVisionKeyBox();
+  } catch (e) { toast('Lỗi lưu Vision API Key'); }
+}
+
+async function runVisionAsk(speak){
+  const btn = $('btn-vision-go');
+  const box = $('vision-result-box');
+  const txt = $('vision-answer-text');
+  const img = $('vision-preview-img');
+  if (btn) { btn.disabled = true; btn.textContent = 'Đang chụp...'; }
+  try {
+    const q = ($('vision-q-input') ? $('vision-q-input').value : '').trim();
+    const d = await api('/api/vision/ask', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ question: q, mode: _visionMode, camera: _visionCam, speak: !!speak }),
+      timeoutMs: 30000,
+    });
+    if (box) box.style.display = 'block';
+    if (img && d && d.photo_url) { img.src = d.photo_url; img.style.display = 'block'; }
+    if (txt) txt.textContent = (d && d.message) || 'Không có phản hồi từ Mắt AI.';
+    toast(d && d.ok ? 'Mắt AI đã phân tích xong!' : ((d && d.message) || 'Chụp ảnh hoàn tất'));
+  } catch (e) {
+    toast('Lỗi chụp ảnh / phân tích Mắt AI');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Chụp & Hỏi'; }
+  }
 }
 
 async function irSend(payload){

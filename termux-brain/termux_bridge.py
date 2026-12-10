@@ -292,6 +292,23 @@ TOOLS = [
         },
     },
     {
+        "name": "vision_see",
+        "description": (
+            "Mắt AI bằng Camera Mi 10S: chụp ảnh trực tiếp từ camera sau/trước của Mi 10S rồi dùng Vision AI phân tích. "
+            "Dùng khi người dùng hỏi về thứ đang đặt trước camera: nhận diện đồ vật/khung cảnh (general), "
+            "đọc vỉ thuốc/hộp thuốc/đơn thuốc & liều dùng (medicine), dịch tài liệu/biển báo sang tiếng Việt (translate), "
+            "hoặc đọc hóa đơn/chữ viết (ocr)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "question": {"type": "string", "description": "Câu hỏi của người dùng về vật trước camera (VD: 'Đây là thuốc gì?', 'Dịch tờ này')."},
+                "mode": {"type": "string", "description": "general, medicine, translate, hoặc ocr (tự nhận diện nếu bỏ trống)."},
+                "camera": {"type": "string", "description": "'0' (camera sau, mặc định) hoặc '1' (camera trước)."},
+            },
+        },
+    },
+    {
         "name": "note_manage",
         "description": "Ghi chú nhanh trên điện thoại: add (thêm ghi chú), list (đọc ghi chú), clear (xóa hết).",
         "inputSchema": {
@@ -868,6 +885,12 @@ def tool_iot_control(arguments: dict[str, Any]) -> str:
     import iot_hub
     res = iot_hub.iot_control(arguments)
     return str(res.get("message") or "Đã gửi lệnh điều khiển nhà thông minh.")
+
+
+def tool_vision_see(arguments: dict[str, Any]) -> str:
+    import vision_eye
+    res = vision_eye.vision_see(arguments)
+    return str(res.get("message") or "Đã chụp ảnh và phân tích xong.")
 
 
 def _load_notes() -> list[dict[str, str]]:
@@ -1460,6 +1483,8 @@ async def handle_jsonrpc(msg: dict[str, Any], allowed_tools: set[str] | None = N
             text = await asyncio.to_thread(tool_smart_home_scene, args)
         elif name == "iot_control":
             text = await asyncio.to_thread(tool_iot_control, args)
+        elif name == "vision_see":
+            text = await asyncio.to_thread(tool_vision_see, args)
         elif name == "note_manage":
             text = tool_note_manage(args)
         elif name == "reminder_set":

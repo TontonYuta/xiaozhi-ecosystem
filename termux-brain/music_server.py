@@ -2610,6 +2610,24 @@ class MusicHandler(BaseHTTPRequestHandler):
             res = iot_hub.iot_control(self._read_json_body())
             self._send_json(res, 200 if res.get("ok") else 400)
             return
+        if path == "/api/vision/ask":
+            import vision_eye
+            body = self._read_json_body()
+            res = vision_eye.vision_see(body)
+            if body.get("speak") and res.get("ok") and res.get("message"):
+                try:
+                    import reminder_tts
+                    threading.Thread(target=reminder_tts.speak_on_robot, args=(res["message"][:500],), daemon=True).start()
+                except Exception:
+                    pass
+            self._send_json(res, 200 if res.get("captured") else 400)
+            return
+        if path == "/api/vision/config":
+            import vision_eye
+            body = self._read_json_body()
+            vision_eye.save_vision_config(body)
+            self._send_json({"ok": True, "status": vision_eye.get_vision_status(), "message": "Đã lưu cấu hình Mắt AI thành công!"}, 200)
+            return
         if path == "/api/mcp_config":
             import mcp_config
             payload = self._read_json_body()
@@ -2706,6 +2724,26 @@ class MusicHandler(BaseHTTPRequestHandler):
         if path == "/api/iot_status":
             import iot_hub
             self._send_json(iot_hub.get_iot_status(), 200)
+            return
+
+        if path == "/api/vision/status":
+            import vision_eye
+            self._send_json(vision_eye.get_vision_status(), 200)
+            return
+
+        if path == "/api/vision/last.jpg":
+            import vision_eye
+            if os.path.isfile(vision_eye.LAST_PHOTO_PATH):
+                with open(vision_eye.LAST_PHOTO_PATH, "rb") as f:
+                    jpg = f.read()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Content-Length", str(len(jpg)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(jpg)
+                return
+            self._send_json({"ok": False, "error": "Chưa có ảnh chụp nào"}, 404)
             return
 
         if path == "/api/pc_pair_info":
