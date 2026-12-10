@@ -21,11 +21,10 @@ DEFAULT_SYSTEM_PROMPT = (
 )
 
 
-def get_host_hardware() -> dict[str, Any]:
-    """Detect PC CPU, RAM, GPU, and recommend optimal GGUF quantization tier."""
-    total_gb = 0.0
-    avail_gb = 0.0
-    if os.path.isfile("/proc/meminfo"):
+def _detect_ram_gb() -> tuple[float, float]:
+    """Cross-platform RAM detector (Linux /proc/meminfo, macOS sysctl, Windows GlobalMemoryStatusEx)."""
+    sys_name = platform.system()
+    if sys_name == "Linux" and os.path.isfile("/proc/meminfo"):
         try:
             mt = ma = 0
             with open("/proc/meminfo", encoding="utf-8") as f:
@@ -34,10 +33,45 @@ def get_host_hardware() -> dict[str, Any]:
                         mt = int(ln.split()[1])
                     elif ln.startswith("MemAvailable:"):
                         ma = int(ln.split()[1])
-            total_gb = round(mt / (1024 * 1024), 1)
-            avail_gb = round(ma / (1024 * 1024), 1)
+            return round(mt / (1024 * 1024), 1), round(ma / (1024 * 1024), 1)
         except Exception:
             pass
+    elif sys_name == "Darwin":
+        try:
+            tot = int(subprocess.check_output(["sysctl", "-n", "hw.memsize"], text=True, timeout=2).strip())
+            gb = round(tot / (1024 ** 3), 1)
+            return gb, round(gb * 0.6, 1)
+        except Exception:
+            pass
+    elif sys_name == "Windows":
+        try:
+            import ctypes
+
+            class _MemStat(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            ms = _MemStat()
+            ms.dwLength = ctypes.sizeof(_MemStat)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)):  # type: ignore[attr-defined]
+                return round(ms.ullTotalPhys / (1024 ** 3), 1), round(ms.ullAvailPhys / (1024 ** 3), 1)
+        except Exception:
+            pass
+    return 0.0, 0.0
+
+
+def get_host_hardware() -> dict[str, Any]:
+    """Detect PC CPU, RAM, GPU, and recommend optimal GGUF quantization tier (Windows/macOS/Linux)."""
+    total_gb, avail_gb = _detect_ram_gb()
 
     gpu = "CPU-only"
     if shutil.which("nvidia-smi"):
