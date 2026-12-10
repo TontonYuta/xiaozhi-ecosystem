@@ -2586,6 +2586,11 @@ class MusicHandler(BaseHTTPRequestHandler):
             res = ir_remote.ir_control(self._read_json_body())
             self._send_json(res, 200 if res.get("ok") else 400)
             return
+        if path == "/api/tv_control":
+            import smart_tv
+            res = smart_tv.tv_control(self._read_json_body())
+            self._send_json(res, 200 if res.get("ok") else 400)
+            return
         if path == "/api/mcp_config":
             import mcp_config
             payload = self._read_json_body()
@@ -2667,6 +2672,11 @@ class MusicHandler(BaseHTTPRequestHandler):
         if path == "/api/ir_status":
             import ir_remote
             self._send_json(ir_remote.get_ir_status(), 200)
+            return
+
+        if path == "/api/tv_status":
+            import smart_tv
+            self._send_json(smart_tv.get_tv_status(), 200)
             return
 
         if path == "/api/pc_pair_info":

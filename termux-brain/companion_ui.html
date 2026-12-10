@@ -1146,25 +1146,39 @@
             <option value="toshiba">TV Toshiba</option>
             <option value="hisense">TV Hisense</option>
           </select>
-          <button type="button" class="btn sm danger" onclick="irSend({device:'tv',action:'power'})">Nguồn TV</button>
+          <button type="button" class="btn sm" onclick="tvSend({action:'discover'})">Quét Smart TV</button>
+          <button type="button" class="btn sm danger" onclick="tvSend({action:'power'})">Nguồn</button>
+        </div>
+        <div id="tv-smart-meta" style="font-size:11px;color:var(--muted);margin:-4px 0 8px;display:none"></div>
+        <div class="input-row" style="margin-bottom:8px">
+          <input type="text" id="tv-yt-input" placeholder="Tên video YouTube muốn phát lên TV..." onkeydown="if(event.key==='Enter')tvPlayYoutube()">
+          <button type="button" class="btn sm primary" onclick="tvPlayYoutube()">Phát TV</button>
+        </div>
+        <div class="chips" style="margin-bottom:8px">
+          <button type="button" class="chip" onclick="tvSend({action:'open_app',query:'youtube'})">YouTube</button>
+          <button type="button" class="chip" onclick="tvSend({action:'open_app',query:'netflix'})">Netflix</button>
+          <button type="button" class="chip" onclick="tvSend({action:'open_app',query:'fptplay'})">FPT Play</button>
+          <button type="button" class="chip" onclick="tvSend({action:'open_app',query:'vtvgo'})">VTVgo</button>
+          <button type="button" class="chip" onclick="tvSend({action:'open_app',query:'spotify'})">Spotify</button>
+          <button type="button" class="chip" onclick="tvSend({action:'play_pause'})">Play/Pause</button>
         </div>
         <div class="grid4" style="margin-bottom:8px">
-          <button type="button" class="btn sm" onclick="irSend({device:'tv',action:'vol_down'})">Vol −</button>
-          <button type="button" class="btn sm" onclick="irSend({device:'tv',action:'vol_up'})">Vol +</button>
-          <button type="button" class="btn sm" onclick="irSend({device:'tv',action:'mute'})">Tắt tiếng</button>
-          <button type="button" class="btn sm" onclick="irSend({device:'tv',action:'source'})">HDMI</button>
+          <button type="button" class="btn sm" onclick="tvSend({action:'vol_down'})">Vol −</button>
+          <button type="button" class="btn sm" onclick="tvSend({action:'vol_up'})">Vol +</button>
+          <button type="button" class="btn sm" onclick="tvSend({action:'mute'})">Tắt tiếng</button>
+          <button type="button" class="btn sm" onclick="tvSend({action:'source'})">HDMI</button>
         </div>
         <div class="grid4" style="margin-bottom:8px">
-          <button type="button" class="btn sm" onclick="irSend({device:'tv',action:'ch_down'})">Kênh −</button>
-          <button type="button" class="btn sm" onclick="irSend({device:'tv',action:'ch_up'})">Kênh +</button>
-          <button type="button" class="btn sm" onclick="irSend({device:'tv',action:'home'})">Home</button>
-          <button type="button" class="btn sm" onclick="irSend({device:'tv',action:'back'})">Back</button>
+          <button type="button" class="btn sm" onclick="tvSend({action:'ch_down'})">Kênh −</button>
+          <button type="button" class="btn sm" onclick="tvSend({action:'ch_up'})">Kênh +</button>
+          <button type="button" class="btn sm" onclick="tvSend({action:'home'})">Home</button>
+          <button type="button" class="btn sm" onclick="tvSend({action:'back'})">Back</button>
         </div>
         <div class="grid4" style="margin-bottom:6px">
-          <button type="button" class="btn sm" onclick="irSend({device:'tv',action:'left'})">◀</button>
-          <button type="button" class="btn sm" onclick="irSend({device:'tv',action:'up'})">▲</button>
-          <button type="button" class="btn sm primary" onclick="irSend({device:'tv',action:'ok'})">OK</button>
-          <button type="button" class="btn sm" onclick="irSend({device:'tv',action:'right'})">▶</button>
+          <button type="button" class="btn sm" onclick="tvSend({action:'left'})">◀</button>
+          <button type="button" class="btn sm" onclick="tvSend({action:'up'})">▲</button>
+          <button type="button" class="btn sm primary" onclick="tvSend({action:'ok'})">OK</button>
+          <button type="button" class="btn sm" onclick="tvSend({action:'right'})">▶</button>
         </div>
       </div>
 
@@ -2810,16 +2824,42 @@ function renderIrState(){
 
 async function loadIrStatus(){
   try {
-    const d = await api('/api/ir_status');
-    if (!d) return;
-    _irState = { ..._irState, ...d };
-    const badge = $('ir-hw-badge');
-    if (badge) {
-      badge.textContent = d.has_ir ? 'IR Sẵn sàng' : 'Không có IR';
-      badge.className = d.has_ir ? 'badge ok' : 'badge';
+    const [d, tv] = await Promise.all([api('/api/ir_status'), api('/api/tv_status').catch(() => null)]);
+    if (d) {
+      _irState = { ..._irState, ...d };
+      const badge = $('ir-hw-badge');
+      if (badge) {
+        badge.textContent = (tv && tv.dial_ready) ? 'Smart TV + IR' : (d.has_ir ? 'IR Sẵn sàng' : 'Smart TV');
+        badge.className = (d.has_ir || (tv && tv.dial_ready)) ? 'badge ok' : 'badge';
+      }
+      renderIrState();
     }
-    renderIrState();
+    const meta = $('tv-smart-meta');
+    if (meta && tv && tv.tv_ip) {
+      meta.style.display = 'block';
+      meta.textContent = `Smart TV: ${tv.tv_name || tv.tv_ip} (${tv.tv_ip})${tv.dial_ready ? ' • YouTube Cast sẵn sàng' : ''}`;
+    }
   } catch (e) {}
+}
+
+async function tvSend(payload){
+  const out = $('ir-ctrl-out');
+  const body = { ...payload };
+  if (!body.brand) body.brand = _irState.tv_brand;
+  try {
+    const d = await postJson('/api/tv_control', body);
+    const msg = (d && d.message) || 'Đã gửi lệnh tới TV';
+    toast(msg);
+    if (out) { out.style.display = 'block'; out.textContent = msg; }
+    if (payload.action === 'discover') loadIrStatus();
+  } catch (e) { toast('Lỗi điều khiển TV'); }
+}
+
+function tvPlayYoutube(){
+  const inp = $('tv-yt-input');
+  const q = inp ? inp.value.trim() : '';
+  if (!q) { toast('Nhập tên video YouTube cần mở lên TV'); return; }
+  tvSend({ action: 'play_youtube', query: q });
 }
 
 async function irSend(payload){

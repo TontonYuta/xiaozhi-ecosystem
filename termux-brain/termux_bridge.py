@@ -202,6 +202,31 @@ TOOLS = [
         },
     },
     {
+        "name": "tv_control",
+        "description": (
+            "Điều khiển Smart TV & TV thường bằng giọng nói (kết hợp Wi-Fi DIAL/ADB + hồng ngoại IR Mi 10S): "
+            "mở video YouTube theo yêu cầu giọng nói trên TV (play_youtube: query=tên bài hát/video), "
+            "mở ứng dụng trên TV như YouTube/Netflix/FPT Play/VTVgo/Spotify/VieON (open_app), "
+            "tự tìm Smart TV trên Wi-Fi (discover), bật/tắt nguồn (power), tăng/giảm/tắt tiếng (vol_up/vol_down/mute), "
+            "chuyển kênh (ch_up/ch_down), phát/tạm dừng (play_pause), chuyển bài (next/previous), "
+            "điều hướng Home/Back/OK/Lên/Xuống/Trái/Phải/HDMI."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "description": "play_youtube, open_app, discover, set_tv, power, vol_up, vol_down, mute, ch_up, ch_down, play_pause, next, previous, home, back, ok, up, down, left, right, menu, source.",
+                },
+                "query": {"type": "string", "description": "Tên video YouTube cần phát hoặc tên app TV (youtube, netflix, fptplay, vtvgo, spotify, vieon)."},
+                "brand": {"type": "string", "description": "Hãng TV (samsung, lg, sony, tcl, xiaomi, panasonic, casper, sharp, toshiba, hisense)."},
+                "repeat": {"type": "integer", "description": "Số lần bấm lặp (1-10, VD tăng tiếng 3 nấc)."},
+                "tv_ip": {"type": "string", "description": "IP Smart TV nếu nhập tay (khi action=set_tv)."},
+            },
+            "required": ["action"],
+        },
+    },
+    {
         "name": "ir_remote",
         "description": (
             "Điều khiển TV, Điều hòa (máy lạnh), và Quạt điện qua mắt hồng ngoại IR Blaster của Mi 10S. "
@@ -763,6 +788,12 @@ def tool_ir_remote(arguments: dict[str, Any]) -> str:
     import ir_remote
     res = ir_remote.ir_control(arguments, runner=_run_termux_cmd)
     return str(res.get("message") or "Đã phát lệnh IR.")
+
+
+def tool_tv_control(arguments: dict[str, Any]) -> str:
+    import smart_tv
+    res = smart_tv.tv_control(arguments, ir_runner=_run_termux_cmd)
+    return str(res.get("message") or "Đã gửi lệnh điều khiển TV.")
 
 
 def _load_notes() -> list[dict[str, str]]:
@@ -1349,6 +1380,8 @@ async def handle_jsonrpc(msg: dict[str, Any], allowed_tools: set[str] | None = N
             text = await asyncio.to_thread(tool_phone_comms, args)
         elif name == "ir_remote":
             text = await asyncio.to_thread(tool_ir_remote, args)
+        elif name == "tv_control":
+            text = await asyncio.to_thread(tool_tv_control, args)
         elif name == "note_manage":
             text = tool_note_manage(args)
         elif name == "reminder_set":
