@@ -1880,7 +1880,7 @@ def trigger_restart_brain() -> None:
 
 
 UPDATE_APP_BASE_URL = (
-    "https://raw.githubusercontent.com/TontonYuta/xiaozhi-ecosystem/main/termux-brain"
+    "https://raw.githubusercontent.com/TontonYuta/xiaozhi-ecosystem/domee-nv3023/termux-brain"
 )
 UPDATE_APP_FILES = (
     "companion_ui.html",
@@ -1888,6 +1888,16 @@ UPDATE_APP_FILES = (
     "oled_proxy.py",
     "oled_local_worker.py",
     "reminder_tts.py",
+    "phone_device.py",
+    "map_navigator.py",
+    "ir_remote.py",
+    "smart_tv.py",
+    "smart_scenes.py",
+    "iot_hub.py",
+    "vision_eye.py",
+    "offline_brain.py",
+    "pc_portable.py",
+    "pc_portable.ps1",
     "music_server.py",
     "termux_bridge.py",
 )

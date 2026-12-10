@@ -486,7 +486,7 @@ def test_update_app_from_github_atomic_success(monkeypatch, tmp_path):
 
     def _fake_urlopen(req, timeout=15.0):
         fname = req.full_url.rsplit("/", 1)[-1]
-        return _FakeHTTPResponse(200, fake_files[fname])
+        return _FakeHTTPResponse(200, fake_files.get(fname, f"# updated {fname}\nOK = True\nprint(OK)\n".encode("utf-8")))
 
     monkeypatch.setattr(music_server.urllib.request, "urlopen", _fake_urlopen)
 
