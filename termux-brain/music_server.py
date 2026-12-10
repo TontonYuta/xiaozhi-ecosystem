@@ -2679,6 +2679,30 @@ class MusicHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
+        if path == "/v1/audio/speech":
+            import offline_voice
+            import reminder_tts
+            body = self._read_json_body()
+            txt = str(body.get("input") or body.get("text") or "").strip()
+            v_req = str(body.get("voice") or "").strip()
+            if not v_req or v_req.lower() in ("alloy", "echo", "fable", "onyx", "nova", "shimmer", "default"):
+                v_cfg = str(reminder_tts.load_voice_config().get("voice") or "vieneu:Hải Đăng")
+                v_req = v_cfg.split(":", 1)[1] if v_cfg.startswith("vieneu:") else "Hải Đăng"
+            ok, data, eng = offline_voice.synthesize_vieneu_wav(txt, voice=v_req)
+            if not ok or not isinstance(data, (bytes, bytearray)):
+                self._send_json({"ok": False, "engine": eng, "error": str(data)}, 503)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav")
+            self.send_header("X-TTS-Engine", eng)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if path == "/api/system/optimize_ram":
+            import ram_optimizer
+            self._send_json(ram_optimizer.optimize_ram(), 200)
+            return
         if path == "/api/voice/config":
             import reminder_tts
             cfg = reminder_tts.save_voice_config(self._read_json_body())
@@ -2805,6 +2829,11 @@ class MusicHandler(BaseHTTPRequestHandler):
         if path == "/api/offline/voice_status":
             import offline_voice
             self._send_json(offline_voice.get_offline_voice_status(), 200)
+            return
+
+        if path == "/api/system/ram":
+            import ram_optimizer
+            self._send_json(ram_optimizer.get_ram_status(), 200)
             return
 
         if path == "/api/voice/config":

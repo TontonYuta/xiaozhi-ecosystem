@@ -1410,6 +1410,13 @@
         <input type="text" id="off-llm-url" placeholder="Local LLM URL (VD: http://127.0.0.1:8080 hoặc Ollama :11434)">
         <button type="button" class="btn sm primary" onclick="saveOfflineLlmUrl()">Lưu</button>
       </div>
+      <div class="ctrl-row" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border)">
+        <div class="ctrl-meta">
+          <div class="ctrl-name">Tối ưu RAM Mi 10S</div>
+          <div class="ctrl-desc" id="ram-status-desc">Giải phóng cache AI/TTS & tiến trình treo</div>
+        </div>
+        <button type="button" class="btn sm" id="btn-opt-ram" onclick="optimizeMi10sRam()">Dọn RAM</button>
+      </div>
     </div>
 
     <div class="card" id="voice-select-card">
@@ -3268,6 +3275,20 @@ async function pickRobotRate(rate){
     const d = await postJson('/api/voice/config', { rate });
     if (d && d.ok) { renderVoiceConfig(d); toast(d.message || 'Đã đổi tốc độ đọc'); }
   } catch (e) { toast('Lỗi đổi tốc độ đọc'); }
+}
+
+async function optimizeMi10sRam(){
+  const btn = document.getElementById('btn-opt-ram');
+  const desc = document.getElementById('ram-status-desc');
+  if (btn) { btn.disabled = true; btn.textContent = 'Đang dọn...'; }
+  try {
+    const d = await postJson('/api/system/optimize_ram', {});
+    if (d && d.ok) {
+      if (desc && d.after) desc.textContent = `Trống ${d.after.available_mb} / ${d.after.total_mb} MB (Server ${d.after.server_rss_mb} MB)`;
+      toast(d.message || 'Đã tối ưu RAM Mi 10S');
+    }
+  } catch (e) { toast('Lỗi dọn RAM'); }
+  finally { if (btn) { btn.disabled = false; btn.textContent = 'Dọn RAM'; } }
 }
 
 let _voicePreviewAudio = null;

@@ -103,8 +103,9 @@ def _synthesize_via_onnxruntime(text: str, model_path: str, config_path: str) ->
             with open(config_path, encoding="utf-8") as f:
                 cfg = json.load(f)
             opts = ort.SessionOptions()
-            opts.intra_op_num_threads = 4
+            opts.intra_op_num_threads = 2
             opts.inter_op_num_threads = 1
+            opts.enable_mem_pattern = False
             sess = ort.InferenceSession(model_path, sess_options=opts, providers=["CPUExecutionProvider"])
             _ORT_SESSION_CACHE[model_path] = (sess, cfg)
         sess, cfg = _ORT_SESSION_CACHE[model_path]
@@ -279,7 +280,7 @@ def synthesize_vieneu_wav(text: str, voice: str = "Hải Đăng", *, pc_urls: li
             with urllib.request.urlopen(req, timeout=20.0) as r:
                 wav_data = r.read()
                 if r.status == 200 and len(wav_data) > 44:
-                    if len(_VIENEU_WAV_CACHE) >= 16:
+                    if len(_VIENEU_WAV_CACHE) >= 6:
                         _VIENEU_WAV_CACHE.pop(next(iter(_VIENEU_WAV_CACHE)))
                     _VIENEU_WAV_CACHE[cache_key] = (wav_data, "vieneu_pc")
                     return True, wav_data, "vieneu_pc"
@@ -416,6 +417,18 @@ def transcribe_wav(wav_path: str, *, stt_model_dir: str = "") -> tuple[bool, str
             txt = (res.stdout or "").strip()
             return bool(txt), txt or "Không nhận diện được giọng nói.", "whisper.cpp"
     return False, "Chưa cài model STT offline (sherpa-onnx Zipformer / whisper.cpp).", "none"
+
+
+def release_voice_memory() -> int:
+    """Release cached ONNX Runtime sessions and WAV buffers to free RAM on Mi 10S."""
+    global _VIENEU_LOCAL_INST
+    freed = len(_ORT_SESSION_CACHE) + len(_VIENEU_WAV_CACHE)
+    _ORT_SESSION_CACHE.clear()
+    _VIENEU_WAV_CACHE.clear()
+    if _VIENEU_LOCAL_INST is not None:
+        _VIENEU_LOCAL_INST = None
+        freed += 1
+    return freed
 
 
 def get_offline_voice_status() -> dict[str, Any]:

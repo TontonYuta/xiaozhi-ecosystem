@@ -39,3 +39,11 @@ def test_voice_config_save_and_load(tmp_path, monkeypatch):
 def test_synthesize_vieneu_wav_empty_rejected():
     ok, msg, eng = offline_voice.synthesize_vieneu_wav("", voice="Hải Đăng")
     assert ok is False and eng == "none" and isinstance(msg, str)
+
+
+def test_ram_optimizer_status_and_release():
+    import ram_optimizer
+    st = ram_optimizer.get_ram_status()
+    assert st["ok"] is True and st["total_mb"] > 0
+    res = ram_optimizer.optimize_ram()
+    assert res["ok"] is True and "after" in res

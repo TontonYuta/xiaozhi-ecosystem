@@ -126,9 +126,11 @@ class PcBrainHandler(BaseHTTPRequestHandler):
             self._send_json(res, 200 if res.get("ok") else 503)
             return
 
-        if path == "/api/pc_brain/tts":
-            text = str(body.get("text") or "").strip()
+        if path in ("/api/pc_brain/tts", "/v1/audio/speech"):
+            text = str(body.get("text") or body.get("input") or "").strip()
             voice = str(body.get("voice") or "Hải Đăng").strip()
+            if voice.lower() in ("alloy", "echo", "fable", "onyx", "nova", "shimmer", "default"):
+                voice = "Hải Đăng"
             ok, data = tts_engine.synthesize_wav(text, voice=voice)
             if not ok or not isinstance(data, (bytes, bytearray)):
                 self._send_json({"ok": False, "error": str(data)}, 503)
