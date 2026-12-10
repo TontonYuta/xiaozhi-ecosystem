@@ -76,6 +76,12 @@ def save_voice_config(updates: dict[str, object]) -> dict[str, object]:
     r = str(updates.get("rate") or "").strip()
     if v in valid_ids:
         cfg["voice"] = v
+        if v.startswith("vieneu:"):
+            try:
+                import sync_state
+                sync_state.push_voice_to_local_server(v, str(cfg.get("local_ota_url") or ""))
+            except Exception:
+                pass
     if r in ALLOWED_RATES:
         cfg["rate"] = r
     if "local_voice_server" in updates:

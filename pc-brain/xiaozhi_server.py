@@ -48,6 +48,35 @@ SYSTEM_PROMPT = (
 
 _WHISPER_LOCK = threading.Lock()
 _WHISPER_INST: Any = None
+_STATE_LOCK = threading.Lock()
+_ACTIVE_VOICE: str = TTS_VOICE
+_CONNECTED_CLIENTS: dict[str, dict[str, Any]] = {}
+
+
+def get_local_voice_status() -> dict[str, Any]:
+    with _STATE_LOCK:
+        clients = list(_CONNECTED_CLIENTS.values())
+        voice = _ACTIVE_VOICE
+    return {
+        "ok": True,
+        "voice": voice,
+        "client_count": len(clients),
+        "connected_clients": clients,
+        "ota_url": f"http://{get_lan_ip()}:{OTA_PORT}/xiaozhi/ota/",
+    }
+
+
+def set_active_voice(voice_name: str) -> str:
+    global _ACTIVE_VOICE
+    clean = str(voice_name or "").strip()
+    if clean.startswith("vieneu:"):
+        clean = clean.split(":", 1)[1].strip()
+    if clean:
+        with _STATE_LOCK:
+            _ACTIVE_VOICE = clean
+        print(f"[Xiaozhi Local] Active voice switched live -> {clean}", flush=True)
+    with _STATE_LOCK:
+        return _ACTIVE_VOICE
 
 
 def get_lan_ip() -> str:
@@ -229,7 +258,18 @@ class OtaHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _send_json(self, obj: dict[str, Any], code: int = 200) -> None:
+        raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
     def do_GET(self) -> None:
+        if self.path.startswith("/api/local_voice/status"):
+            self._send_json(get_local_voice_status(), 200)
+            return
         if self.path.startswith("/xiaozhi/ota") or self.path == "/health":
             self._send_ota()
             return
@@ -238,8 +278,15 @@ class OtaHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         n = int(self.headers.get("Content-Length") or "0")
-        if n > 0:
-            _ = self.rfile.read(min(n, 65536))
+        raw_body = self.rfile.read(min(n, 65536)) if n > 0 else b""
+        if self.path.startswith("/api/local_voice/voice"):
+            try:
+                body = json.loads(raw_body.decode("utf-8", errors="ignore") or "{}")
+            except Exception:
+                body = {}
+            v = set_active_voice(str(body.get("voice") or ""))
+            self._send_json({"ok": True, "voice": v}, 200)
+            return
         print(f"[Xiaozhi OTA] Device check-in from {self.client_address[0]} ({self.path})", flush=True)
         self._send_ota()
 
@@ -261,6 +308,9 @@ async def handle_ws_client(ws: Any) -> None:
     history: list[dict[str, str]] = []
     tts_task: asyncio.Task[None] | None = None
     peer = getattr(ws, "remote_address", ("?", 0))
+    peer_ip = str(peer[0]) if isinstance(peer, (list, tuple)) and peer else "?"
+    with _STATE_LOCK:
+        _CONNECTED_CLIENTS[session_id] = {"session_id": session_id, "ip": peer_ip, "connected_at": int(time.time())}
     print(f"[Xiaozhi WS] Connected: {peer} (session={session_id})", flush=True)
 
     async def send_json(obj: dict[str, Any]) -> None:
@@ -296,12 +346,14 @@ async def handle_ws_client(ws: Any) -> None:
         print(f"[Xiaozhi LLM] ({time.perf_counter()-t1:.2f}s) Bot: {reply}", flush=True)
 
         t2 = time.perf_counter()
-        ok, wav_or_err = await asyncio.to_thread(tts_engine.synthesize_vieneu_wav, reply, TTS_VOICE)
+        with _STATE_LOCK:
+            cur_voice = _ACTIVE_VOICE
+        ok, wav_or_err = await asyncio.to_thread(tts_engine.synthesize_vieneu_wav, reply, cur_voice)
         if not ok or not isinstance(wav_or_err, (bytes, bytearray)):
             print(f"[Xiaozhi TTS] Error: {wav_or_err}", flush=True)
             return
         opus_frames = await asyncio.to_thread(encode_wav_to_opus_frames, bytes(wav_or_err), SERVER_SR, FRAME_MS)
-        print(f"[Xiaozhi TTS] ({time.perf_counter()-t2:.2f}s) {TTS_VOICE}: {len(opus_frames)} Opus frames", flush=True)
+        print(f"[Xiaozhi TTS] ({time.perf_counter()-t2:.2f}s) {cur_voice}: {len(opus_frames)} Opus frames", flush=True)
 
         await send_json({"type": "tts", "state": "start"})
         await send_json({"type": "tts", "state": "sentence_start", "text": reply})
@@ -375,6 +427,8 @@ async def handle_ws_client(ws: Any) -> None:
     except Exception as exc:
         print(f"[Xiaozhi WS] Closed ({peer}): {exc}", flush=True)
     finally:
+        with _STATE_LOCK:
+            _CONNECTED_CLIENTS.pop(session_id, None)
         await cancel_tts()
 
 

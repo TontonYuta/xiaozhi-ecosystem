@@ -2840,6 +2840,23 @@ class MusicHandler(BaseHTTPRequestHandler):
             self._send_json(ram_optimizer.get_ram_status(), 200)
             return
 
+        if path == "/api/sync_state":
+            import sync_state
+            r_data = _fetch_robot_status(force=False)
+            with _ROBOT_STATE_LOCK:
+                r_ip = _LAST_ROBOT_IP
+                r_cnt = len(_ROBOTS)
+            r_info = {
+                "online": bool(r_data),
+                "ip": r_ip,
+                "name": str((r_data or {}).get("board_name") or (r_data or {}).get("name") or ""),
+                "type": str((r_data or {}).get("display_type") or ""),
+                "playing": bool((r_data or {}).get("playing", False)),
+                "count": r_cnt,
+            }
+            self._send_json(sync_state.build_sync_state(robot_info=r_info), 200)
+            return
+
         if path == "/api/voice/config":
             import reminder_tts
             self._send_json({"ok": True, **reminder_tts.load_voice_config()}, 200)
