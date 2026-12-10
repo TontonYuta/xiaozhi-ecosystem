@@ -17,7 +17,56 @@ import sys
 import threading
 import urllib.request
 
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+VOICE_CONFIG_PATH = os.path.join(BASE_DIR, "voice_config.json")
 VOICE_NAME = os.environ.get("REMINDER_TTS_VOICE", "vi-VN-HoaiMyNeural")
+
+AVAILABLE_VOICES: list[dict[str, str]] = [
+    {"id": "vi-VN-HoaiMyNeural", "label": "Hoài My (Nữ VN)", "mode": "online"},
+    {"id": "vi-VN-NamMinhNeural", "label": "Nam Minh (Nam VN)", "mode": "online"},
+    {"id": "piper:vi_VN-vais1000-medium", "label": "Piper Neural VN", "mode": "offline"},
+    {"id": "android:vi", "label": "Android TTS", "mode": "offline"},
+    {"id": "en-US-JennyNeural", "label": "Jenny (English)", "mode": "online"},
+]
+
+ALLOWED_RATES = ("-15%", "+0%", "+15%")
+
+
+def load_voice_config() -> dict[str, object]:
+    default = {"voice": VOICE_NAME, "rate": "+0%"}
+    try:
+        if os.path.isfile(VOICE_CONFIG_PATH):
+            with open(VOICE_CONFIG_PATH, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                default.update(data)
+    except Exception:
+        pass
+    valid_ids = {v["id"] for v in AVAILABLE_VOICES}
+    if default.get("voice") not in valid_ids:
+        default["voice"] = VOICE_NAME
+    if default.get("rate") not in ALLOWED_RATES:
+        default["rate"] = "+0%"
+    return {"voice": default["voice"], "rate": default["rate"], "voices": AVAILABLE_VOICES}
+
+
+def save_voice_config(updates: dict[str, object]) -> dict[str, object]:
+    cfg = load_voice_config()
+    valid_ids = {v["id"] for v in AVAILABLE_VOICES}
+    v = str(updates.get("voice") or "").strip()
+    r = str(updates.get("rate") or "").strip()
+    if v in valid_ids:
+        cfg["voice"] = v
+    if r in ALLOWED_RATES:
+        cfg["rate"] = r
+    try:
+        with open(VOICE_CONFIG_PATH, "w", encoding="utf-8") as f:
+            json.dump({"voice": cfg["voice"], "rate": cfg["rate"]}, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+    return cfg
+
+
 AUDIO_DSP_FILTER = os.environ.get(
     "REMINDER_DSP_FILTER",
     "highpass=f=120,dynaudnorm=f=150:g=15:p=0.9",
@@ -68,20 +117,47 @@ def _generate_chime_wav(wav_path: str, timeout: float = 8.0) -> bool:
         return False
 
 
+def _synthesize_piper_mp3(spoken: str, out_mp3: str) -> bool:
+    try:
+        import offline_voice
+        ok, wav_bytes, _ = offline_voice.synthesize_vietnamese_wav(spoken)
+        if not ok or not isinstance(wav_bytes, (bytes, bytearray)):
+            return False
+        cmd = [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "wav", "-i", "pipe:0",
+            "-ar", str(SAMPLE_RATE), "-ac", "1", "-b:a", BITRATE, out_mp3,
+        ]
+        res = subprocess.run(cmd, input=bytes(wav_bytes), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12)
+        return res.returncode == 0 and os.path.isfile(out_mp3) and os.path.getsize(out_mp3) > 512
+    except Exception:
+        return False
+
+
 def _synthesize_voice_mp3(
     text: str,
     out_mp3: str,
-    voice: str = VOICE_NAME,
+    voice: str = "",
     timeout: float = 18.0,
+    prefix: str = "Đến giờ nhắc việc rồi: ",
 ) -> bool:
-    """Generate Vietnamese speech using edge-tts in an isolated subprocess."""
-    spoken = f"Đến giờ nhắc việc rồi: {text.strip()}"
+    """Generate speech using user-selected voice (Edge-TTS online or Piper Neural offline)."""
+    vcfg = load_voice_config()
+    chosen = str(voice or vcfg["voice"])
+    rate = str(vcfg.get("rate") or "+0%")
+    spoken = f"{prefix}{text.strip()}" if prefix else text.strip()
+
+    if chosen.startswith("piper:") or chosen.startswith("android:"):
+        return _synthesize_piper_mp3(spoken, out_mp3)
+
     cmd = [
         sys.executable,
         "-m",
         "edge_tts",
         "--voice",
-        voice,
+        chosen,
+        "--rate",
+        rate,
         "--text",
         spoken,
         "--write-media",
@@ -89,9 +165,46 @@ def _synthesize_voice_mp3(
     ]
     try:
         res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout)
-        return res.returncode == 0 and os.path.isfile(out_mp3) and os.path.getsize(out_mp3) > 512
+        if res.returncode == 0 and os.path.isfile(out_mp3) and os.path.getsize(out_mp3) > 512:
+            return True
     except Exception:
-        return False
+        pass
+    # Seamless offline fallback to Piper Neural Vietnamese TTS
+    return _synthesize_piper_mp3(spoken, out_mp3)
+
+
+def test_voice_preview(text: str = "") -> tuple[bool, str]:
+    """Play a short test sample of the currently selected robot voice."""
+    vcfg = load_voice_config()
+    chosen = str(vcfg["voice"])
+    sample = text.strip() or (
+        "Hello, I am your Xiaozhi AI robot assistant."
+        if chosen.startswith("en-")
+        else "Xin chào, tôi là trợ lý robot Xiaozhi, giọng nói mới đã sẵn sàng."
+    )
+    if chosen.startswith("android:"):
+        import shutil
+        if shutil.which("termux-tts-speak"):
+            subprocess.Popen(["termux-tts-speak", "-l", "vi", sample], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True, f"Đang phát thử giọng {chosen} trên Mi 10S."
+        return False, "Thiếu termux-tts-speak trên Mi 10S."
+    if chosen.startswith("piper:"):
+        import offline_voice
+        ok, eng = offline_voice.speak_vietnamese_offline(sample)
+        return ok, (f"Đang phát thử giọng Piper Neural Offline ({eng})." if ok else f"Lỗi phát thử Piper: {eng}")
+    import shutil
+    import tempfile
+    with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tf:
+        tmp_mp3 = tf.name
+    ok = _synthesize_voice_mp3(sample, tmp_mp3, voice=chosen, prefix="")
+    if not ok:
+        return False, f"Không tổng hợp được giọng thử {chosen}."
+    player = shutil.which("mpv") or shutil.which("play-audio")
+    if player:
+        cmd = [player, "--no-video", "--really-quiet", tmp_mp3] if "mpv" in player else [player, tmp_mp3]
+        subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True, f"Đang phát thử giọng {chosen}."
+    return True, f"Đã tổng hợp xong giọng {chosen}."
 
 
 def build_reminder_mp3(

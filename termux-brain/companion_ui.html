@@ -1412,6 +1412,26 @@
       </div>
     </div>
 
+    <div class="card" id="voice-select-card">
+      <div class="card-head">
+        <h2 class="card-title"><span class="accent-dot amber"></span>Giọng nói của Robot</h2>
+        <span class="badge" id="voice-cur-badge">Hoài My</span>
+      </div>
+      <div class="chips" id="voice-chips-list" style="margin-bottom:8px">
+        <button type="button" class="chip active" data-voice="vi-VN-HoaiMyNeural" onclick="pickRobotVoice('vi-VN-HoaiMyNeural')">Hoài My (Nữ VN)</button>
+        <button type="button" class="chip" data-voice="vi-VN-NamMinhNeural" onclick="pickRobotVoice('vi-VN-NamMinhNeural')">Nam Minh (Nam VN)</button>
+        <button type="button" class="chip" data-voice="piper:vi_VN-vais1000-medium" onclick="pickRobotVoice('piper:vi_VN-vais1000-medium')">Piper Neural (Offline)</button>
+        <button type="button" class="chip" data-voice="android:vi" onclick="pickRobotVoice('android:vi')">Android TTS (Offline)</button>
+        <button type="button" class="chip" data-voice="en-US-JennyNeural" onclick="pickRobotVoice('en-US-JennyNeural')">Jenny (English)</button>
+      </div>
+      <div class="seg compact" style="margin-bottom:8px">
+        <button type="button" id="vrate-slow" onclick="pickRobotRate('-15%')">Chậm</button>
+        <button type="button" id="vrate-norm" class="active" onclick="pickRobotRate('+0%')">Bình thường</button>
+        <button type="button" id="vrate-fast" onclick="pickRobotRate('+15%')">Nhanh</button>
+      </div>
+      <button type="button" class="btn sm primary full" onclick="testRobotVoice()">Nghe thử giọng đang chọn</button>
+    </div>
+
     <div class="card" id="mcp-card">
       <div class="card-head">
         <h2 class="card-title"><span class="accent-dot emerald"></span>Chức năng phụ trợ lý AI</h2>
@@ -1666,7 +1686,7 @@ function switchTab(name, btn){
     if (currentDeviceSub === 'ir' && _stale('ir', 20000)) loadIrStatus();
   }
   if (name === 'utils' && _stale('utils', 15000)) { loadReminders(); loadNotes(); loadVisionStatus(); }
-  if (name === 'sys' && _stale('sys', 15000)) { loadMcpConfig(); loadOfflineStatus(); }
+  if (name === 'sys' && _stale('sys', 15000)) { loadMcpConfig(); loadOfflineStatus(); loadVoiceConfig(); }
   updateMiniBar();
 }
 
@@ -3207,6 +3227,53 @@ async function saveOfflineLlmUrl(){
     if (d && d.status) renderOfflineStatus(d.status);
     toast('Đã lưu địa chỉ Local LLM');
   } catch (e) { toast('Lỗi lưu địa chỉ Local LLM'); }
+}
+
+function renderVoiceConfig(cfg){
+  if (!cfg) return;
+  const v = cfg.voice || 'vi-VN-HoaiMyNeural';
+  const r = cfg.rate || '+0%';
+  document.querySelectorAll('#voice-chips-list .chip').forEach(el => {
+    el.classList.toggle('active', el.dataset.voice === v);
+  });
+  if ($('vrate-slow')) $('vrate-slow').classList.toggle('active', r === '-15%');
+  if ($('vrate-norm')) $('vrate-norm').classList.toggle('active', r === '+0%');
+  if ($('vrate-fast')) $('vrate-fast').classList.toggle('active', r === '+15%');
+  const b = $('voice-cur-badge');
+  if (b) {
+    const found = (cfg.voices || []).find(x => x.id === v);
+    b.textContent = found ? found.label : v;
+    b.className = v.startsWith('piper:') || v.startsWith('android:') ? 'badge warn' : 'badge ok';
+  }
+}
+
+async function loadVoiceConfig(){
+  try {
+    const d = await api('/api/voice/config');
+    if (d && d.ok) renderVoiceConfig(d);
+  } catch (e) {}
+}
+
+async function pickRobotVoice(voice){
+  try {
+    const d = await postJson('/api/voice/config', { voice });
+    if (d && d.ok) { renderVoiceConfig(d); toast(d.message || 'Đã đổi giọng robot'); }
+  } catch (e) { toast('Lỗi đổi giọng robot'); }
+}
+
+async function pickRobotRate(rate){
+  try {
+    const d = await postJson('/api/voice/config', { rate });
+    if (d && d.ok) { renderVoiceConfig(d); toast(d.message || 'Đã đổi tốc độ đọc'); }
+  } catch (e) { toast('Lỗi đổi tốc độ đọc'); }
+}
+
+async function testRobotVoice(){
+  toast('Đang phát thử giọng robot...');
+  try {
+    const d = await postJson('/api/voice/test', {});
+    toast((d && d.message) || 'Đã phát thử giọng');
+  } catch (e) { toast('Lỗi phát thử giọng'); }
 }
 
 async function irSend(payload){

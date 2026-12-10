@@ -2679,6 +2679,18 @@ class MusicHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
+        if path == "/api/voice/config":
+            import reminder_tts
+            cfg = reminder_tts.save_voice_config(self._read_json_body())
+            lbl = next((v["label"] for v in cfg["voices"] if v["id"] == cfg["voice"]), cfg["voice"])
+            self._send_json({"ok": True, **cfg, "message": f"Đã đổi giọng robot sang {lbl} ({cfg['rate']})."}, 200)
+            return
+        if path == "/api/voice/test":
+            import reminder_tts
+            body = self._read_json_body()
+            ok, msg = reminder_tts.test_voice_preview(str(body.get("text") or ""))
+            self._send_json({"ok": ok, "message": msg}, 200 if ok else 400)
+            return
         if path == "/api/mcp_config":
             import mcp_config
             payload = self._read_json_body()
@@ -2790,6 +2802,11 @@ class MusicHandler(BaseHTTPRequestHandler):
         if path == "/api/offline/voice_status":
             import offline_voice
             self._send_json(offline_voice.get_offline_voice_status(), 200)
+            return
+
+        if path == "/api/voice/config":
+            import reminder_tts
+            self._send_json({"ok": True, **reminder_tts.load_voice_config()}, 200)
             return
 
         if path == "/api/vision/last.jpg":
