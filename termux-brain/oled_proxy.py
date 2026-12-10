@@ -89,7 +89,7 @@ def _load_env_var(name: str) -> str:
     return ""
 
 
-def discover_pc_agent(timeout: float = 0.9) -> tuple[str, int] | None:
+def discover_pc_agent(timeout: float = 0.35) -> tuple[str, int] | None:
     """Broadcast XIAOZHI_PC_DISCOVER to all local subnet broadcasts on UDP :8766."""
     global _CACHED_AGENT, _LAST_MISS_TS
     now = time.monotonic()
@@ -425,7 +425,8 @@ def get_oled_video_status() -> dict:
         }
 
     if _pc_enabled() and discover_pc_agent():
-        st, resp = _post_pc_agent({"action": "oled_video_status"}, timeout=2.5)
+        global _LAST_MISS_TS
+        st, resp = _post_pc_agent({"action": "oled_video_status"}, timeout=0.6)
         if 200 <= st < 300 and isinstance(resp, dict):
             data = resp.get("data") if isinstance(resp.get("data"), dict) else resp
             if data.get("active"):
@@ -436,13 +437,15 @@ def get_oled_video_status() -> dict:
                     "engine": "pc",
                     "source": "pc",
                 }
+        else:
+            _LAST_MISS_TS = time.monotonic()
 
     return {"active": False, "title": "", "mode": "", "elapsed_s": 0, "engine": "idle", "source": "idle"}
 
 
 def get_pc_status() -> dict:
     """Check online PCs from Multi-PC Registry or fallback to UDP discovery + GET /health."""
-    global _CACHED_AGENT
+    global _CACHED_AGENT, _LAST_MISS_TS
     if not _pc_enabled():
         return {"online": False, "disabled": True, "name": "", "os": "", "ip": "", "port": 0, "pcs": []}
     pcs = list_pcs()
@@ -464,7 +467,7 @@ def get_pc_status() -> dict:
     ip, port = found
     try:
         req = urllib.request.Request(f"http://{ip}:{port}/health", method="GET")
-        with urllib.request.urlopen(req, timeout=2.0) as r:
+        with urllib.request.urlopen(req, timeout=0.6) as r:
             if 200 <= r.status < 300:
                 info = json.loads(r.read().decode("utf-8", errors="ignore") or "{}")
                 name = str(info.get("name") or "")
@@ -479,6 +482,7 @@ def get_pc_status() -> dict:
                 }
     except Exception:
         _CACHED_AGENT = None
+        _LAST_MISS_TS = time.monotonic()
     return {"online": False, "name": "", "os": "", "ip": "", "port": 0, "pcs": pcs}
 
 

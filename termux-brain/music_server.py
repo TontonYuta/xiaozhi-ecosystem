@@ -2845,13 +2845,20 @@ class MusicHandler(BaseHTTPRequestHandler):
             r_data = _fetch_robot_status(force=False)
             with _ROBOT_STATE_LOCK:
                 r_ip = _LAST_ROBOT_IP
+                r_rec = _ROBOTS.get(r_ip) or {}
                 r_cnt = len(_ROBOTS)
+            rd = r_data or {}
+            r_name = str(rd.get("board_name") or rd.get("name") or r_rec.get("name") or "").strip()
             r_info = {
                 "online": bool(r_data),
                 "ip": r_ip,
-                "name": str((r_data or {}).get("board_name") or (r_data or {}).get("name") or ""),
-                "type": str((r_data or {}).get("display_type") or ""),
-                "playing": bool((r_data or {}).get("playing", False)),
+                "name": r_name,
+                "type": str(rd.get("display_type") or r_rec.get("type") or ""),
+                "state_label": str(rd.get("state_label") or ""),
+                "battery_level": rd.get("battery_level") if rd.get("battery_supported") else None,
+                "battery_charging": bool(rd.get("battery_charging", False)),
+                "rssi": rd.get("rssi"),
+                "playing": bool(rd.get("is_playing") or rd.get("playing", False)),
                 "count": r_cnt,
             }
             self._send_json(sync_state.build_sync_state(robot_info=r_info), 200)
