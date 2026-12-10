@@ -111,10 +111,31 @@ def check_internet(force: bool = False) -> bool:
     return ok
 
 
+def _discover_pc_brain_url() -> str:
+    """Auto-discover PC Brain Host (:8890) via registered PC IP or UDP :8891."""
+    try:
+        pcs = oled_proxy.list_pcs()
+        for p in pcs:
+            if p.get("online") and p.get("ip"):
+                return f"http://{p['ip']}:8890"
+    except Exception:
+        pass
+    return ""
+
+
 def detect_local_llm(base_url: str = "") -> tuple[bool, str]:
-    """Check if local quantized LLM server (llama.cpp :8080 or Ollama :11434) is reachable."""
+    """Check PC Brain Host (:8890) -> configured URL -> Mi 10S Ollama (:11434) -> llama.cpp (:8080)."""
     cfg = load_offline_config()
-    candidates = [u for u in (base_url, cfg.get("local_llm_url"), "http://127.0.0.1:8080", "http://127.0.0.1:11434") if u]
+    pc_brain = _discover_pc_brain_url()
+    candidates = [
+        u for u in (
+            base_url,
+            cfg.get("local_llm_url"),
+            pc_brain,
+            "http://127.0.0.1:11434",
+            "http://127.0.0.1:8080",
+        ) if u
+    ]
     seen: set[str] = set()
     for url in candidates:
         u = url.rstrip("/")
