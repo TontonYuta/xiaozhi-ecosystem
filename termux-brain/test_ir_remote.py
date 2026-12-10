@@ -50,6 +50,35 @@ def test_ir_control_tv_ac_and_brand_prefs(tmp_path, monkeypatch):
     assert r_off["ok"] is True and "tắt điều hòa Casper" in r_off["message"]
 
 
+def test_fan_encoders_all_brands():
+    assert len(ir_remote.TV_BRANDS) == 10
+    assert len(ir_remote.AC_BRANDS) == 12
+    assert len(ir_remote.FAN_BRANDS) == 8
+    for brand in ir_remote.FAN_BRANDS:
+        for act in ("power", "speed", "swing", "timer", "mode"):
+            freq, pat = ir_remote.encode_fan_command(brand, act)
+            assert freq == 38000
+            assert len(pat) >= 40
+
+
+def test_ir_control_fan_and_ac_swing(tmp_path, monkeypatch):
+    monkeypatch.setattr(ir_remote, "IR_PREFS_PATH", str(tmp_path / "ir_prefs.json"))
+    calls: list[list[str]] = []
+
+    def fake_runner(cmd: list[str], timeout: int = 5):
+        calls.append(cmd)
+        return 0, ""
+
+    r_f = ir_remote.ir_control({"device": "fan", "brand": "senko", "action": "power"}, runner=fake_runner)
+    assert r_f["ok"] is True and "Senko" in r_f["message"]
+
+    r_fs = ir_remote.ir_control({"device": "fan", "action": "swing"}, runner=fake_runner)
+    assert r_fs["ok"] is True and "Senko" in r_fs["message"] and "đảo gió" in r_fs["message"]
+
+    r_ac = ir_remote.ir_control({"device": "ac", "brand": "mitsubishi", "action": "swing"}, runner=fake_runner)
+    assert r_ac["ok"] is True and "Mitsubishi" in r_ac["message"] and "đảo gió Bật" in r_ac["message"]
+
+
 def test_ir_remote_registered_in_termux_bridge():
     names = {t["name"] for t in termux_bridge.TOOLS}
     assert "ir_remote" in names

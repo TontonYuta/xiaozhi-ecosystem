@@ -204,19 +204,21 @@ TOOLS = [
     {
         "name": "ir_remote",
         "description": (
-            "Điều khiển TV và Điều hòa (máy lạnh) qua mắt hồng ngoại IR Blaster của Mi 10S. "
-            "TV hỗ trợ Samsung, LG, Sony, TCL, Xiaomi, Panasonic (bật/tắt power, tăng/giảm tiếng vol_up/vol_down, mute, ch_up/ch_down, home, back, ok, source). "
-            "Điều hòa hỗ trợ Daikin, Panasonic, LG, Gree, Casper, Midea, Funiki, Samsung (bật on, tắt off, chỉnh nhiệt độ 16-30 độ, chế độ cool/dry/fan/auto/heat, quạt auto/low/med/high)."
+            "Điều khiển TV, Điều hòa (máy lạnh), và Quạt điện qua mắt hồng ngoại IR Blaster của Mi 10S. "
+            "TV (10 hãng: Samsung, LG, Sony, TCL, Xiaomi, Panasonic, Casper, Sharp, Toshiba, Hisense): power, vol_up, vol_down, mute, ch_up, ch_down, home, back, ok, menu, source. "
+            "Điều hòa (12 hãng: Daikin, Panasonic, LG, Gree, Casper, Midea, Funiki, Toshiba, Mitsubishi, Sharp, Samsung, Aqua): on, off, set, temp_up, temp_down, swing (temp 16-30, mode cool/dry/fan/auto/heat, fan auto/low/med/high). "
+            "Quạt (8 hãng: Mitsubishi, Panasonic, Senko, Asia/Vinawind, Kangaroo, Sunhouse, Xiaomi, Toshiba): power, speed, swing, timer, mode."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "device": {"type": "string", "description": "'tv' (TV) hoặc 'ac' (điều hòa / máy lạnh)."},
-                "action": {"type": "string", "description": "TV: power/vol_up/vol_down/mute/ch_up/ch_down/home/back/ok/source. Điều hòa: on/off/set/temp_up/temp_down. Hoặc set_brand / list_brands."},
-                "brand": {"type": "string", "description": "Hãng (tùy chọn, bỏ trống sẽ dùng hãng mặc định đã lưu)."},
+                "device": {"type": "string", "description": "'tv' (TV), 'ac' (điều hòa), hoặc 'fan' (quạt điện)."},
+                "action": {"type": "string", "description": "TV: power/vol_up/vol_down/mute/ch_up/ch_down/home/back/ok/menu/source. AC: on/off/set/temp_up/temp_down/swing. Quạt: power/speed/swing/timer/mode. Hoặc set_brand / list_brands."},
+                "brand": {"type": "string", "description": "Hãng thiết bị (tùy chọn, bỏ trống sẽ dùng hãng mặc định đã lưu)."},
                 "temp": {"type": "integer", "description": "Nhiệt độ điều hòa từ 16 đến 30°C."},
                 "mode": {"type": "string", "description": "Chế độ điều hòa: cool, dry, fan, auto, heat."},
                 "fan": {"type": "string", "description": "Tốc độ quạt điều hòa: auto, low, med, high."},
+                "swing": {"type": "boolean", "description": "Bật/tắt đảo gió điều hòa (true/false)."},
                 "repeat": {"type": "integer", "description": "Số lần bấm lặp (1-5, VD tăng tiếng 3 nấc)."},
             },
             "required": ["action"],

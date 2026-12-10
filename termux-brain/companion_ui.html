@@ -1123,12 +1123,13 @@
 
     <div class="card" id="ir-remote-card">
       <div class="card-head">
-        <h2 class="card-title"><span class="accent-dot amber"></span>TV &amp; Điều hòa (IR Mi 10S)</h2>
+        <h2 class="card-title"><span class="accent-dot amber"></span>TV • Điều hòa • Quạt (IR)</h2>
         <span class="badge ok" id="ir-hw-badge">IR Blaster</span>
       </div>
       <div class="chips" style="margin-bottom:10px">
         <button type="button" class="chip active" id="ir-tab-tv" onclick="switchIrTab('tv')">TV</button>
-        <button type="button" class="chip" id="ir-tab-ac" onclick="switchIrTab('ac')">Điều hòa (AC)</button>
+        <button type="button" class="chip" id="ir-tab-ac" onclick="switchIrTab('ac')">Điều hòa</button>
+        <button type="button" class="chip" id="ir-tab-fan" onclick="switchIrTab('fan')">Quạt điện</button>
       </div>
 
       <div id="ir-panel-tv">
@@ -1140,6 +1141,10 @@
             <option value="tcl">TV TCL</option>
             <option value="xiaomi">TV Xiaomi</option>
             <option value="panasonic">TV Panasonic</option>
+            <option value="casper">TV Casper</option>
+            <option value="sharp">TV Sharp</option>
+            <option value="toshiba">TV Toshiba</option>
+            <option value="hisense">TV Hisense</option>
           </select>
           <button type="button" class="btn sm danger" onclick="irSend({device:'tv',action:'power'})">Nguồn TV</button>
         </div>
@@ -1149,11 +1154,17 @@
           <button type="button" class="btn sm" onclick="irSend({device:'tv',action:'mute'})">Tắt tiếng</button>
           <button type="button" class="btn sm" onclick="irSend({device:'tv',action:'source'})">HDMI</button>
         </div>
-        <div class="grid4" style="margin-bottom:6px">
+        <div class="grid4" style="margin-bottom:8px">
           <button type="button" class="btn sm" onclick="irSend({device:'tv',action:'ch_down'})">Kênh −</button>
           <button type="button" class="btn sm" onclick="irSend({device:'tv',action:'ch_up'})">Kênh +</button>
           <button type="button" class="btn sm" onclick="irSend({device:'tv',action:'home'})">Home</button>
           <button type="button" class="btn sm" onclick="irSend({device:'tv',action:'back'})">Back</button>
+        </div>
+        <div class="grid4" style="margin-bottom:6px">
+          <button type="button" class="btn sm" onclick="irSend({device:'tv',action:'left'})">◀</button>
+          <button type="button" class="btn sm" onclick="irSend({device:'tv',action:'up'})">▲</button>
+          <button type="button" class="btn sm primary" onclick="irSend({device:'tv',action:'ok'})">OK</button>
+          <button type="button" class="btn sm" onclick="irSend({device:'tv',action:'right'})">▶</button>
         </div>
       </div>
 
@@ -1167,7 +1178,11 @@
             <option value="casper">Điều hòa Casper</option>
             <option value="midea">Điều hòa Midea</option>
             <option value="funiki">Điều hòa Funiki</option>
+            <option value="toshiba">Điều hòa Toshiba</option>
+            <option value="mitsubishi">Điều hòa Mitsubishi</option>
+            <option value="sharp">Điều hòa Sharp</option>
             <option value="samsung">Điều hòa Samsung</option>
+            <option value="aqua">Điều hòa Aqua</option>
           </select>
         </div>
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;padding:8px 12px;border-radius:10px;background:rgba(255,255,255,0.03)">
@@ -1184,9 +1199,38 @@
           <button type="button" class="chip" id="ir-mode-fan" onclick="irSetMode('fan')">Quạt gió</button>
           <button type="button" class="chip" id="ir-mode-auto" onclick="irSetMode('auto')">Tự động</button>
         </div>
+        <div class="chips" style="margin-bottom:8px">
+          <button type="button" class="chip active" id="ir-fan-auto" onclick="irSetAcFan('auto')">Quạt Auto</button>
+          <button type="button" class="chip" id="ir-fan-low" onclick="irSetAcFan('low')">Nhẹ</button>
+          <button type="button" class="chip" id="ir-fan-med" onclick="irSetAcFan('med')">Vừa</button>
+          <button type="button" class="chip" id="ir-fan-high" onclick="irSetAcFan('high')">Mạnh</button>
+          <button type="button" class="chip" id="ir-ac-swing" onclick="irSend({device:'ac',action:'swing'})">Đảo gió</button>
+        </div>
         <div class="input-row" style="margin-bottom:6px">
           <button type="button" class="btn sm primary full" onclick="irSend({device:'ac',action:'on'})">Bật điều hòa</button>
           <button type="button" class="btn sm danger full" onclick="irSend({device:'ac',action:'off'})">Tắt điều hòa</button>
+        </div>
+      </div>
+
+      <div id="ir-panel-fan" style="display:none">
+        <div class="input-row" style="margin-bottom:8px">
+          <select id="ir-fan-brand" onchange="irSetBrand('fan',this.value)" style="flex:1;padding:8px 10px;border-radius:10px;background:var(--surface2);color:var(--text);border:1px solid var(--border)">
+            <option value="mitsubishi">Quạt Mitsubishi</option>
+            <option value="panasonic">Quạt Panasonic</option>
+            <option value="senko">Quạt Senko</option>
+            <option value="asia">Quạt Asia / Vinawind</option>
+            <option value="kangaroo">Quạt Kangaroo</option>
+            <option value="sunhouse">Quạt Sunhouse</option>
+            <option value="xiaomi">Quạt Xiaomi</option>
+            <option value="toshiba">Quạt Toshiba</option>
+          </select>
+          <button type="button" class="btn sm primary" onclick="irSend({device:'fan',action:'power'})">Bật / Tắt</button>
+        </div>
+        <div class="grid4" style="margin-bottom:6px">
+          <button type="button" class="btn sm" onclick="irSend({device:'fan',action:'speed'})">Tốc độ</button>
+          <button type="button" class="btn sm" onclick="irSend({device:'fan',action:'swing'})">Đảo gió</button>
+          <button type="button" class="btn sm" onclick="irSend({device:'fan',action:'timer'})">Hẹn giờ</button>
+          <button type="button" class="btn sm" onclick="irSend({device:'fan',action:'mode'})">Gió ngủ</button>
         </div>
       </div>
 
@@ -2736,25 +2780,32 @@ async function copyPcPairCmd(){
   }
 }
 
-let _irState = { tv_brand: 'samsung', ac_brand: 'daikin', ac_temp: 26, ac_mode: 'cool', ac_fan: 'auto' };
+let _irState = { tv_brand: 'samsung', ac_brand: 'daikin', fan_brand: 'mitsubishi', ac_temp: 26, ac_mode: 'cool', ac_fan: 'auto', ac_swing: false };
 
 function switchIrTab(tab){
-  if ($('ir-tab-tv')) $('ir-tab-tv').classList.toggle('active', tab === 'tv');
-  if ($('ir-tab-ac')) $('ir-tab-ac').classList.toggle('active', tab === 'ac');
-  if ($('ir-panel-tv')) $('ir-panel-tv').style.display = tab === 'tv' ? 'block' : 'none';
-  if ($('ir-panel-ac')) $('ir-panel-ac').style.display = tab === 'ac' ? 'block' : 'none';
+  ['tv', 'ac', 'fan'].forEach(t => {
+    if ($('ir-tab-' + t)) $('ir-tab-' + t).classList.toggle('active', tab === t);
+    if ($('ir-panel-' + t)) $('ir-panel-' + t).style.display = tab === t ? 'block' : 'none';
+  });
 }
 
 function renderIrState(){
   if ($('ir-tv-brand')) $('ir-tv-brand').value = _irState.tv_brand || 'samsung';
   if ($('ir-ac-brand')) $('ir-ac-brand').value = _irState.ac_brand || 'daikin';
+  if ($('ir-fan-brand')) $('ir-fan-brand').value = _irState.fan_brand || 'mitsubishi';
   if ($('ir-ac-temp-val')) $('ir-ac-temp-val').textContent = `${_irState.ac_temp || 26}°C`;
   const mMap = { cool: 'Làm lạnh', dry: 'Hút ẩm', fan: 'Quạt gió', auto: 'Tự động', heat: 'Sưởi ấm' };
-  if ($('ir-ac-mode-lbl')) $('ir-ac-mode-lbl').textContent = `${mMap[_irState.ac_mode] || 'Làm lạnh'} • Quạt ${_irState.ac_fan || 'Auto'}`;
+  const swLbl = _irState.ac_swing ? ' • Đảo gió' : '';
+  if ($('ir-ac-mode-lbl')) $('ir-ac-mode-lbl').textContent = `${mMap[_irState.ac_mode] || 'Làm lạnh'} • Quạt ${_irState.ac_fan || 'Auto'}${swLbl}`;
   ['cool', 'dry', 'fan', 'auto'].forEach(m => {
     const el = $('ir-mode-' + m);
     if (el) el.classList.toggle('active', _irState.ac_mode === m);
   });
+  ['auto', 'low', 'med', 'high'].forEach(f => {
+    const el = $('ir-fan-' + f);
+    if (el) el.classList.toggle('active', (_irState.ac_fan || 'auto') === f);
+  });
+  if ($('ir-ac-swing')) $('ir-ac-swing').classList.toggle('active', !!_irState.ac_swing);
 }
 
 async function loadIrStatus(){
@@ -2775,10 +2826,12 @@ async function irSend(payload){
   const out = $('ir-ctrl-out');
   const body = { ...payload };
   if (body.device === 'tv' && !body.brand) body.brand = _irState.tv_brand;
+  if (body.device === 'fan' && !body.brand) body.brand = _irState.fan_brand;
   if (body.device === 'ac') {
     if (!body.brand) body.brand = _irState.ac_brand;
     if (body.action !== 'off' && body.temp === undefined) body.temp = _irState.ac_temp;
     if (body.action !== 'off' && !body.mode) body.mode = _irState.ac_mode;
+    if (body.action !== 'off' && !body.fan) body.fan = _irState.ac_fan;
   }
   try {
     const d = await postJson('/api/ir_control', body);
@@ -2791,6 +2844,7 @@ async function irSend(payload){
 
 function irSetBrand(dev, brand){
   if (dev === 'tv') _irState.tv_brand = brand;
+  else if (dev === 'fan') _irState.fan_brand = brand;
   else _irState.ac_brand = brand;
   irSend({ device: dev, action: 'set_brand', brand });
 }
@@ -2798,13 +2852,19 @@ function irSetBrand(dev, brand){
 function irStepTemp(delta){
   _irState.ac_temp = Math.max(16, Math.min(30, (_irState.ac_temp || 26) + delta));
   renderIrState();
-  irSend({ device: 'ac', action: 'set', temp: _irState.ac_temp, mode: _irState.ac_mode });
+  irSend({ device: 'ac', action: 'set', temp: _irState.ac_temp, mode: _irState.ac_mode, fan: _irState.ac_fan });
 }
 
 function irSetMode(mode){
   _irState.ac_mode = mode;
   renderIrState();
-  irSend({ device: 'ac', action: 'set', temp: _irState.ac_temp, mode });
+  irSend({ device: 'ac', action: 'set', temp: _irState.ac_temp, mode, fan: _irState.ac_fan });
+}
+
+function irSetAcFan(fan){
+  _irState.ac_fan = fan;
+  renderIrState();
+  irSend({ device: 'ac', action: 'set', temp: _irState.ac_temp, mode: _irState.ac_mode, fan });
 }
 
 async function updateAppFromGithub(){
