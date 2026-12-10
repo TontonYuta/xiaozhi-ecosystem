@@ -56,12 +56,6 @@ _load_dotenv_file()
 OTA_PORT = int(os.environ.get("XIAOZHI_OTA_PORT", "8003"))
 WS_PORT = int(os.environ.get("XIAOZHI_WS_PORT", "8000"))
 PUBLIC_URL = os.environ.get("XIAOZHI_PUBLIC_URL", "").strip().rstrip("/")
-LLM_API_KEY = os.environ.get("XIAOZHI_LLM_API_KEY", os.environ.get("GEMINI_API_KEY", "")).strip()
-LLM_API_URL = os.environ.get(
-    "XIAOZHI_LLM_URL",
-    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-).strip()
-LLM_API_MODEL = os.environ.get("XIAOZHI_LLM_MODEL", "gemini-3.5-flash-lite").strip()
 OLLAMA_URL = os.environ.get("XIAOZHI_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 OLLAMA_MODEL = os.environ.get("XIAOZHI_OLLAMA_MODEL", "qwen2.5:1.5b")
 TTS_VOICE = os.environ.get("XIAOZHI_TTS_VOICE", "Hải Đăng")
@@ -72,9 +66,8 @@ FRAME_MS = 60
 SAMPLES_PER_FRAME = SERVER_SR * FRAME_MS // 1000  # 1440 samples @ 24kHz
 
 SYSTEM_PROMPT = (
-    "Bạn là robot trợ lý thông minh Xiaozhi với giọng Hải Đăng. "
-    "CHỈ trả lời 100% bằng tiếng Việt có dấu tự nhiên, TUYỆT ĐỐI KHÔNG dùng chữ Hán hay tiếng Trung. "
-    "Trả lời CỰC KỲ NGẮN GỌN tối đa 1 đến 2 câu (dưới 35 từ), không dùng markdown, không dùng ký hiệu '/'."
+    "Bạn là robot Xiaozhi giọng Hải Đăng. "
+    "CHỈ trả lời tiếng Việt có dấu, ngắn gọn 1-2 câu, không dùng chữ Trung hay markdown."
 )
 
 _WHISPER_LOCK = threading.Lock()
@@ -385,94 +378,67 @@ def _pop_ready_clauses(buf: str, *, flush: bool = False) -> tuple[list[str], str
     return clauses, buf
 
 
-def iter_gemini_native_audio_clauses(history: list[dict[str, str]], pcm16k: np.ndarray):
-    """Stream Vietnamese reply clauses directly from Gemini Native Audio-In SSE with 503 retry & model cascade."""
-    if not LLM_API_KEY:
-        return
-    wav_b64 = base64.b64encode(_pcm16k_to_wav_bytes(pcm16k)).decode("ascii")
-    contents: list[dict[str, Any]] = []
-    for h in history[-6:]:
-        role = "model" if h.get("role") == "assistant" else "user"
-        txt = str(h.get("content") or "").strip()
-        if txt:
-            contents.append({"role": role, "parts": [{"text": txt}]})
-    contents.append({
-        "role": "user",
-        "parts": [
-            {"inline_data": {"mime_type": "audio/wav", "data": wav_b64}},
-            {"text": "Nghe lời người dùng nói trong đoạn âm thanh trên và trả lời tự nhiên, ngắn gọn 1-2 câu bằng tiếng Việt. Nếu chỉ có tiếng ồn không rõ lời nói, chỉ trả về đúng: [SILENT]"},
-        ],
-    })
+def iter_ollama_stream_clauses(history: list[dict[str, str]], user_text: str):
+    """Stream Vietnamese reply clauses directly from 100% local Ollama (`stream: true`)."""
+    msgs = [{"role": "system", "content": SYSTEM_PROMPT}] + history[-6:] + [{"role": "user", "content": user_text}]
     payload = json.dumps({
-        "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
-        "contents": contents,
-        "generationConfig": {
-            "temperature": 0.4,
-            "maxOutputTokens": 120,
-            "thinkingConfig": {"thinkingLevel": "low"},
-        },
+        "model": OLLAMA_MODEL,
+        "messages": msgs,
+        "stream": True,
+        "keep_alive": "30m",
+        "options": {"temperature": 0.4, "num_ctx": 512, "num_thread": 4, "num_predict": 70},
     }, ensure_ascii=False).encode("utf-8")
-
-    # Cascade & quick retry on transient Google 503/timeout
-    candidates = [LLM_API_MODEL, LLM_API_MODEL]
-    if "gemini-3.1-flash-lite" not in candidates:
-        candidates.append("gemini-3.1-flash-lite")
-
-    last_exc: Exception | None = None
-    for attempt, model_name in enumerate(candidates):
-        if attempt > 0:
-            time.sleep(0.35)
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:streamGenerateContent?alt=sse&key={LLM_API_KEY}"
-        req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
-        buf = ""
-        checked_silent = False
-        yielded_any = False
-        try:
-            with urllib.request.urlopen(req, timeout=10.0) as resp:
-                for raw_line in resp:
-                    line = raw_line.decode("utf-8", errors="ignore").strip()
-                    if not line.startswith("data:"):
-                        continue
-                    data_str = line[5:].strip()
-                    if not data_str or data_str == "[DONE]":
-                        continue
-                    try:
-                        obj = json.loads(data_str)
-                    except json.JSONDecodeError:
-                        continue
-                    cands = obj.get("candidates") or []
-                    if not cands:
-                        continue
-                    parts = ((cands[0].get("content") or {}).get("parts")) or []
-                    delta = "".join(str(p.get("text") or "") for p in parts)
-                    if not delta:
-                        continue
-                    buf += delta
-                    if not checked_silent and len(buf.strip()) >= 4:
-                        up = buf.strip().upper()
-                        if up.startswith("[SILENT") or up == "SILENT":
-                            return
-                        if not "[SILENT]".startswith(up):
-                            checked_silent = True
-                    if checked_silent:
-                        ready, buf = _pop_ready_clauses(buf, flush=False)
-                        for c in ready:
-                            yielded_any = True
-                            yield c
-            if buf.strip() and not buf.strip().upper().startswith("[SILENT"):
-                ready, _ = _pop_ready_clauses(buf, flush=True)
+    req = urllib.request.Request(
+        f"{OLLAMA_URL}/api/chat",
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    buf = ""
+    with urllib.request.urlopen(req, timeout=25.0) as resp:
+        for raw_line in resp:
+            line = raw_line.decode("utf-8", errors="ignore").strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            delta = str((obj.get("message") or {}).get("content") or "")
+            if delta:
+                buf += delta
+                ready, buf = _pop_ready_clauses(buf, flush=False)
                 for c in ready:
-                    yielded_any = True
                     yield c
-            return
-        except Exception as exc:
-            last_exc = exc
-            print(f"[Xiaozhi Gemini Audio] attempt {attempt+1} ({model_name}) failed: {exc}", flush=True)
-            if yielded_any:
-                return
-            continue
-    if last_exc is not None:
-        raise last_exc
+            if obj.get("done"):
+                break
+    if buf.strip():
+        ready, _ = _pop_ready_clauses(buf, flush=True)
+        for c in ready:
+            yield c
+
+
+def prewarm_ollama() -> None:
+    """Load local Ollama model into RAM once at startup so first voice turn has zero cold-start."""
+    try:
+        payload = json.dumps({
+            "model": OLLAMA_MODEL,
+            "messages": [{"role": "user", "content": "chào"}],
+            "stream": False,
+            "keep_alive": "30m",
+            "options": {"num_predict": 1},
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            f"{OLLAMA_URL}/api/chat",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=30.0):
+            pass
+        print(f"[Xiaozhi Local] Ollama '{OLLAMA_MODEL}' pre-warmed in RAM!", flush=True)
+    except Exception as exc:
+        print(f"[Xiaozhi Local] Ollama pre-warm skipped ({OLLAMA_URL}): {exc}", flush=True)
 
 
 def encode_wav_to_opus_frames(wav_bytes: bytes, target_sr: int = SERVER_SR, frame_ms: int = FRAME_MS) -> list[bytes]:
@@ -572,40 +538,12 @@ def transcribe_pcm16k(pcm: np.ndarray) -> str:
 
 def query_ollama_llm(history: list[dict[str, str]], user_text: str) -> str:
     msgs = [{"role": "system", "content": SYSTEM_PROMPT}] + history[-6:] + [{"role": "user", "content": user_text}]
-    # 1) Prefer fast Cloud OpenAI-compatible API (e.g. Gemini 2.5 Flash) when API key is configured
-    if LLM_API_KEY:
-        try:
-            payload = json.dumps({
-                "model": LLM_API_MODEL,
-                "messages": msgs,
-                "temperature": 0.4,
-                "max_tokens": 120,
-            }, ensure_ascii=False).encode("utf-8")
-            req = urllib.request.Request(
-                LLM_API_URL,
-                data=payload,
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {LLM_API_KEY}",
-                },
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=15.0) as resp:
-                d = json.loads(resp.read().decode("utf-8", errors="ignore"))
-                choices = d.get("choices") or []
-                if choices:
-                    reply = str((choices[0].get("message") or {}).get("content") or "").strip()
-                    if reply:
-                        return reply
-        except Exception as exc:
-            print(f"[Xiaozhi LLM] Cloud API fallback to Ollama: {exc}", flush=True)
-
-    # 2) Local Ollama fallback
     payload = json.dumps({
         "model": OLLAMA_MODEL,
         "messages": msgs,
         "stream": False,
-        "options": {"temperature": 0.4, "num_ctx": 1024, "num_thread": 4, "num_predict": 80},
+        "keep_alive": "30m",
+        "options": {"temperature": 0.4, "num_ctx": 512, "num_thread": 4, "num_predict": 70},
     }, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
         f"{OLLAMA_URL}/api/chat",
@@ -620,7 +558,7 @@ def query_ollama_llm(history: list[dict[str, str]], user_text: str) -> str:
             return reply or "Xin lỗi, tôi chưa nghe rõ, bạn nói lại nhé."
     except Exception as exc:
         print(f"[Xiaozhi Local LLM] Ollama error ({OLLAMA_URL}): {exc}", flush=True)
-        return "Chưa cấu hình API Key hoặc Ollama trên máy chủ Laptop."
+        return "Ollama trên máy chủ Laptop chưa sẵn sàng."
 
 
 class OtaHandler(BaseHTTPRequestHandler):
@@ -727,62 +665,39 @@ async def handle_ws_client(ws: Any) -> None:
 
         def _producer() -> None:
             full_reply_parts: list[str] = []
+            user_text_ref = ""
             enc = _StreamingOpusEncoder(SERVER_SR, FRAME_MS)
-            used_cloud_audio = False
             try:
-                clauses_iter: Any = None
-                if LLM_API_KEY:
-                    try:
-                        clauses_iter = iter_gemini_native_audio_clauses(list(history), work)
-                        used_cloud_audio = True
-                    except Exception as exc:
-                        print(f"[Xiaozhi Cloud Audio] Fallback to Whisper: {exc}", flush=True)
-                        used_cloud_audio = False
+                # 100% Local Pipeline: faster-whisper -> Ollama stream -> VieNeu infer_stream -> Opus
+                text = transcribe_pcm16k(pcm)
+                if not text or stop_ev.is_set():
+                    return
+                user_text_ref = text
+                print(f"[Xiaozhi STT] ({time.perf_counter()-t0:.2f}s) User: {text}", flush=True)
+                loop.call_soon_threadsafe(q.put_nowait, ("stt", text))
 
-                if used_cloud_audio and clauses_iter is not None:
-                    first_clause_logged = False
-                    for clause in clauses_iter:
-                        if stop_ev.is_set():
-                            return
-                        if not first_clause_logged:
-                            print(f"[Xiaozhi Gemini Audio] First clause in {time.perf_counter()-t0:.2f}s: {clause!r}", flush=True)
-                            first_clause_logged = True
-                        full_reply_parts.append(clause)
-                        loop.call_soon_threadsafe(q.put_nowait, ("clause", clause))
-                        for chunk_f32, sr in tts_engine.iter_vieneu_pcm_stream(clause, cur_voice):
-                            if stop_ev.is_set():
-                                return
-                            for pkt in enc.feed_float32(chunk_f32, sr):
-                                loop.call_soon_threadsafe(q.put_nowait, ("audio", pkt))
-                    for pkt in enc.flush():
-                        if stop_ev.is_set():
-                            return
-                        loop.call_soon_threadsafe(q.put_nowait, ("audio", pkt))
-                else:
-                    # Offline fallback: faster-whisper -> Ollama -> VieNeu stream
-                    text = transcribe_pcm16k(pcm)
-                    if not text or stop_ev.is_set():
+                first_clause_logged = False
+                for clause in iter_ollama_stream_clauses(list(history), text):
+                    if stop_ev.is_set():
                         return
-                    print(f"[Xiaozhi STT] ({time.perf_counter()-t0:.2f}s) User: {text}", flush=True)
-                    loop.call_soon_threadsafe(q.put_nowait, ("stt", text))
-                    reply = query_ollama_llm(list(history), text)
-                    if not reply or stop_ev.is_set():
-                        return
-                    full_reply_parts.append(reply)
-                    loop.call_soon_threadsafe(q.put_nowait, ("clause", reply))
-                    for chunk_f32, sr in tts_engine.iter_vieneu_pcm_stream(reply, cur_voice):
+                    if not first_clause_logged:
+                        print(f"[Xiaozhi Ollama] First clause in {time.perf_counter()-t0:.2f}s: {clause!r}", flush=True)
+                        first_clause_logged = True
+                    full_reply_parts.append(clause)
+                    loop.call_soon_threadsafe(q.put_nowait, ("clause", clause))
+                    for chunk_f32, sr in tts_engine.iter_vieneu_pcm_stream(clause, cur_voice):
                         if stop_ev.is_set():
                             return
                         for pkt in enc.feed_float32(chunk_f32, sr):
                             loop.call_soon_threadsafe(q.put_nowait, ("audio", pkt))
-                    for pkt in enc.flush():
-                        if stop_ev.is_set():
-                            return
-                        loop.call_soon_threadsafe(q.put_nowait, ("audio", pkt))
+                for pkt in enc.flush():
+                    if stop_ev.is_set():
+                        return
+                    loop.call_soon_threadsafe(q.put_nowait, ("audio", pkt))
             except Exception as exc:
-                print(f"[Xiaozhi Pipeline] Error: {exc}", flush=True)
+                print(f"[Xiaozhi Local Pipeline] Error: {exc}", flush=True)
                 if not full_reply_parts and not stop_ev.is_set():
-                    fallback_msg = "Mạng Google đang hơi bận, bạn nói lại giúp mình nhé."
+                    fallback_msg = "Hệ thống nội bộ đang khởi động, bạn nói lại giúp mình nhé."
                     full_reply_parts.append(fallback_msg)
                     loop.call_soon_threadsafe(q.put_nowait, ("clause", fallback_msg))
                     try:
@@ -796,7 +711,7 @@ async def handle_ws_client(ws: Any) -> None:
                     except Exception:
                         pass
             finally:
-                loop.call_soon_threadsafe(q.put_nowait, ("done", " ".join(full_reply_parts).strip()))
+                loop.call_soon_threadsafe(q.put_nowait, ("done", (user_text_ref, " ".join(full_reply_parts).strip())))
 
         prod_thread = threading.Thread(target=_producer, daemon=True)
         prod_thread.start()
@@ -829,7 +744,7 @@ async def handle_ws_client(ws: Any) -> None:
                     if frames_sent > 3:
                         await asyncio.sleep(0.055)
                 elif kind == "done":
-                    full_reply = str(val or "")
+                    user_text_done, full_reply = val if isinstance(val, tuple) else ("", str(val or ""))
                     break
         except asyncio.CancelledError:
             stop_ev.set()
@@ -840,7 +755,7 @@ async def handle_ws_client(ws: Any) -> None:
                 await send_json({"type": "tts", "state": "stop"})
                 print(f"[Xiaozhi Stream Done] {time.perf_counter()-t0:.2f}s total | {frames_sent} Opus frames | Bot: {full_reply}", flush=True)
                 if full_reply:
-                    history.append({"role": "user", "content": "(người dùng nói bằng giọng nói)"})
+                    history.append({"role": "user", "content": user_text_done or "(người dùng nói)"})
                     history.append({"role": "assistant", "content": full_reply})
                     if len(history) > 12:
                         del history[:-12]
@@ -942,8 +857,8 @@ async def run_server() -> None:
 
     start_ota_http_thread()
     threading.Thread(target=tts_engine.prewarm_vieneu, daemon=True).start()
-    if not LLM_API_KEY:
-        threading.Thread(target=_get_whisper, daemon=True).start()
+    threading.Thread(target=_get_whisper, daemon=True).start()
+    threading.Thread(target=prewarm_ollama, daemon=True).start()
 
     async def handle_ota(request: web.Request) -> web.Response:
         if request.method == "POST":
@@ -993,12 +908,12 @@ async def run_server() -> None:
     await site.start()
 
     ip = get_lan_ip()
-    llm_info = f"Cloud ({LLM_API_MODEL})" if LLM_API_KEY else f"Ollama {OLLAMA_URL} ({OLLAMA_MODEL})"
     print(
-        f"[Xiaozhi Voice Server] READY (aiohttp Unified Port :{WS_PORT} HTTP POST/GET OTA + WSS)!\n"
+        f"[Xiaozhi Voice Server] READY (100% LOCAL — aiohttp Unified Port :{WS_PORT})!\n"
         f"  Unified OTA : http://{ip}:{WS_PORT}/xiaozhi/ota/\n"
         f"  WS URL      : ws://{ip}:{WS_PORT}/xiaozhi/v1/\n"
-        f"  LLM         : {llm_info}\n"
+        f"  STT         : faster-whisper '{WHISPER_MODEL}' (int8 CPU, 100% offline)\n"
+        f"  LLM         : Local Ollama {OLLAMA_URL} ({OLLAMA_MODEL}, streaming)\n"
         f"  TTS         : VieNeu-TTS ({TTS_VOICE}) 48kHz -> Opus {SERVER_SR}Hz",
         flush=True,
     )
