@@ -24,6 +24,7 @@ from typing import Any
 _VN_CITIES: dict[str, tuple[str, float, float]] = {
     "hà nội": ("Hà Nội", 21.0285, 105.8542),
     "ha noi": ("Hà Nội", 21.0285, 105.8542),
+    "hàm nội": ("Hà Nội", 21.0285, 105.8542),
     "sài gòn": ("TP. Hồ Chí Minh", 10.8231, 106.6297),
     "sai gon": ("TP. Hồ Chí Minh", 10.8231, 106.6297),
     "hồ chí minh": ("TP. Hồ Chí Minh", 10.8231, 106.6297),

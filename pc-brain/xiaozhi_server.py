@@ -571,17 +571,17 @@ def transcribe_pcm16k(pcm: np.ndarray) -> str:
         beam_size=1,
         vad_filter=False,
         condition_on_previous_text=False,
-        no_speech_threshold=0.55,
-        log_prob_threshold=-0.85,
-        compression_ratio_threshold=2.0,
+        no_speech_threshold=0.80,
+        log_prob_threshold=-1.0,
+        compression_ratio_threshold=2.2,
     )
     kept_parts: list[str] = []
     for s in segs:
         t = s.text.strip()
         if not t:
             continue
-        # Reject low-confidence Whisper hallucinations (gibberish on noise/clipping)
-        if getattr(s, "no_speech_prob", 0.0) > 0.65 or getattr(s, "avg_logprob", 0.0) < -1.05:
+        # Only reject very low-confidence noise hallucinations; ESP32-S3 mics naturally have nsp ~0.6-0.8
+        if getattr(s, "no_speech_prob", 0.0) > 0.90 or getattr(s, "avg_logprob", 0.0) < -1.15:
             print(f"[Xiaozhi STT] Dropped low-conf seg (lp={getattr(s, 'avg_logprob', 0):.2f}, nsp={getattr(s, 'no_speech_prob', 0):.2f}): {t!r}", flush=True)
             continue
         kept_parts.append(t)
@@ -730,9 +730,13 @@ async def handle_ws_client(ws: Any) -> None:
             enc = _StreamingOpusEncoder(SERVER_SR, FRAME_MS)
 
             def _stream_tts_clause(clause_txt: str) -> None:
-                full_reply_parts.append(clause_txt)
-                loop.call_soon_threadsafe(q.put_nowait, ("clause", clause_txt))
-                for chunk_f32, sr in tts_engine.iter_vieneu_pcm_stream(clause_txt, cur_voice):
+                # Strip any stray non-Vietnamese scripts (Arabic/CJK/Cyrillic) from local LLM
+                clean_clause = re.sub(r"[\u0600-\u06FF\u4E00-\u9FFF\u3040-\u30FF\u0400-\u04FF]+", "", clause_txt).strip()
+                if not clean_clause:
+                    return
+                full_reply_parts.append(clean_clause)
+                loop.call_soon_threadsafe(q.put_nowait, ("clause", clean_clause))
+                for chunk_f32, sr in tts_engine.iter_vieneu_pcm_stream(clean_clause, cur_voice):
                     if stop_ev.is_set():
                         return
                     for pkt in enc.feed_float32(chunk_f32, sr):
