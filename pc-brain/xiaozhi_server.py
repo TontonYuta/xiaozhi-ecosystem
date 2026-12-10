@@ -235,7 +235,8 @@ class _StreamingOpusVad:
             self.peak_rms = rms
 
         speech_thresh = max(0.018, self.noise_floor * 2.5)
-        silence_thresh = max(0.012, self.noise_floor * 1.7)
+        # Also detect silence when volume drops sharply below user's speaking peak (handles room TV/fan noise)
+        silence_thresh = max(0.012, self.noise_floor * 1.7, self.peak_rms * 0.25 if self.speech_started else 0.0)
 
         self.pcm_chunks.append(pcm)
         if not self.speech_started:
@@ -245,7 +246,7 @@ class _StreamingOpusVad:
             if rms < speech_thresh:
                 self.noise_floor = max(0.003, min(0.035, 0.92 * self.noise_floor + 0.08 * rms))
 
-        if rms >= speech_thresh:
+        if rms >= speech_thresh and rms >= silence_thresh:
             self.speech_started = True
             self.speech_frames += 1
             self.silence_frames = 0
@@ -254,7 +255,7 @@ class _StreamingOpusVad:
 
         if self.speech_started and (
             (self.speech_frames >= 3 and self.silence_frames >= 8)
-            or len(self.pcm_chunks) >= 200
+            or len(self.pcm_chunks) >= 110
         ):
             full_pcm = np.concatenate(self.pcm_chunks)
             self.reset()
@@ -353,7 +354,10 @@ def _normalize_pcm16k(pcm: np.ndarray) -> tuple[np.ndarray, float, float]:
     rms = float(np.sqrt(np.mean(pcm * pcm))) if pcm.size else 0.0
     peak = float(np.max(np.abs(pcm))) if pcm.size else 0.0
     work = pcm
-    if 0.004 <= peak < 0.65:
+    if peak > 0.95:
+        # Attenuate hot/clipped close-mic ESP32-S3 audio so Whisper & Silero don't misclassify it
+        work = (pcm * (0.82 / peak)).astype(np.float32)
+    elif 0.004 <= peak < 0.65:
         gain = min(18.0, 0.75 / max(peak, 1e-6))
         work = np.clip(pcm * gain, -1.0, 1.0).astype(np.float32)
     return work, rms, peak
@@ -531,19 +535,22 @@ def transcribe_pcm16k(pcm: np.ndarray) -> str:
     if peak < 0.004:
         print(f"[Xiaozhi STT] Too quiet (rms={rms:.4f}, peak={peak:.4f}), skipping.", flush=True)
         return ""
-    # Silero VAD ONNX (~6ms): reject fan/keyboard/room noise & trim tightly to speech
+    # Silero VAD ONNX (~6ms): reject quiet background noise; NEVER drop loud close-mic speech (rms >= 0.025)
     try:
         from faster_whisper.vad import VadOptions, get_speech_timestamps
         ts = get_speech_timestamps(
             work,
-            VadOptions(threshold=0.30, min_speech_duration_ms=160, min_silence_duration_ms=300),
+            VadOptions(threshold=0.25, min_speech_duration_ms=140, min_silence_duration_ms=300),
         )
-        if not ts:
-            print(f"[Xiaozhi Silero VAD] Non-speech rejected (rms={rms:.4f}, peak={peak:.4f})", flush=True)
+        if ts:
+            s0 = max(0, int(ts[0]["start"]) - 2400)
+            s1 = min(len(work), int(ts[-1]["end"]) + 2400)
+            work = work[s0:s1]
+        elif rms < 0.025:
+            print(f"[Xiaozhi Silero VAD] Quiet non-speech rejected (rms={rms:.4f}, peak={peak:.4f})", flush=True)
             return ""
-        s0 = max(0, int(ts[0]["start"]) - 2400)
-        s1 = min(len(work), int(ts[-1]["end"]) + 2400)
-        work = work[s0:s1]
+        else:
+            print(f"[Xiaozhi Silero VAD] Keeping loud close-mic audio (rms={rms:.4f}, peak={peak:.4f})", flush=True)
     except Exception:
         pass
     try:
