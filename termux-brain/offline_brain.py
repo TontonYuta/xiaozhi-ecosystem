@@ -298,26 +298,38 @@ def _match_offline_intent(
 # ---------------------------------------------------------------------------
 
 
-def query_local_llm(prompt: str, *, cfg: dict[str, Any] | None = None, timeout: float = 20.0) -> tuple[bool, str]:
-    """Query local OpenAI-compatible GGUF LLM (`llama-server` or `Ollama`)."""
+def query_local_llm(prompt: str, *, cfg: dict[str, Any] | None = None, timeout: float = 35.0) -> tuple[bool, str]:
+    """Query local quantized GGUF LLM (`Ollama` :11434 with Snapdragon big.LITTLE tuning or `llama-server` :8080)."""
     c = cfg or load_offline_config()
     llm_ok, base_url = detect_local_llm(c.get("local_llm_url", ""))
     if not llm_ok:
-        return False, "Chưa khởi chạy Local LLM (llama.cpp / Ollama) cho câu hỏi mở khi Offline."
-    payload = {
-        "model": c.get("local_llm_model") or "qwen2.5:1.5b",
-        "temperature": 0.4,
-        "max_tokens": 180,
-        "messages": [
-            {
-                "role": "system",
-                "content": "Bạn là trợ lý robot Xiaozhi chạy offline. Trả lời bằng tiếng Việt tự nhiên, ngắn gọn tối đa 2-3 câu.",
-            },
-            {"role": "user", "content": prompt},
-        ],
-    }
+        return False, "Chưa khởi chạy Local LLM (Ollama / llama.cpp) cho câu hỏi mở khi Offline."
+    messages = [
+        {
+            "role": "system",
+            "content": "Bạn là trợ lý robot Xiaozhi chạy offline. Trả lời bằng tiếng Việt tự nhiên, ngắn gọn tối đa 2-3 câu.",
+        },
+        {"role": "user", "content": prompt},
+    ]
+    is_ollama = ":11434" in base_url
+    if is_ollama:
+        endpoint = base_url.rstrip("/") + "/api/chat"
+        payload: dict[str, Any] = {
+            "model": c.get("local_llm_model") or "qwen2.5:1.5b",
+            "stream": False,
+            "options": {"num_ctx": 1024, "num_predict": 120, "num_thread": 4, "temperature": 0.4},
+            "messages": messages,
+        }
+    else:
+        endpoint = base_url.rstrip("/") + "/v1/chat/completions"
+        payload = {
+            "model": c.get("local_llm_model") or "qwen2.5:1.5b",
+            "temperature": 0.4,
+            "max_tokens": 120,
+            "messages": messages,
+        }
     req = urllib.request.Request(
-        base_url.rstrip("/") + "/v1/chat/completions",
+        endpoint,
         data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json"},
         method="POST",
@@ -325,11 +337,16 @@ def query_local_llm(prompt: str, *, cfg: dict[str, Any] | None = None, timeout: 
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             data = json.loads(r.read().decode("utf-8", errors="ignore"))
-        choices = data.get("choices") or []
-        if choices:
-            txt = str((choices[0].get("message") or {}).get("content") or "").strip()
+        if is_ollama:
+            txt = str((data.get("message") or {}).get("content") or "").strip()
             if txt:
                 return True, txt
+        else:
+            choices = data.get("choices") or []
+            if choices:
+                txt = str((choices[0].get("message") or {}).get("content") or "").strip()
+                if txt:
+                    return True, txt
         return False, "Local LLM không trả về câu trả lời."
     except Exception as exc:
         return False, f"Lỗi gọi Local LLM ({base_url}): {exc}"
