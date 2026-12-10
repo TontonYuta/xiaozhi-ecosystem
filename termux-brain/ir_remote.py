@@ -648,13 +648,14 @@ _HAS_IR_CACHE: bool | None = None
 def get_ir_status(runner=run_ir_cmd) -> dict[str, Any]:
     global _HAS_IR_CACHE
     prefs = load_ir_prefs()
-    if runner is run_ir_cmd and _HAS_IR_CACHE is not None:
+    if runner is run_ir_cmd:
+        if _HAS_IR_CACHE is None:
+            import shutil
+            _HAS_IR_CACHE = bool(shutil.which("termux-infrared-transmit"))
         has_ir = _HAS_IR_CACHE
     else:
         rc, out = runner(["termux-infrared-frequencies"], timeout=3)
         has_ir = rc == 0 and "38000" in out
-        if runner is run_ir_cmd:
-            _HAS_IR_CACHE = has_ir
     return {
         "ok": True,
         "has_ir": has_ir,

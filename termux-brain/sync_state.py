@@ -144,8 +144,12 @@ def build_sync_state(
         "robot": {
             "online": robot_online,
             "ip": robot_ip,
-            "name": str(r_in.get("name") or ""),
+            "name": str(r_in.get("name") or (f"Robot ({robot_ip.split('.')[-1]})" if robot_ip else "")),
             "type": str(r_in.get("type") or ""),
+            "state_label": str(r_in.get("state_label") or ""),
+            "battery_level": r_in.get("battery_level"),
+            "battery_charging": bool(r_in.get("battery_charging", False)),
+            "rssi": r_in.get("rssi"),
             "playing": bool(r_in.get("playing", False)),
             "count": int(r_in.get("count", 0)),
         },
