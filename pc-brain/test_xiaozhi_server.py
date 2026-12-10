@@ -14,6 +14,8 @@ def test_build_ota_response_structure():
     assert res["websocket"]["url"] == "ws://192.168.94.163:8000/xiaozhi/v1/"
     assert res["websocket"]["version"] == 1
     assert "firmware" in res
+    pub = xs.build_ota_response(public_base_url="https://demo-robot.trycloudflare.com")
+    assert pub["websocket"]["url"] == "wss://demo-robot.trycloudflare.com/xiaozhi/v1/"
 
 
 def test_opus_encode_and_decode_roundtrip():
