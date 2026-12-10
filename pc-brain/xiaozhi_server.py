@@ -29,6 +29,28 @@ import numpy as np
 
 import tts_engine
 
+
+def _load_dotenv_file() -> None:
+    env_p = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+    if not os.path.isfile(env_p):
+        return
+    try:
+        with open(env_p, encoding="utf-8") as f:
+            for line in f:
+                s = line.strip()
+                if not s or s.startswith("#") or "=" not in s:
+                    continue
+                k, v = s.split("=", 1)
+                k = k.strip()
+                v = v.strip().strip("'\"")
+                if k and k not in os.environ:
+                    os.environ[k] = v
+    except OSError:
+        pass
+
+
+_load_dotenv_file()
+
 OTA_PORT = int(os.environ.get("XIAOZHI_OTA_PORT", "8003"))
 WS_PORT = int(os.environ.get("XIAOZHI_WS_PORT", "8000"))
 PUBLIC_URL = os.environ.get("XIAOZHI_PUBLIC_URL", "").strip().rstrip("/")
@@ -37,7 +59,7 @@ LLM_API_URL = os.environ.get(
     "XIAOZHI_LLM_URL",
     "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
 ).strip()
-LLM_API_MODEL = os.environ.get("XIAOZHI_LLM_MODEL", "gemini-2.5-flash").strip()
+LLM_API_MODEL = os.environ.get("XIAOZHI_LLM_MODEL", "gemini-3.5-flash-lite").strip()
 OLLAMA_URL = os.environ.get("XIAOZHI_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 OLLAMA_MODEL = os.environ.get("XIAOZHI_OLLAMA_MODEL", "qwen2.5:1.5b")
 TTS_VOICE = os.environ.get("XIAOZHI_TTS_VOICE", "Hải Đăng")
