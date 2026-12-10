@@ -199,15 +199,16 @@
   .wf-preview svg { width: 100%; height: 100%; display: block; }
   .wf-label { font-size: 12px; font-weight: 700; line-height: 1.2; }
 
-  /* Layout */
-  .tab-panel { display: none; max-width: 520px; margin: 0 auto; padding: 12px 14px 0; }
-  .tab-panel.active { display: block; animation: fadeSlideUp .18s ease-out; }
+  /* Layout (60fps mobile GPU optimized) */
+  button, .btn, .chip, .tab-btn, .wf-card { touch-action: manipulation; }
+  .tab-panel { display: none; max-width: 520px; margin: 0 auto; padding: 12px 14px 0; contain: layout style; }
+  .tab-panel.active { display: block; }
   .card {
-    background: linear-gradient(180deg, rgba(255,255,255,0.032) 0%, rgba(255,255,255,0.008) 100%), var(--surface);
+    background: var(--surface);
     border: 1px solid var(--border);
     border-radius: var(--radius); padding: 14px; margin-bottom: 12px;
-    box-shadow: inset 0 1px 0 rgba(255,255,255,0.06), 0 8px 24px rgba(0,0,0,0.28);
-    position: relative; overflow: hidden;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.22);
+    position: relative; overflow: hidden; contain: layout style;
   }
   .card.hero-playing {
     border-color: rgba(56,189,248,0.38);
@@ -632,7 +633,7 @@
     border-top: 1px solid var(--border);
     padding: 5px 8px calc(5px + env(safe-area-inset-bottom));
   }
-  .tabbar-inner { max-width: 520px; margin: 0 auto; display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+  .tabbar-inner { max-width: 520px; margin: 0 auto; display: grid; grid-template-columns: repeat(5, 1fr); gap: 2px; }
   .tab-btn {
     background: transparent; border: 0; color: var(--muted);
     display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -1008,8 +1009,323 @@
     </div>
   </section>
 
-  <!-- TAB 3: TIỆN ÍCH (Hỏi đáp Y tế + Điều khiển nhanh PC + Nhắc việc + Ghi chú) -->
+  <!-- TAB 3: THIẾT BỊ (Tách gọn 3 tab con: Điện thoại | Máy tính | TV • ĐH • Quạt) -->
+  <section id="tab-devices" class="tab-panel">
+    <div class="chips" style="margin-bottom:8px">
+      <button type="button" class="chip" onclick="runScene('movie')">Xem phim</button>
+      <button type="button" class="chip" onclick="runScene('sleep')">Đi ngủ</button>
+      <button type="button" class="chip" onclick="runScene('work')">Làm việc</button>
+      <button type="button" class="chip" onclick="runScene('welcome')">Về nhà</button>
+    </div>
+    <div class="seg compact" style="margin-bottom:10px">
+      <button type="button" id="dev-sub-phone" class="active" onclick="switchDeviceSub('phone')">Điện thoại</button>
+      <button type="button" id="dev-sub-pc" onclick="switchDeviceSub('pc')">Máy tính</button>
+      <button type="button" id="dev-sub-ir" onclick="switchDeviceSub('ir')">TV • ĐH</button>
+      <button type="button" id="dev-sub-iot" onclick="switchDeviceSub('iot')">Nhà IoT</button>
+    </div>
+    <div id="dev-pane-phone">
+    <div class="card" id="phone-ctrl-card">
+      <div class="card-head">
+        <h2 class="card-title"><span class="accent-dot cyan"></span>Điều khiển điện thoại Mi 10S</h2>
+        <span class="badge" id="phone-ctrl-badge">Termux:API</span>
+      </div>
+      <div class="grid4" style="margin-bottom:8px">
+        <button type="button" class="btn sm" onclick="phoneCtrl({action:'torch',on:true})">Đèn pin Bật</button>
+        <button type="button" class="btn sm" onclick="phoneCtrl({action:'torch',on:false})">Đèn pin Tắt</button>
+        <button type="button" class="btn sm" onclick="phoneCtrl({action:'find'})">Tìm máy</button>
+        <button type="button" class="btn sm" onclick="phoneCtrl({action:'device_health'})">Sức khỏe</button>
+      </div>
+      <div class="grid4" style="margin-bottom:8px">
+        <button type="button" class="btn sm" onclick="phoneCtrl({action:'silent_mode',target:'silent'})">Im lặng</button>
+        <button type="button" class="btn sm" onclick="phoneCtrl({action:'silent_mode',target:'normal'})">Chuông 70%</button>
+        <button type="button" class="btn sm" onclick="phoneCtrl({action:'call_log',limit:5})">Cuộc gọi</button>
+        <button type="button" class="btn sm" onclick="phoneCtrl({action:'sms_read',limit:5})">Đọc SMS</button>
+      </div>
+      <div class="chips" style="margin-bottom:6px">
+        <button type="button" class="chip" onclick="phoneCtrl({action:'open_app',target:'youtube'})">Mở YouTube</button>
+        <button type="button" class="chip" onclick="phoneCtrl({action:'open_app',target:'zalo'})">Mở Zalo</button>
+        <button type="button" class="chip" onclick="phoneCtrl({action:'open_app',target:'maps'})">Mở Maps</button>
+        <button type="button" class="chip" onclick="phoneCtrl({action:'read_clipboard'})">Đọc Clipboard</button>
+        <button type="button" class="chip" onclick="phoneCtrl({action:'brightness',target:'auto'})">Sáng Auto</button>
+      </div>
+      <div id="phone-ctrl-out" style="display:none;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,0.04);font-size:12px;line-height:1.45;color:var(--text)"></div>
+    </div>
+    </div>
+
+    <div id="dev-pane-pc" style="display:none">
+    <div class="card" id="pc-quick-card">
+      <div class="card-head">
+        <h2 class="card-title"><span class="accent-dot violet"></span>Điều khiển máy tính (PC)</h2>
+        <span class="badge" id="pc-status-badge">Offline</span>
+      </div>
+      <div id="pc-meta-line" style="font-size:12px;color:var(--muted);margin:-6px 0 8px;display:none"></div>
+      <div class="chips" id="pc-list-chips" style="margin-bottom:8px;display:none"></div>
+      <div id="pc-actions-grid">
+        <div class="grid4" style="margin-bottom:8px">
+          <button type="button" class="btn sm" onclick="pcQuick({action:'media', value:'play_pause'})">Play/Pause</button>
+          <button type="button" class="btn sm" onclick="pcQuick({action:'media', value:'next'})">Bài sau</button>
+          <button type="button" class="btn sm" onclick="pcQuick({action:'volume', value:'down'})">Vol −</button>
+          <button type="button" class="btn sm" onclick="pcQuick({action:'volume', value:'up'})">Vol +</button>
+        </div>
+        <div class="grid4" style="margin-bottom:8px">
+          <button type="button" class="btn sm" onclick="pcQuick({action:'volume', value:'mute'})">Tắt tiếng</button>
+          <button type="button" class="btn sm" onclick="pcQuick({action:'brightness', value:'down'})">Sáng −</button>
+          <button type="button" class="btn sm" onclick="pcQuick({action:'brightness', value:'up'})">Sáng +</button>
+          <button type="button" class="btn sm" onclick="pcQuick({action:'status'})">Trạng thái</button>
+        </div>
+        <div class="chips" style="margin-bottom:8px">
+          <button type="button" class="chip" onclick="pcQuick({action:'open', target:'chrome'})">Chrome</button>
+          <button type="button" class="chip" onclick="pcQuick({action:'open', target:'vscode'})">VS Code</button>
+          <button type="button" class="chip" onclick="pcQuick({action:'open', target:'youtube'})">YouTube</button>
+          <button type="button" class="chip" onclick="pcQuick({action:'open', target:'terminal'})">Terminal</button>
+          <button type="button" class="chip" onclick="pcQuick({action:'open', target:'files'})">Thư mục</button>
+          <button type="button" class="chip" onclick="pcQuick({action:'focus_mode', value:'on'})">Tập trung</button>
+          <button type="button" class="chip" onclick="pcQuick({action:'read_clipboard'})">Clipboard</button>
+        </div>
+        <div class="input-row" style="margin-bottom:8px">
+          <input type="text" id="pc-cmd-input" placeholder="Tên video YouTube / từ khóa Google..." onkeydown="if(event.key==='Enter')pcSendInput('play_youtube')">
+          <button type="button" class="btn sm primary" onclick="pcSendInput('play_youtube')">YouTube</button>
+          <button type="button" class="btn sm" onclick="pcSendInput('web_search')">Tìm</button>
+        </div>
+        <div class="grid4" style="margin-bottom:6px">
+          <button type="button" class="btn sm" onclick="pcQuick({action:'focus_mode', value:'off'})">Tắt tập trung</button>
+          <button type="button" class="btn sm" onclick="pcQuick({action:'volume', value:'unmute'})">Bật tiếng</button>
+          <button type="button" class="btn sm" onclick="pcQuick({action:'power', target:'sleep'})">Ngủ</button>
+          <button type="button" class="btn sm danger" onclick="pcQuick({action:'power', target:'lock'})">Khóa</button>
+        </div>
+      </div>
+      <div id="pc-ctrl-out" style="display:none;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,0.04);font-size:12px;line-height:1.45;color:var(--text);margin-bottom:8px"></div>
+      <button type="button" class="btn sm full" onclick="togglePcPairBox()">+ Kết nối máy tính khác (Không cần cài đặt)</button>
+      <div id="pc-pair-box" style="display:none;margin-top:8px;padding:10px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid var(--border)">
+        <div class="chips" style="margin-bottom:8px">
+          <button type="button" class="chip active" id="pair-os-win" onclick="setPairOs('win')">Windows (Không cần Python)</button>
+          <button type="button" class="chip" id="pair-os-unix" onclick="setPairOs('unix')">macOS / Linux</button>
+        </div>
+        <div id="pc-pair-hint" style="font-size:11px;color:var(--muted);margin-bottom:6px">Mở PowerShell trên máy Windows bất kỳ (cùng Wi-Fi) rồi dán dòng lệnh này:</div>
+        <pre id="pc-pair-cmd" style="margin:0 0 8px;padding:8px;border-radius:8px;background:rgba(0,0,0,0.35);font-size:11px;white-space:pre-wrap;word-break:break-all;color:var(--text)">Đang tải lệnh...</pre>
+        <button type="button" class="btn sm primary full" onclick="copyPcPairCmd()">Sao chép lệnh 1 dòng</button>
+      </div>
+    </div>
+    </div>
+
+    <div id="dev-pane-ir" style="display:none">
+    <div class="card" id="ir-remote-card">
+      <div class="card-head">
+        <h2 class="card-title"><span class="accent-dot amber"></span>TV • Điều hòa • Quạt (IR)</h2>
+        <span class="badge ok" id="ir-hw-badge">IR Blaster</span>
+      </div>
+      <div class="chips" style="margin-bottom:10px">
+        <button type="button" class="chip active" id="ir-tab-tv" onclick="switchIrTab('tv')">TV</button>
+        <button type="button" class="chip" id="ir-tab-ac" onclick="switchIrTab('ac')">Điều hòa</button>
+        <button type="button" class="chip" id="ir-tab-fan" onclick="switchIrTab('fan')">Quạt điện</button>
+      </div>
+
+      <div id="ir-panel-tv">
+        <div class="input-row" style="margin-bottom:8px">
+          <select id="ir-tv-brand" onchange="irSetBrand('tv',this.value)" style="flex:1;padding:8px 10px;border-radius:10px;background:var(--surface2);color:var(--text);border:1px solid var(--border)">
+            <option value="samsung">TV Samsung</option>
+            <option value="lg">TV LG</option>
+            <option value="sony">TV Sony</option>
+            <option value="tcl">TV TCL</option>
+            <option value="xiaomi">TV Xiaomi</option>
+            <option value="panasonic">TV Panasonic</option>
+            <option value="casper">TV Casper</option>
+            <option value="sharp">TV Sharp</option>
+            <option value="toshiba">TV Toshiba</option>
+            <option value="hisense">TV Hisense</option>
+          </select>
+          <button type="button" class="btn sm" onclick="tvSend({action:'discover'})">Quét Smart TV</button>
+          <button type="button" class="btn sm danger" onclick="tvSend({action:'power'})">Nguồn</button>
+        </div>
+        <div id="tv-smart-meta" style="font-size:11px;color:var(--muted);margin:-4px 0 8px;display:none"></div>
+        <div class="input-row" style="margin-bottom:8px">
+          <input type="text" id="tv-yt-input" placeholder="Tên video YouTube muốn phát lên TV..." onkeydown="if(event.key==='Enter')tvPlayYoutube()">
+          <button type="button" class="btn sm primary" onclick="tvPlayYoutube()">Phát TV</button>
+        </div>
+        <div class="chips" style="margin-bottom:8px">
+          <button type="button" class="chip" onclick="tvSend({action:'open_app',query:'youtube'})">YouTube</button>
+          <button type="button" class="chip" onclick="tvSend({action:'open_app',query:'smarttube'})">SmartTube</button>
+          <button type="button" class="chip" onclick="tvSend({action:'open_app',query:'tizentube'})">TizenTube</button>
+          <button type="button" class="chip" onclick="tvSend({action:'open_app',query:'netflix'})">Netflix</button>
+          <button type="button" class="chip" onclick="tvSend({action:'open_app',query:'fptplay'})">FPT Play</button>
+          <button type="button" class="chip" onclick="tvSend({action:'open_app',query:'vtvgo'})">VTVgo</button>
+          <button type="button" class="chip" onclick="tvSend({action:'play_pause'})">Play/Pause</button>
+        </div>
+        <div class="grid4" style="margin-bottom:8px">
+          <button type="button" class="btn sm" onclick="tvSend({action:'vol_down'})">Vol −</button>
+          <button type="button" class="btn sm" onclick="tvSend({action:'vol_up'})">Vol +</button>
+          <button type="button" class="btn sm" onclick="tvSend({action:'mute'})">Tắt tiếng</button>
+          <button type="button" class="btn sm" onclick="tvSend({action:'source'})">HDMI</button>
+        </div>
+        <div class="grid4" style="margin-bottom:8px">
+          <button type="button" class="btn sm" onclick="tvSend({action:'ch_down'})">Kênh −</button>
+          <button type="button" class="btn sm" onclick="tvSend({action:'ch_up'})">Kênh +</button>
+          <button type="button" class="btn sm" onclick="tvSend({action:'home'})">Home</button>
+          <button type="button" class="btn sm" onclick="tvSend({action:'back'})">Back</button>
+        </div>
+        <div class="grid4" style="margin-bottom:8px">
+          <button type="button" class="btn sm" onclick="tvSend({action:'left'})">◀</button>
+          <button type="button" class="btn sm" onclick="tvSend({action:'up'})">▲</button>
+          <button type="button" class="btn sm primary" onclick="tvSend({action:'ok'})">OK</button>
+          <button type="button" class="btn sm" onclick="tvSend({action:'right'})">▶</button>
+        </div>
+        <div class="chips" style="margin-bottom:4px">
+          <button type="button" class="chip" onclick="sceneApi({action:'sleep_timer',device:'tv',minutes:30})">Hẹn tắt TV 30p</button>
+          <button type="button" class="chip" onclick="sceneApi({action:'sleep_timer',device:'all',minutes:60})">Tắt hết sau 60p</button>
+          <button type="button" class="chip" onclick="sceneApi({action:'install_smarttube'})">Cài SmartTube</button>
+          <button type="button" class="chip" onclick="sceneApi({action:'boost_tv'})">Tăng tốc TV</button>
+        </div>
+      </div>
+
+      <div id="ir-panel-ac" style="display:none">
+        <div class="input-row" style="margin-bottom:8px">
+          <select id="ir-ac-brand" onchange="irSetBrand('ac',this.value)" style="flex:1;padding:8px 10px;border-radius:10px;background:var(--surface2);color:var(--text);border:1px solid var(--border)">
+            <option value="daikin">Điều hòa Daikin</option>
+            <option value="panasonic">Điều hòa Panasonic</option>
+            <option value="lg">Điều hòa LG</option>
+            <option value="gree">Điều hòa Gree</option>
+            <option value="casper">Điều hòa Casper</option>
+            <option value="midea">Điều hòa Midea</option>
+            <option value="funiki">Điều hòa Funiki</option>
+            <option value="toshiba">Điều hòa Toshiba</option>
+            <option value="mitsubishi">Điều hòa Mitsubishi</option>
+            <option value="sharp">Điều hòa Sharp</option>
+            <option value="samsung">Điều hòa Samsung</option>
+            <option value="aqua">Điều hòa Aqua</option>
+          </select>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;padding:8px 12px;border-radius:10px;background:rgba(255,255,255,0.03)">
+          <button type="button" class="btn sm" onclick="irStepTemp(-1)">− 1°C</button>
+          <div style="text-align:center">
+            <div id="ir-ac-temp-val" style="font-size:22px;font-weight:700;color:var(--text)">26°C</div>
+            <div id="ir-ac-mode-lbl" style="font-size:11px;color:var(--muted)">Làm lạnh • Quạt Auto</div>
+          </div>
+          <button type="button" class="btn sm" onclick="irStepTemp(1)">+ 1°C</button>
+        </div>
+        <div class="chips" style="margin-bottom:8px">
+          <button type="button" class="chip active" id="ir-mode-cool" onclick="irSetMode('cool')">Làm lạnh</button>
+          <button type="button" class="chip" id="ir-mode-dry" onclick="irSetMode('dry')">Hút ẩm</button>
+          <button type="button" class="chip" id="ir-mode-fan" onclick="irSetMode('fan')">Quạt gió</button>
+          <button type="button" class="chip" id="ir-mode-auto" onclick="irSetMode('auto')">Tự động</button>
+        </div>
+        <div class="chips" style="margin-bottom:8px">
+          <button type="button" class="chip active" id="ir-fan-auto" onclick="irSetAcFan('auto')">Quạt Auto</button>
+          <button type="button" class="chip" id="ir-fan-low" onclick="irSetAcFan('low')">Nhẹ</button>
+          <button type="button" class="chip" id="ir-fan-med" onclick="irSetAcFan('med')">Vừa</button>
+          <button type="button" class="chip" id="ir-fan-high" onclick="irSetAcFan('high')">Mạnh</button>
+          <button type="button" class="chip" id="ir-ac-swing" onclick="irSend({device:'ac',action:'swing'})">Đảo gió</button>
+        </div>
+        <div class="input-row" style="margin-bottom:6px">
+          <button type="button" class="btn sm primary full" onclick="irSend({device:'ac',action:'on'})">Bật điều hòa</button>
+          <button type="button" class="btn sm danger full" onclick="irSend({device:'ac',action:'off'})">Tắt điều hòa</button>
+        </div>
+      </div>
+
+      <div id="ir-panel-fan" style="display:none">
+        <div class="input-row" style="margin-bottom:8px">
+          <select id="ir-fan-brand" onchange="irSetBrand('fan',this.value)" style="flex:1;padding:8px 10px;border-radius:10px;background:var(--surface2);color:var(--text);border:1px solid var(--border)">
+            <option value="mitsubishi">Quạt Mitsubishi</option>
+            <option value="panasonic">Quạt Panasonic</option>
+            <option value="senko">Quạt Senko</option>
+            <option value="asia">Quạt Asia / Vinawind</option>
+            <option value="kangaroo">Quạt Kangaroo</option>
+            <option value="sunhouse">Quạt Sunhouse</option>
+            <option value="xiaomi">Quạt Xiaomi</option>
+            <option value="toshiba">Quạt Toshiba</option>
+          </select>
+          <button type="button" class="btn sm primary" onclick="irSend({device:'fan',action:'power'})">Bật / Tắt</button>
+        </div>
+        <div class="grid4" style="margin-bottom:6px">
+          <button type="button" class="btn sm" onclick="irSend({device:'fan',action:'speed'})">Tốc độ</button>
+          <button type="button" class="btn sm" onclick="irSend({device:'fan',action:'swing'})">Đảo gió</button>
+          <button type="button" class="btn sm" onclick="irSend({device:'fan',action:'timer'})">Hẹn giờ</button>
+          <button type="button" class="btn sm" onclick="irSend({device:'fan',action:'mode'})">Gió ngủ</button>
+        </div>
+      </div>
+
+      <div id="ir-ctrl-out" style="display:none;margin-top:6px;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,0.04);font-size:12px;line-height:1.45;color:var(--text)"></div>
+    </div>
+    </div>
+
+    <div id="dev-pane-iot" style="display:none">
+    <div class="card" id="iot-hub-card">
+      <div class="card-head">
+        <h2 class="card-title"><span class="accent-dot emerald"></span>Nhà thông minh IoT</h2>
+        <span class="badge" id="iot-count-badge">0 thiết bị</span>
+      </div>
+      <div class="chips" style="margin-bottom:8px">
+        <button type="button" class="chip" onclick="iotSend({action:'on',target:'tất cả đèn'})">Bật hết đèn</button>
+        <button type="button" class="chip" onclick="iotSend({action:'off',target:'tất cả đèn'})">Tắt hết đèn</button>
+        <button type="button" class="chip" onclick="iotSend({action:'sensors'})">Cảm biến</button>
+        <button type="button" class="chip" onclick="iotSend({action:'discover'})">Quét LAN</button>
+      </div>
+      <div id="iot-device-list" class="list" style="margin-bottom:8px"><div class="empty">Chưa có thiết bị IoT. Bấm nút bên dưới để thêm đèn/ổ cắm Wi-Fi hoặc nối Home Assistant.</div></div>
+      <div id="iot-ctrl-out" style="display:none;margin-bottom:8px;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,0.04);font-size:12px;line-height:1.45;color:var(--text)"></div>
+      <div class="input-row" style="margin-bottom:6px">
+        <button type="button" class="btn sm full" onclick="toggleIotBox('iot-add-box')">+ Thêm đèn / ổ cắm LAN</button>
+        <button type="button" class="btn sm full" onclick="toggleIotBox('iot-ha-box')">Kết nối Home Assistant</button>
+      </div>
+      <div id="iot-add-box" style="display:none;margin-top:8px;padding:10px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid var(--border)">
+        <div class="input-row" style="margin-bottom:6px">
+          <input type="text" id="iot-dev-name" placeholder="Tên (VD: Đèn phòng ngủ)">
+          <select id="iot-dev-driver" style="padding:8px;border-radius:10px;background:var(--surface2);color:var(--text);border:1px solid var(--border)">
+            <option value="tasmota">Tasmota</option>
+            <option value="shelly">Shelly</option>
+            <option value="esphome">ESPHome</option>
+            <option value="webhook">Webhook URL</option>
+          </select>
+        </div>
+        <div class="input-row" style="margin-bottom:6px">
+          <input type="text" id="iot-dev-ip" placeholder="IP thiết bị (VD: 192.168.1.80) hoặc URL bật">
+          <select id="iot-dev-type" style="padding:8px;border-radius:10px;background:var(--surface2);color:var(--text);border:1px solid var(--border)">
+            <option value="light">Đèn</option>
+            <option value="switch">Ổ cắm / Công tắc</option>
+            <option value="fan">Quạt</option>
+            <option value="cover">Rèm cửa</option>
+          </select>
+        </div>
+        <button type="button" class="btn sm primary full" onclick="iotAddLocalDevice()">Lưu thiết bị</button>
+      </div>
+      <div id="iot-ha-box" style="display:none;margin-top:8px;padding:10px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid var(--border)">
+        <div class="input-row" style="margin-bottom:6px"><input type="text" id="iot-ha-url" placeholder="Home Assistant URL (VD: http://192.168.1.100:8123)"></div>
+        <div class="input-row" style="margin-bottom:6px"><input type="password" id="iot-ha-token" placeholder="Long-Lived Access Token"></div>
+        <button type="button" class="btn sm primary full" onclick="iotSaveHa()">Lưu &amp; Đồng bộ thiết bị</button>
+      </div>
+    </div>
+    </div>
+  </section>
+
+  <!-- TAB 4: TRỢ LÝ (Mắt AI Camera + Hỏi đáp Y tế + Hẹn nhắc việc + Ghi chú nhanh) -->
   <section id="tab-utils" class="tab-panel">
+    <div class="card" id="vision-eye-card">
+      <div class="card-head">
+        <h2 class="card-title"><span class="accent-dot violet"></span>Mắt AI (Camera Mi 10S)</h2>
+        <span class="badge" id="vision-status-badge">Camera sẵn sàng</span>
+      </div>
+      <div class="chips" style="margin-bottom:8px">
+        <button type="button" class="chip active" id="vis-mode-general" onclick="setVisionMode('general')">Mô tả</button>
+        <button type="button" class="chip" id="vis-mode-medicine" onclick="setVisionMode('medicine')">Đọc thuốc</button>
+        <button type="button" class="chip" id="vis-mode-translate" onclick="setVisionMode('translate')">Dịch chữ</button>
+        <button type="button" class="chip" id="vis-mode-ocr" onclick="setVisionMode('ocr')">Hóa đơn</button>
+        <button type="button" class="chip" id="vis-cam-btn" onclick="toggleVisionCam()">Cam sau</button>
+      </div>
+      <div class="input-row" style="margin-bottom:8px">
+        <input type="text" id="vision-q-input" placeholder="Hỏi về vật trước camera (tùy chọn)..." onkeydown="if(event.key==='Enter')runVisionAsk(false)">
+        <button type="button" class="btn primary" id="btn-vision-go" onclick="runVisionAsk(false)">Chụp &amp; Hỏi</button>
+      </div>
+      <div id="vision-result-box" style="display:none;margin-bottom:8px;padding:10px;border-radius:10px;background:rgba(255,255,255,0.04);border:1px solid var(--border)">
+        <img id="vision-preview-img" alt="Ảnh từ Mắt AI" style="display:none;width:100%;max-height:220px;object-fit:contain;border-radius:8px;margin-bottom:8px;background:#05070d">
+        <div id="vision-answer-text" style="font-size:13px;line-height:1.5;white-space:pre-wrap;color:var(--text)"></div>
+        <button type="button" class="btn sm full" style="margin-top:8px" onclick="runVisionAsk(true)">Chụp lại &amp; Đọc trên loa robot</button>
+      </div>
+      <button type="button" class="btn sm full" onclick="toggleVisionKeyBox()">Cấu hình Gemini / Vision API Key</button>
+      <div id="vision-key-box" style="display:none;margin-top:8px;padding:10px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid var(--border)">
+        <div class="input-row" style="margin-bottom:6px"><input type="password" id="vis-gemini-key" placeholder="Dán Gemini API Key (aistudio.google.com)"></div>
+        <div class="input-row" style="margin-bottom:6px"><input type="text" id="vis-openai-url" placeholder="Hoặc OpenAI/Groq URL (tùy chọn)"></div>
+        <button type="button" class="btn sm primary full" onclick="saveVisionKey()">Lưu API Key</button>
+      </div>
+    </div>
+
     <div class="card" id="medical-qa-card">
       <div class="card-head">
         <h2 class="card-title"><span class="accent-dot" style="background:#10B981"></span>Hỏi đáp Y tế &amp; Trợ lý</h2>
@@ -1038,19 +1354,6 @@
           <button type="button" class="btn sm" onclick="submitMedicalQa(true)" style="flex:1">Đọc trên loa robot</button>
           <button type="button" class="btn sm" id="btn-med-more" onclick="readMoreMedicalDetails()" style="display:none">Đọc chi tiết</button>
         </div>
-      </div>
-    </div>
-    <div class="card" id="pc-quick-card" style="display:none">
-      <div class="card-head">
-        <h2 class="card-title"><span class="accent-dot violet"></span>Điều khiển nhanh PC</h2>
-        <span class="badge" id="pc-status-badge">Offline</span>
-      </div>
-      <div id="pc-meta-line" style="font-size:12px;color:var(--muted);margin:-6px 0 10px;display:none"></div>
-      <div class="grid4" id="pc-actions-grid">
-        <button type="button" class="btn sm" onclick="pcQuick({action:'media', value:'play_pause'})">Play</button>
-        <button type="button" class="btn sm" onclick="pcQuick({action:'volume', value:'down'})">Vol −</button>
-        <button type="button" class="btn sm" onclick="pcQuick({action:'volume', value:'up'})">Vol +</button>
-        <button type="button" class="btn sm danger" onclick="pcQuick({action:'power', target:'lock'})">Khóa</button>
       </div>
     </div>
 
@@ -1088,8 +1391,27 @@
     </div>
   </section>
 
-  <!-- TAB 4: CÀI ĐẶT (MCP Endpoint theo nhóm & Hệ thống gọn gàng) -->
+  <!-- TAB 5: CÀI ĐẶT (Chế độ Hybrid Offline + Chức năng phụ + Hệ thống) -->
   <section id="tab-sys" class="tab-panel">
+    <div class="card" id="offline-hybrid-card">
+      <div class="card-head">
+        <h2 class="card-title"><span class="accent-dot cyan"></span>Chế độ Hybrid &amp; AI Offline</h2>
+        <span class="badge ok" id="off-status-badge">Online</span>
+      </div>
+      <div class="seg compact" style="margin-bottom:8px">
+        <button type="button" id="off-mode-auto" class="active" onclick="setOfflineMode('auto')">Tự động (Hybrid)</button>
+        <button type="button" id="off-mode-online" onclick="setOfflineMode('online')">Chỉ Online</button>
+        <button type="button" id="off-mode-offline" onclick="setOfflineMode('offline')">Offline 100%</button>
+      </div>
+      <div id="off-meta-line" style="font-size:12px;color:var(--muted);line-height:1.45;margin-bottom:8px">
+        Tự chuyển sang xử lý cục bộ (TV/ĐH/Quạt/IoT/PC/Nhạc cache + Local LLM GGUF) khi mất Internet.
+      </div>
+      <div class="input-row" style="margin-bottom:6px">
+        <input type="text" id="off-llm-url" placeholder="Local LLM URL (VD: http://127.0.0.1:8080 hoặc Ollama :11434)">
+        <button type="button" class="btn sm primary" onclick="saveOfflineLlmUrl()">Lưu</button>
+      </div>
+    </div>
+
     <div class="card" id="mcp-card">
       <div class="card-head">
         <h2 class="card-title"><span class="accent-dot emerald"></span>Chức năng phụ trợ lý AI</h2>
@@ -1171,15 +1493,19 @@
     <div class="tabbar-inner">
       <button type="button" class="tab-btn active" data-tab="music" onclick="switchTab('music',this)">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
-        <span>Âm nhạc</span>
+        <span>Nhạc</span>
       </button>
       <button type="button" class="tab-btn" data-tab="oled" onclick="switchTab('oled',this)">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="14" rx="3"/><polygon points="10 8.5 15 11 10 13.5 10 8.5" fill="currentColor" stroke="none"/><line x1="8" y1="21" x2="16" y2="21"/></svg>
-        <span id="tab-oled-lbl">OLED</span>
+        <span id="tab-oled-lbl">Màn hình</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="devices" onclick="switchTab('devices',this)">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+        <span>Thiết bị</span>
       </button>
       <button type="button" class="tab-btn" data-tab="utils" onclick="switchTab('utils',this)">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
-        <span>Tiện ích</span>
+        <span>Trợ lý</span>
       </button>
       <button type="button" class="tab-btn" data-tab="sys" onclick="switchTab('sys',this)">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -1290,9 +1616,15 @@ function fmtUp(s){
 }
 
 async function api(url, opts){
-  const r = await fetch(url, opts);
-  const txt = await r.text();
-  try { return JSON.parse(txt); } catch (e) { return {ok: r.ok, text: txt}; }
+  const ctrl = new AbortController();
+  const tid = setTimeout(() => ctrl.abort(), (opts && opts.timeoutMs) || 8000);
+  try {
+    const r = await fetch(url, { ...(opts || {}), signal: ctrl.signal });
+    const txt = await r.text();
+    try { return JSON.parse(txt); } catch (e) { return {ok: r.ok, text: txt}; }
+  } finally {
+    clearTimeout(tid);
+  }
 }
 function postJson(url, payload){
   return api(url, {
@@ -1302,16 +1634,39 @@ function postJson(url, payload){
   });
 }
 let isRefreshing = false;
+let currentDeviceSub = 'phone';
+const _tabTs = {};
+function _stale(key, ttlMs){
+  const now = Date.now();
+  if ((now - (_tabTs[key] || 0)) < (ttlMs || 15000)) return false;
+  _tabTs[key] = now;
+  return true;
+}
+
+function switchDeviceSub(sub){
+  currentDeviceSub = sub;
+  ['phone', 'pc', 'ir', 'iot'].forEach(k => {
+    const b = $('dev-sub-' + k), p = $('dev-pane-' + k);
+    if (b) b.classList.toggle('active', k === sub);
+    if (p) p.style.display = k === sub ? 'block' : 'none';
+  });
+  if (sub === 'pc' && _stale('pc', 10000)) refreshPcStatus();
+  if (sub === 'ir' && _stale('ir', 20000)) loadIrStatus();
+  if (sub === 'iot' && _stale('iot', 12000)) loadIotStatus();
+}
 
 function switchTab(name, btn){
+  if (currentTab === name && !btn) return;
   currentTab = name;
-  document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
-  const target = $('tab-' + name);
-  if (target) target.classList.add('active');
+  document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === 'tab-' + name));
   document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', btn ? b === btn : b.dataset.tab === name));
-  if (name === 'oled') { refreshOledStatus(); refreshMapStatus(); }
-  if (name === 'utils') { loadReminders(); loadNotes(); refreshPcStatus(); }
-  if (name === 'sys') { loadMcpConfig(); }
+  if (name === 'oled' && _stale('oled', 8000)) { refreshOledStatus(); refreshMapStatus(); }
+  if (name === 'devices') {
+    if (currentDeviceSub === 'pc' && _stale('pc', 10000)) refreshPcStatus();
+    if (currentDeviceSub === 'ir' && _stale('ir', 20000)) loadIrStatus();
+  }
+  if (name === 'utils' && _stale('utils', 15000)) { loadReminders(); loadNotes(); loadVisionStatus(); }
+  if (name === 'sys' && _stale('sys', 15000)) { loadMcpConfig(); loadOfflineStatus(); }
   updateMiniBar();
 }
 
@@ -1553,7 +1908,7 @@ async function refreshStatus(){
     isRefreshing = false;
   }
   if (currentTab === 'oled' || isOledLive) refreshOledStatus();
-  if (pcEnabled && currentTab === 'utils') refreshPcStatus();
+  if (pcEnabled && currentTab === 'devices' && currentDeviceSub === 'pc') refreshPcStatus();
   updateMiniBar();
 }
 
@@ -2469,26 +2824,36 @@ async function restartBrain(){
 }
 
 async function refreshPcStatus(){
-  const card = $('pc-quick-card');
-  if (!pcEnabled) {
-    if (card) card.style.display = 'none';
-    return;
-  }
-  if (card) card.style.display = 'block';
+  const badge = $('pc-status-badge');
+  const meta = $('pc-meta-line');
+  const grid = $('pc-actions-grid');
   try {
     const d = await api('/api/pc_status');
     if (d && d.disabled) {
-      if (card) card.style.display = 'none';
+      if (badge) { badge.textContent = 'Đang tắt'; badge.className = 'badge'; }
+      if (meta) { meta.style.display = 'block'; meta.textContent = 'Bật "Điều khiển PC" trong Tab Cài đặt để sử dụng.'; }
+      if (grid) grid.classList.add('dim');
       return;
     }
-    const badge = $('pc-status-badge');
-    const meta = $('pc-meta-line');
-    const grid = $('pc-actions-grid');
+    const chips = $('pc-list-chips');
+    const pcs = Array.isArray(d && d.pcs) ? d.pcs : [];
+    if (chips) {
+      if (pcs.length > 0) {
+        chips.style.display = 'flex';
+        chips.innerHTML = pcs.map(p => {
+          const dot = p.online ? '● ' : '○ ';
+          const cls = p.active ? 'chip active' : 'chip';
+          return `<button type="button" class="${cls}" onclick="selectPc('${esc(p.id)}')">${dot}${esc(p.name)} (${esc(p.os || 'PC')})</button>`;
+        }).join('');
+      } else {
+        chips.style.display = 'none';
+      }
+    }
     if (d && d.online) {
-      badge.textContent = 'Online';
+      badge.textContent = pcs.filter(p => p.online).length > 1 ? `${pcs.filter(p => p.online).length} PC Online` : 'Online';
       badge.className = 'badge ok';
       meta.style.display = 'block';
-      meta.textContent = `${d.name || d.hostname || 'PC'} • ${d.ip || ''}`;
+      meta.textContent = `${d.name || d.hostname || 'PC'} (${d.os || 'PC'}) • ${d.ip || ''}`;
       grid.classList.remove('dim');
     } else {
       badge.textContent = 'Offline';
@@ -2499,11 +2864,394 @@ async function refreshPcStatus(){
   } catch (e) {}
 }
 
+async function phoneCtrl(payload){
+  const out = $('phone-ctrl-out');
+  try {
+    const d = await postJson('/api/phone_control', payload);
+    const msg = (d && (d.message || d.error)) || 'Đã gửi lệnh tới Mi 10S';
+    toast(msg);
+    if (out) { out.style.display = 'block'; out.textContent = msg; }
+  } catch (e) { toast('Lỗi điều khiển điện thoại Mi 10S'); }
+}
+
 async function pcQuick(payload){
+  const out = $('pc-ctrl-out');
   try {
     const d = await postJson('/api/pc_quick', payload);
-    toast(d.message || (d.ok ? 'Đã gửi lệnh tới PC' : (d.error || 'PC không phản hồi')));
+    const msg = (d && (d.message || (d.ok ? 'Đã gửi lệnh tới PC' : d.error))) || 'PC không phản hồi';
+    toast(msg);
+    if (out) { out.style.display = 'block'; out.textContent = msg; }
   } catch (e) { toast('Lỗi gửi lệnh tới PC'); }
+}
+
+async function pcSendInput(action){
+  const inp = $('pc-cmd-input');
+  const q = inp ? inp.value.trim() : '';
+  if (!q) { toast('Nhập nội dung cần mở hoặc tìm trên PC'); return; }
+  await pcQuick({action, target: q, value: q});
+}
+
+async function selectPc(id){
+  try {
+    const d = await postJson('/api/pc_select', {id});
+    toast((d && d.message) || 'Đã đổi máy tính điều khiển');
+    refreshPcStatus();
+  } catch (e) { toast('Không đổi được máy tính'); }
+}
+
+let _pairInfoCache = null;
+let _pairOs = 'win';
+
+async function togglePcPairBox(){
+  const box = $('pc-pair-box');
+  if (!box) return;
+  const show = box.style.display === 'none';
+  box.style.display = show ? 'block' : 'none';
+  if (show && !_pairInfoCache) {
+    try {
+      _pairInfoCache = await api('/api/pc_pair_info');
+      renderPairCmd();
+    } catch (e) {
+      if ($('pc-pair-cmd')) $('pc-pair-cmd').textContent = 'Không tải được lệnh kết nối.';
+    }
+  }
+}
+
+function setPairOs(os){
+  _pairOs = os;
+  if ($('pair-os-win')) $('pair-os-win').classList.toggle('active', os === 'win');
+  if ($('pair-os-unix')) $('pair-os-unix').classList.toggle('active', os === 'unix');
+  renderPairCmd();
+}
+
+function renderPairCmd(){
+  if (!_pairInfoCache) return;
+  const cmdEl = $('pc-pair-cmd');
+  const hintEl = $('pc-pair-hint');
+  if (_pairOs === 'win') {
+    if (hintEl) hintEl.textContent = 'Mở PowerShell trên máy Windows bất kỳ (cùng Wi-Fi) rồi dán dòng lệnh này (không cần cài Python):';
+    if (cmdEl) cmdEl.textContent = _pairInfoCache.windows_cmd || '';
+  } else {
+    if (hintEl) hintEl.textContent = 'Mở Terminal trên máy macOS hoặc Linux bất kỳ (cùng Wi-Fi) rồi dán dòng lệnh này:';
+    if (cmdEl) cmdEl.textContent = _pairInfoCache.unix_cmd || '';
+  }
+}
+
+async function copyPcPairCmd(){
+  const txt = $('pc-pair-cmd') ? $('pc-pair-cmd').textContent.trim() : '';
+  if (!txt) return;
+  try {
+    await navigator.clipboard.writeText(txt);
+    toast('Đã sao chép lệnh 1 dòng!');
+  } catch (e) {
+    toast('Hãy bôi đen và copy lệnh phía trên');
+  }
+}
+
+let _irState = { tv_brand: 'samsung', ac_brand: 'daikin', fan_brand: 'mitsubishi', ac_temp: 26, ac_mode: 'cool', ac_fan: 'auto', ac_swing: false };
+
+function switchIrTab(tab){
+  ['tv', 'ac', 'fan'].forEach(t => {
+    if ($('ir-tab-' + t)) $('ir-tab-' + t).classList.toggle('active', tab === t);
+    if ($('ir-panel-' + t)) $('ir-panel-' + t).style.display = tab === t ? 'block' : 'none';
+  });
+}
+
+function renderIrState(){
+  if ($('ir-tv-brand')) $('ir-tv-brand').value = _irState.tv_brand || 'samsung';
+  if ($('ir-ac-brand')) $('ir-ac-brand').value = _irState.ac_brand || 'daikin';
+  if ($('ir-fan-brand')) $('ir-fan-brand').value = _irState.fan_brand || 'mitsubishi';
+  if ($('ir-ac-temp-val')) $('ir-ac-temp-val').textContent = `${_irState.ac_temp || 26}°C`;
+  const mMap = { cool: 'Làm lạnh', dry: 'Hút ẩm', fan: 'Quạt gió', auto: 'Tự động', heat: 'Sưởi ấm' };
+  const swLbl = _irState.ac_swing ? ' • Đảo gió' : '';
+  if ($('ir-ac-mode-lbl')) $('ir-ac-mode-lbl').textContent = `${mMap[_irState.ac_mode] || 'Làm lạnh'} • Quạt ${_irState.ac_fan || 'Auto'}${swLbl}`;
+  ['cool', 'dry', 'fan', 'auto'].forEach(m => {
+    const el = $('ir-mode-' + m);
+    if (el) el.classList.toggle('active', _irState.ac_mode === m);
+  });
+  ['auto', 'low', 'med', 'high'].forEach(f => {
+    const el = $('ir-fan-' + f);
+    if (el) el.classList.toggle('active', (_irState.ac_fan || 'auto') === f);
+  });
+  if ($('ir-ac-swing')) $('ir-ac-swing').classList.toggle('active', !!_irState.ac_swing);
+}
+
+async function loadIrStatus(){
+  try {
+    const [d, tv] = await Promise.all([api('/api/ir_status'), api('/api/tv_status').catch(() => null)]);
+    if (d) {
+      _irState = { ..._irState, ...d };
+      const badge = $('ir-hw-badge');
+      if (badge) {
+        badge.textContent = (tv && tv.dial_ready) ? 'Smart TV + IR' : (d.has_ir ? 'IR Sẵn sàng' : 'Smart TV');
+        badge.className = (d.has_ir || (tv && tv.dial_ready)) ? 'badge ok' : 'badge';
+      }
+      renderIrState();
+    }
+    const meta = $('tv-smart-meta');
+    if (meta && tv && tv.tv_ip) {
+      meta.style.display = 'block';
+      meta.textContent = `Smart TV: ${tv.tv_name || tv.tv_ip} (${tv.tv_ip})${tv.dial_ready ? ' • YouTube Cast sẵn sàng' : ''}`;
+    }
+  } catch (e) {}
+}
+
+async function tvSend(payload){
+  const out = $('ir-ctrl-out');
+  const body = { ...payload };
+  if (!body.brand) body.brand = _irState.tv_brand;
+  try {
+    const d = await postJson('/api/tv_control', body);
+    const msg = (d && d.message) || 'Đã gửi lệnh tới TV';
+    toast(msg);
+    if (out) { out.style.display = 'block'; out.textContent = msg; }
+    if (payload.action === 'discover') loadIrStatus();
+  } catch (e) { toast('Lỗi điều khiển TV'); }
+}
+
+function tvPlayYoutube(){
+  const inp = $('tv-yt-input');
+  const q = inp ? inp.value.trim() : '';
+  if (!q) { toast('Nhập tên video YouTube cần mở lên TV'); return; }
+  tvSend({ action: 'play_youtube', query: q });
+}
+
+async function sceneApi(payload){
+  const out = $('ir-ctrl-out');
+  try {
+    toast('Đang thực hiện...');
+    const d = await postJson('/api/scene', payload);
+    const msg = (d && d.message) || 'Đã thực hiện';
+    toast(msg);
+    if (out) { out.style.display = 'block'; out.textContent = msg; }
+  } catch (e) { toast('Lỗi chạy kịch bản / nâng cấp TV'); }
+}
+
+function runScene(name){
+  sceneApi({ action: 'scene', scene: name });
+}
+
+function toggleIotBox(id){
+  ['iot-add-box', 'iot-ha-box'].forEach(k => {
+    const el = $(k);
+    if (!el) return;
+    el.style.display = (k === id && el.style.display === 'none') ? 'block' : 'none';
+  });
+}
+
+function renderIotDevices(devs){
+  const list = $('iot-device-list');
+  const badge = $('iot-count-badge');
+  const arr = Array.isArray(devs) ? devs : [];
+  if (badge) { badge.textContent = `${arr.length} thiết bị`; badge.className = arr.length ? 'badge ok' : 'badge'; }
+  if (!list) return;
+  if (!arr.length) {
+    list.innerHTML = '<div class="empty">Chưa có thiết bị IoT. Bấm nút bên dưới để thêm đèn/ổ cắm Wi-Fi hoặc nối Home Assistant.</div>';
+    return;
+  }
+  list.innerHTML = arr.map(d => {
+    const isOn = String(d.state || '').toLowerCase() === 'on';
+    const isSensor = d.type === 'sensor';
+    const right = isSensor
+      ? `<span class="badge ok">${esc(d.state || '?')}${esc(d.unit || '')}</span>`
+      : `<button type="button" class="btn sm ${isOn ? 'primary' : ''}" onclick="iotSend({action:'${isOn ? 'off' : 'on'}',target:'${esc(d.id)}'})">${isOn ? 'Đang Bật' : 'Đang Tắt'}</button>`;
+    return `<div class="item"><div class="meta"><div class="t">${esc(d.name)}</div><div class="s">${esc(d.type || 'iot')} • ${esc(d.driver || 'lan')}</div></div>${right}</div>`;
+  }).join('');
+}
+
+async function loadIotStatus(){
+  try {
+    const d = await api('/api/iot_status');
+    if (d && d.ok) renderIotDevices(d.devices || []);
+  } catch (e) {}
+}
+
+async function iotSend(payload){
+  const out = $('iot-ctrl-out');
+  try {
+    const d = await postJson('/api/iot_control', payload);
+    const msg = (d && d.message) || 'Đã gửi lệnh IoT';
+    toast(msg);
+    if (out) { out.style.display = 'block'; out.textContent = msg; }
+    if (d && Array.isArray(d.devices)) renderIotDevices(d.devices);
+    else loadIotStatus();
+  } catch (e) { toast('Lỗi điều khiển nhà thông minh IoT'); }
+}
+
+function iotAddLocalDevice(){
+  const name = ($('iot-dev-name') ? $('iot-dev-name').value : '').trim();
+  const driver = $('iot-dev-driver') ? $('iot-dev-driver').value : 'tasmota';
+  const type = $('iot-dev-type') ? $('iot-dev-type').value : 'light';
+  const ipOrUrl = ($('iot-dev-ip') ? $('iot-dev-ip').value : '').trim();
+  const body = { action: 'add_device', name, driver, type };
+  if (driver === 'webhook') body.on_url = ipOrUrl;
+  else body.ip = ipOrUrl;
+  iotSend(body);
+}
+
+function iotSaveHa(){
+  const ha_url = ($('iot-ha-url') ? $('iot-ha-url').value : '').trim();
+  const ha_token = ($('iot-ha-token') ? $('iot-ha-token').value : '').trim();
+  iotSend({ action: 'configure_ha', ha_url, ha_token });
+}
+
+let _visionMode = 'general';
+let _visionCam = '0';
+
+function setVisionMode(m){
+  _visionMode = m;
+  ['general', 'medicine', 'translate', 'ocr'].forEach(k => {
+    const el = $('vis-mode-' + k);
+    if (el) el.classList.toggle('active', k === m);
+  });
+}
+
+function toggleVisionCam(){
+  _visionCam = _visionCam === '0' ? '1' : '0';
+  if ($('vis-cam-btn')) $('vis-cam-btn').textContent = _visionCam === '0' ? 'Cam sau' : 'Cam trước';
+}
+
+function toggleVisionKeyBox(){
+  const b = $('vision-key-box');
+  if (b) b.style.display = b.style.display === 'none' ? 'block' : 'none';
+}
+
+async function loadVisionStatus(){
+  try {
+    const d = await api('/api/vision/status');
+    const b = $('vision-status-badge');
+    if (b && d) {
+      b.textContent = d.ai_configured ? `AI: ${d.provider.toUpperCase()}` : 'Chưa nhập Key';
+      b.className = d.ai_configured ? 'badge ok' : 'badge';
+    }
+  } catch (e) {}
+}
+
+async function saveVisionKey(){
+  const gemini_api_key = ($('vis-gemini-key') ? $('vis-gemini-key').value : '').trim();
+  const openai_api_url = ($('vis-openai-url') ? $('vis-openai-url').value : '').trim();
+  try {
+    const d = await postJson('/api/vision/config', { gemini_api_key, openai_api_url });
+    toast((d && d.message) || 'Đã lưu API Key');
+    loadVisionStatus();
+    toggleVisionKeyBox();
+  } catch (e) { toast('Lỗi lưu Vision API Key'); }
+}
+
+async function runVisionAsk(speak){
+  const btn = $('btn-vision-go');
+  const box = $('vision-result-box');
+  const txt = $('vision-answer-text');
+  const img = $('vision-preview-img');
+  if (btn) { btn.disabled = true; btn.textContent = 'Đang chụp...'; }
+  try {
+    const q = ($('vision-q-input') ? $('vision-q-input').value : '').trim();
+    const d = await api('/api/vision/ask', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ question: q, mode: _visionMode, camera: _visionCam, speak: !!speak }),
+      timeoutMs: 30000,
+    });
+    if (box) box.style.display = 'block';
+    if (img && d && d.photo_url) { img.src = d.photo_url; img.style.display = 'block'; }
+    if (txt) txt.textContent = (d && d.message) || 'Không có phản hồi từ Mắt AI.';
+    toast(d && d.ok ? 'Mắt AI đã phân tích xong!' : ((d && d.message) || 'Chụp ảnh hoàn tất'));
+  } catch (e) {
+    toast('Lỗi chụp ảnh / phân tích Mắt AI');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Chụp & Hỏi'; }
+  }
+}
+
+function renderOfflineStatus(st){
+  if (!st) return;
+  ['auto', 'online', 'offline'].forEach(m => {
+    const el = $('off-mode-' + m);
+    if (el) el.classList.toggle('active', st.mode === m);
+  });
+  const b = $('off-status-badge');
+  if (b) {
+    b.textContent = st.effective_mode === 'offline' ? 'Đang Offline' : (st.local_llm_ready ? 'Hybrid + GGUF' : 'Online');
+    b.className = st.effective_mode === 'offline' ? 'badge warn' : 'badge ok';
+  }
+  const meta = $('off-meta-line');
+  if (meta) {
+    const netTxt = st.internet_online ? 'Có Internet' : 'Mất Internet';
+    const llmTxt = st.local_llm_ready ? `Local LLM: Sẵn sàng (${st.local_llm_url})` : 'Local LLM: Chưa bật (vẫn chạy lệnh cục bộ 0ms)';
+    meta.textContent = `${netTxt} • Nhạc cache offline: ${st.cached_songs || 0} bài • ${llmTxt}`;
+  }
+  if ($('off-llm-url') && st.local_llm_url && document.activeElement !== $('off-llm-url')) {
+    $('off-llm-url').value = st.local_llm_url;
+  }
+}
+
+async function loadOfflineStatus(){
+  try {
+    const d = await api('/api/offline/status');
+    if (d && d.ok) renderOfflineStatus(d);
+  } catch (e) {}
+}
+
+async function setOfflineMode(mode){
+  try {
+    const d = await postJson('/api/offline/config', { mode });
+    if (d && d.status) renderOfflineStatus(d.status);
+    toast((d && d.message) || 'Đã đổi chế độ Hybrid');
+  } catch (e) { toast('Lỗi đổi chế độ Hybrid'); }
+}
+
+async function saveOfflineLlmUrl(){
+  const local_llm_url = ($('off-llm-url') ? $('off-llm-url').value : '').trim();
+  try {
+    const d = await postJson('/api/offline/config', { local_llm_url });
+    if (d && d.status) renderOfflineStatus(d.status);
+    toast('Đã lưu địa chỉ Local LLM');
+  } catch (e) { toast('Lỗi lưu địa chỉ Local LLM'); }
+}
+
+async function irSend(payload){
+  const out = $('ir-ctrl-out');
+  const body = { ...payload };
+  if (body.device === 'tv' && !body.brand) body.brand = _irState.tv_brand;
+  if (body.device === 'fan' && !body.brand) body.brand = _irState.fan_brand;
+  if (body.device === 'ac') {
+    if (!body.brand) body.brand = _irState.ac_brand;
+    if (body.action !== 'off' && body.temp === undefined) body.temp = _irState.ac_temp;
+    if (body.action !== 'off' && !body.mode) body.mode = _irState.ac_mode;
+    if (body.action !== 'off' && !body.fan) body.fan = _irState.ac_fan;
+  }
+  try {
+    const d = await postJson('/api/ir_control', body);
+    if (d && d.prefs) { _irState = { ..._irState, ...d.prefs }; renderIrState(); }
+    const msg = (d && d.message) || 'Đã phát lệnh IR';
+    toast(msg);
+    if (out) { out.style.display = 'block'; out.textContent = msg; }
+  } catch (e) { toast('Lỗi phát lệnh IR'); }
+}
+
+function irSetBrand(dev, brand){
+  if (dev === 'tv') _irState.tv_brand = brand;
+  else if (dev === 'fan') _irState.fan_brand = brand;
+  else _irState.ac_brand = brand;
+  irSend({ device: dev, action: 'set_brand', brand });
+}
+
+function irStepTemp(delta){
+  _irState.ac_temp = Math.max(16, Math.min(30, (_irState.ac_temp || 26) + delta));
+  renderIrState();
+  irSend({ device: 'ac', action: 'set', temp: _irState.ac_temp, mode: _irState.ac_mode, fan: _irState.ac_fan });
+}
+
+function irSetMode(mode){
+  _irState.ac_mode = mode;
+  renderIrState();
+  irSend({ device: 'ac', action: 'set', temp: _irState.ac_temp, mode, fan: _irState.ac_fan });
+}
+
+function irSetAcFan(fan){
+  _irState.ac_fan = fan;
+  renderIrState();
+  irSend({ device: 'ac', action: 'set', temp: _irState.ac_temp, mode: _irState.ac_mode, fan });
 }
 
 async function updateAppFromGithub(){
@@ -2632,10 +3380,10 @@ let pollTimer = null;
 function startPolling(){
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = setInterval(() => {
-    if (document.hidden) return;
+    if (document.hidden || isRefreshing) return;
     refreshStatus();
     if (currentTab === 'oled') refreshMapStatus();
-  }, 5000);
+  }, 6000);
 }
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) {

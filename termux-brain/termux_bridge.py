@@ -160,21 +160,152 @@ TOOLS = [
     },
     {
         "name": "phone_utility",
-        "description": "Tiện ích điều khiển điện thoại Android tự động 100% (không popup): xem sức khỏe máy/RAM/bộ nhớ/Bluetooth (device_health), bật/tắt chế độ im lặng (silent_mode), gửi thông báo có nút mở link (send_notification), hiện thông báo nhanh (toast), chép text/link vào clipboard điện thoại (copy_clipboard), rung nhẹ (vibrate).",
+        "description": (
+            "Điều khiển tiện ích điện thoại Android: xem sức khỏe máy/RAM/pin/Bluetooth (device_health), "
+            "bật/tắt chế độ im lặng (silent_mode), chỉnh độ sáng màn hình 0-100 hoặc auto (brightness), "
+            "mở ứng dụng YouTube/Zalo/Facebook/Maps/Chrome/TikTok/Camera/Cài đặt (open_app), mở link web (open_url), "
+            "đọc/chép clipboard (read_clipboard, copy_clipboard), xem Wi-Fi (wifi_info), gửi thông báo (send_notification), "
+            "hiện toast (toast), rung máy (vibrate)."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
-                    "description": "device_health, silent_mode, send_notification, toast, copy_clipboard, hoặc vibrate.",
+                    "description": "device_health, silent_mode, brightness, open_app, open_url, read_clipboard, copy_clipboard, wifi_info, send_notification, toast, hoặc vibrate.",
                 },
-                "target": {"type": "string", "description": "Cho silent_mode: silent (im lặng), normal (bình thường), loud (chuông to)."},
-                "title": {"type": "string", "description": "Tiêu đề thông báo (cho send_notification)."},
-                "text": {"type": "string", "description": "Nội dung văn bản (cho send_notification, toast, copy_clipboard)."},
-                "url": {"type": "string", "description": "Đường dẫn web tùy chọn để gắn nút mở nhanh (cho send_notification)."},
+                "target": {"type": "string", "description": "Chế độ silent_mode (silent/normal/loud), mức sáng (0-100/auto), hoặc tên app cho open_app."},
+                "title": {"type": "string", "description": "Tiêu đề thông báo."},
+                "text": {"type": "string", "description": "Nội dung thông báo, toast hoặc clipboard."},
+                "url": {"type": "string", "description": "Đường link http(s) để mở hoặc gắn vào thông báo."},
                 "duration_ms": {"type": "integer", "description": "Thời gian rung tính bằng ms (100-2000, cho vibrate)."},
             },
             "required": ["action"],
+        },
+    },
+    {
+        "name": "phone_comms",
+        "description": (
+            "Liên lạc trên điện thoại Android: xem lịch sử cuộc gọi/cuộc gọi nhỡ (call_log), "
+            "tìm số trong danh bạ theo tên (find_contact), gọi điện (call), "
+            "đọc tin nhắn SMS/mã OTP gần nhất (sms_read), hoặc gửi tin nhắn SMS (sms_send)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "description": "call_log, find_contact, call, sms_read, hoặc sms_send."},
+                "target": {"type": "string", "description": "Tên người trong danh bạ hoặc số điện thoại."},
+                "message": {"type": "string", "description": "Nội dung tin nhắn SMS (khi action=sms_send)."},
+                "limit": {"type": "integer", "description": "Số lượng tin nhắn/cuộc gọi cần đọc (mặc định 5)."},
+            },
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "tv_control",
+        "description": (
+            "Điều khiển Smart TV & TV Mod bằng giọng nói (hỗ trợ đa giao thức: DIAL + Samsung Tizen WS + LG webOS SSAP + Android TV/SmartTube + Wake-on-LAN + Flipper .ir + Hồng ngoại IR): "
+            "phát video YouTube hoặc SmartTube không quảng cáo theo tên giọng nói (play_youtube / play_smarttube), "
+            "mở app TV (open_app: youtube, smarttube, tizentube, homebrew, netflix, fptplay, vtvgo, spotify, vieon), "
+            "đặt chính xác % âm lượng 0-100 trên LG/Android TV (set_volume), bắn thông báo pop-up lên TV LG (notify), "
+            "bật TV qua mạng (wol), phát nút từ file Flipper-IRDB tùy chỉnh (custom_ir / list_custom_ir), "
+            "tự tìm Smart TV trên Wi-Fi (discover), bật/tắt nguồn (power), tăng/giảm/tắt tiếng, chuyển kênh, phát/tạm dừng, điều hướng."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "description": "play_youtube, play_smarttube, open_app, set_volume, notify, wol, custom_ir, list_custom_ir, discover, set_tv, power, vol_up, vol_down, mute, ch_up, ch_down, play_pause, next, previous, home, back, ok, up, down, left, right, menu, source.",
+                },
+                "query": {"type": "string", "description": "Tên video YouTube, tên app TV, hoặc nội dung thông báo TV."},
+                "brand": {"type": "string", "description": "Hãng TV (samsung, lg, sony, tcl, xiaomi, panasonic, casper, sharp, toshiba, hisense)."},
+                "volume": {"type": "integer", "description": "Mức âm lượng chính xác 0-100 (khi action=set_volume)."},
+                "repeat": {"type": "integer", "description": "Số lần bấm lặp (1-10, VD tăng tiếng 3 nấc)."},
+                "tv_ip": {"type": "string", "description": "IP Smart TV nếu nhập tay (khi action=set_tv)."},
+                "tv_mac": {"type": "string", "description": "Địa chỉ MAC của TV để bật qua Wake-on-LAN."},
+                "device_file": {"type": "string", "description": "Tên file .ir trong thư mục ir_custom/ (khi action=custom_ir)."},
+                "button": {"type": "string", "description": "Tên nút trong file Flipper .ir (khi action=custom_ir)."},
+            },
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "ir_remote",
+        "description": (
+            "Điều khiển TV, Điều hòa (máy lạnh), và Quạt điện qua mắt hồng ngoại IR Blaster của Mi 10S. "
+            "TV (10 hãng: Samsung, LG, Sony, TCL, Xiaomi, Panasonic, Casper, Sharp, Toshiba, Hisense): power, vol_up, vol_down, mute, ch_up, ch_down, home, back, ok, menu, source. "
+            "Điều hòa (12 hãng: Daikin, Panasonic, LG, Gree, Casper, Midea, Funiki, Toshiba, Mitsubishi, Sharp, Samsung, Aqua): on, off, set, temp_up, temp_down, swing (temp 16-30, mode cool/dry/fan/auto/heat, fan auto/low/med/high). "
+            "Quạt (8 hãng: Mitsubishi, Panasonic, Senko, Asia/Vinawind, Kangaroo, Sunhouse, Xiaomi, Toshiba): power, speed, swing, timer, mode."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "device": {"type": "string", "description": "'tv' (TV), 'ac' (điều hòa), hoặc 'fan' (quạt điện)."},
+                "action": {"type": "string", "description": "TV: power/vol_up/vol_down/mute/ch_up/ch_down/home/back/ok/menu/source. AC: on/off/set/temp_up/temp_down/swing. Quạt: power/speed/swing/timer/mode. Hoặc set_brand / list_brands."},
+                "brand": {"type": "string", "description": "Hãng thiết bị (tùy chọn, bỏ trống sẽ dùng hãng mặc định đã lưu)."},
+                "temp": {"type": "integer", "description": "Nhiệt độ điều hòa từ 16 đến 30°C."},
+                "mode": {"type": "string", "description": "Chế độ điều hòa: cool, dry, fan, auto, heat."},
+                "fan": {"type": "string", "description": "Tốc độ quạt điều hòa: auto, low, med, high."},
+                "swing": {"type": "boolean", "description": "Bật/tắt đảo gió điều hòa (true/false)."},
+                "repeat": {"type": "integer", "description": "Số lần bấm lặp (1-5, VD tăng tiếng 3 nấc)."},
+            },
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "smart_home_scene",
+        "description": (
+            "Kịch bản tự động thông minh & Nâng cấp TV bằng giọng nói: "
+            "chạy kịch bản cả phòng 1 lệnh (scene: movie=Xem phim, sleep=Đi ngủ, work=Làm việc, welcome=Về nhà), "
+            "hẹn giờ tự động tắt TV/Điều hòa/Quạt (sleep_timer: device=tv/ac/fan/all, minutes=1-720; list_timers; cancel_timer), "
+            "hoặc nâng cấp Android TV qua Wi-Fi ADB (install_smarttube=cài YouTube không quảng cáo SmartTube, boost_tv=dọn rác tăng tốc TV)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "description": "scene, sleep_timer, list_timers, cancel_timer, install_smarttube, hoặc boost_tv."},
+                "scene": {"type": "string", "description": "Tên kịch bản: movie, sleep, work, welcome."},
+                "device": {"type": "string", "description": "Thiết bị hẹn tắt: tv, ac, fan, all."},
+                "minutes": {"type": "integer", "description": "Số phút hẹn tắt (1-720)."},
+                "timer_id": {"type": "string", "description": "ID hẹn giờ cần hủy (hoặc 'all')."},
+                "tv_ip": {"type": "string", "description": "IP Android TV khi nâng cấp/tăng tốc TV."},
+            },
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "iot_control",
+        "description": (
+            "Điều khiển Nhà thông minh IoT (Đèn, Ổ cắm, Công tắc Wi-Fi, Rèm cửa, Cảm biến nhiệt độ/độ ẩm) qua Home Assistant, Tasmota, Shelly, ESPHome, hoặc Webhook LAN: "
+            "bật/tắt/đảo trạng thái (on/off/toggle), chỉnh độ sáng đèn 1-100% (brightness), tắt/bật hết đèn (target='tất cả đèn'), "
+            "xem danh sách thiết bị (list), đọc cảm biến (sensors), quét Home Assistant/ESPHome trên Wi-Fi (discover)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "description": "on, off, toggle, list, sensors, discover, sync_ha."},
+                "target": {"type": "string", "description": "Tên thiết bị (VD: 'đèn phòng ngủ', 'ổ cắm quạt', 'rèm cửa', hoặc 'tất cả đèn')."},
+                "brightness": {"type": "integer", "description": "Độ sáng đèn từ 1 đến 100% (tùy chọn)."},
+            },
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "vision_see",
+        "description": (
+            "Mắt AI bằng Camera Mi 10S: chụp ảnh trực tiếp từ camera sau/trước của Mi 10S rồi dùng Vision AI phân tích. "
+            "Dùng khi người dùng hỏi về thứ đang đặt trước camera: nhận diện đồ vật/khung cảnh (general), "
+            "đọc vỉ thuốc/hộp thuốc/đơn thuốc & liều dùng (medicine), dịch tài liệu/biển báo sang tiếng Việt (translate), "
+            "hoặc đọc hóa đơn/chữ viết (ocr)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "question": {"type": "string", "description": "Câu hỏi của người dùng về vật trước camera (VD: 'Đây là thuốc gì?', 'Dịch tờ này')."},
+                "mode": {"type": "string", "description": "general, medicine, translate, hoặc ocr (tự nhận diện nếu bỏ trống)."},
+                "camera": {"type": "string", "description": "'0' (camera sau, mặc định) hoặc '1' (camera trước)."},
+            },
         },
     },
     {
@@ -708,6 +839,60 @@ def tool_phone_utility(arguments: dict[str, Any]) -> str:
     return phone_device.phone_utility(arguments, runner=_run_termux_cmd)
 
 
+def tool_phone_comms(arguments: dict[str, Any]) -> str:
+    return phone_device.phone_comms(arguments, runner=_run_termux_cmd)
+
+
+def tool_ir_remote(arguments: dict[str, Any]) -> str:
+    import ir_remote
+    res = ir_remote.ir_control(arguments, runner=_run_termux_cmd)
+    return str(res.get("message") or "Đã phát lệnh IR.")
+
+
+def tool_tv_control(arguments: dict[str, Any]) -> str:
+    import smart_tv
+    res = smart_tv.tv_control(arguments, ir_runner=_run_termux_cmd)
+    return str(res.get("message") or "Đã gửi lệnh điều khiển TV.")
+
+
+def tool_smart_home_scene(arguments: dict[str, Any]) -> str:
+    import smart_scenes
+    act = str(arguments.get("action") or "").strip().lower()
+    if act == "scene":
+        res = smart_scenes.run_scene(str(arguments.get("scene") or ""))
+        return str(res.get("message") or "Đã chạy kịch bản.")
+    if act == "sleep_timer":
+        res = smart_scenes.set_device_timer(
+            str(arguments.get("device") or "tv"),
+            int(arguments.get("minutes") or 30),
+        )
+        return str(res.get("message") or "Đã hẹn giờ tắt.")
+    if act == "list_timers":
+        timers = smart_scenes.list_device_timers()
+        if not timers:
+            return "Hiện không có hẹn giờ tắt TV/điều hòa/quạt nào đang chạy."
+        return "Hẹn giờ tắt đang chạy: " + ", ".join(f"{t['label']} (còn {t['remaining_min']} phút)" for t in timers) + "."
+    if act == "cancel_timer":
+        res = smart_scenes.cancel_device_timer(str(arguments.get("timer_id") or "all"))
+        return str(res.get("message") or "Đã hủy hẹn giờ.")
+    if act in ("install_smarttube", "boost_tv"):
+        res = smart_scenes.upgrade_android_tv(act, tv_ip=str(arguments.get("tv_ip") or ""))
+        return str(res.get("message") or "Đã xử lý nâng cấp TV.")
+    return "Hành động smart_home_scene hợp lệ: scene, sleep_timer, list_timers, cancel_timer, install_smarttube, boost_tv."
+
+
+def tool_iot_control(arguments: dict[str, Any]) -> str:
+    import iot_hub
+    res = iot_hub.iot_control(arguments)
+    return str(res.get("message") or "Đã gửi lệnh điều khiển nhà thông minh.")
+
+
+def tool_vision_see(arguments: dict[str, Any]) -> str:
+    import vision_eye
+    res = vision_eye.vision_see(arguments)
+    return str(res.get("message") or "Đã chụp ảnh và phân tích xong.")
+
+
 def _load_notes() -> list[dict[str, str]]:
     if not os.path.isfile(_NOTES_PATH):
         return []
@@ -1156,23 +1341,54 @@ def _discover_pc_agent_url(device: str = "") -> str:
     return pcs[0]["url"]
 
 
+def _get_registered_pcs() -> list[dict[str, Any]]:
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8888/api/pc_status", timeout=1.5) as r:
+            d = json.loads(r.read().decode("utf-8", "ignore") or "{}")
+            return [p for p in (d.get("pcs") or []) if p.get("online") and p.get("ip")]
+    except Exception:
+        return []
+
+
 def tool_pc_control(arguments: dict[str, Any]) -> str:
     action = str(arguments.get("action", "")).strip().lower()
     device = str(arguments.get("device", "")).strip()
 
     if action == "list_pcs":
+        reg = _get_registered_pcs()
+        if reg:
+            names = ", ".join(
+                f"{p['name']} [{p.get('os', 'PC')}] ({p['ip']})" + (" *đang chọn*" if p.get("active") else "")
+                for p in reg
+            )
+            return f"Đang có {len(reg)} máy tính online: {names}."
         pcs = _discover_all_pcs()
         if not pcs:
-            return "Hiện không thấy máy tính nào đang chạy Xiaozhi PC Agent trên mạng."
+            return "Hiện không thấy máy tính nào đang kết nối. Hãy mở Tab 3 trong App để lấy lệnh kết nối nhanh 1 dòng."
         names = ", ".join(f"{p['name']} ({p['url'].replace('http://', '')})" for p in pcs)
         return f"Đang thấy {len(pcs)} máy tính online: {names}."
 
     token = _get_env("PC_AGENT_TOKEN")
     if not token:
         return "Chưa cấu hình PC_AGENT_TOKEN trên Mi 10S."
-    base_url = _discover_pc_agent_url(device)
+
+    base_url = ""
+    reg = _get_registered_pcs()
+    if reg:
+        dl = device.lower()
+        picked = None
+        if dl:
+            for p in reg:
+                if dl in str(p.get("name", "")).lower() or dl in str(p.get("os", "")).lower() or dl == str(p.get("id", "")).lower():
+                    picked = p
+                    break
+        if not picked:
+            picked = next((p for p in reg if p.get("active")), reg[0])
+        base_url = f"http://{picked['ip']}:{picked.get('port', 8765)}"
     if not base_url:
-        return "Không tìm thấy máy tính đang bật trên mạng Wi-Fi hiện tại."
+        base_url = _discover_pc_agent_url(device) or ""
+    if not base_url:
+        return "Không tìm thấy máy tính nào đang online. Hãy chạy lệnh kết nối nhanh trên máy tính cần điều khiển."
     payload = {
         "action": action,
         "target": str(arguments.get("target", "")).strip(),
@@ -1257,6 +1473,18 @@ async def handle_jsonrpc(msg: dict[str, Any], allowed_tools: set[str] | None = N
             text = await asyncio.to_thread(tool_phone_volume, args)
         elif name == "phone_utility":
             text = await asyncio.to_thread(tool_phone_utility, args)
+        elif name == "phone_comms":
+            text = await asyncio.to_thread(tool_phone_comms, args)
+        elif name == "ir_remote":
+            text = await asyncio.to_thread(tool_ir_remote, args)
+        elif name == "tv_control":
+            text = await asyncio.to_thread(tool_tv_control, args)
+        elif name == "smart_home_scene":
+            text = await asyncio.to_thread(tool_smart_home_scene, args)
+        elif name == "iot_control":
+            text = await asyncio.to_thread(tool_iot_control, args)
+        elif name == "vision_see":
+            text = await asyncio.to_thread(tool_vision_see, args)
         elif name == "note_manage":
             text = tool_note_manage(args)
         elif name == "reminder_set":

@@ -389,22 +389,19 @@ def test_proxy_get_pc_status_online_and_offline(monkeypatch):
             200, json.dumps({"ok": True, "name": "Yuta-PC", "os": "Linux"}).encode("utf-8")
         ),
     )
-    assert oled_proxy.get_pc_status() == {
-        "online": True,
-        "name": "Yuta-PC",
-        "os": "Linux",
-        "ip": "192.168.1.20",
-        "port": 8765,
-    }
+    st_on = oled_proxy.get_pc_status()
+    assert st_on["online"] is True
+    assert st_on["name"] == "Yuta-PC"
+    assert st_on["os"] == "Linux"
+    assert st_on["ip"] == "192.168.1.20"
+    assert st_on["port"] == 8765
+    assert len(st_on["pcs"]) == 1
 
     monkeypatch.setattr(oled_proxy, "discover_pc_agent", lambda timeout=0.9: None)
-    assert oled_proxy.get_pc_status() == {
-        "online": False,
-        "name": "",
-        "os": "",
-        "ip": "",
-        "port": 0,
-    }
+    st_off = oled_proxy.get_pc_status()
+    assert st_off["online"] is False
+    assert st_off["ip"] == ""
+    assert st_off["port"] == 0
 
 
 def test_proxy_pc_quick_whitelist_and_safety(monkeypatch):
@@ -425,7 +422,19 @@ def test_proxy_pc_quick_whitelist_and_safety(monkeypatch):
     assert st == 200
     st, _ = oled_proxy.proxy_pc_quick({"action": "status"})
     assert st == 200
-    assert len(forwarded) == 4
+    st, _ = oled_proxy.proxy_pc_quick({"action": "brightness", "value": "up"})
+    assert st == 200
+    st, _ = oled_proxy.proxy_pc_quick({"action": "open", "target": "chrome"})
+    assert st == 200
+    st, _ = oled_proxy.proxy_pc_quick({"action": "focus_mode", "value": "on"})
+    assert st == 200
+    st, _ = oled_proxy.proxy_pc_quick({"action": "read_clipboard"})
+    assert st == 200
+    st, _ = oled_proxy.proxy_pc_quick({"action": "play_youtube", "target": "lofi"})
+    assert st == 200
+    st, _ = oled_proxy.proxy_pc_quick({"action": "power", "target": "sleep"})
+    assert st == 200
+    assert len(forwarded) == 10
 
     # Disallowed power subcommands
     st, body = oled_proxy.proxy_pc_quick({"action": "power", "target": "shutdown"})
@@ -434,6 +443,29 @@ def test_proxy_pc_quick_whitelist_and_safety(monkeypatch):
     # Disallowed action
     st, body = oled_proxy.proxy_pc_quick({"action": "shell", "value": "rm -rf /"})
     assert st == 400 and body["ok"] is False
+
+
+def test_multi_pc_registry_register_select_resolve(monkeypatch):
+    monkeypatch.setattr(oled_proxy, "_PC_REGISTRY", {})
+    monkeypatch.setattr(oled_proxy, "_ACTIVE_PC_ID", "")
+
+    e1 = oled_proxy.register_pc({"name": "WorkWin", "os": "Windows", "ip": "192.168.1.10", "port": 8765})
+    e2 = oled_proxy.register_pc({"name": "MacBook", "os": "Darwin", "ip": "192.168.1.20", "port": 8765})
+    assert e1["active"] is True
+    assert e2["online"] is True
+
+    pcs = oled_proxy.list_pcs()
+    assert len(pcs) == 2
+
+    # Default resolves to active PC (WorkWin)
+    assert oled_proxy.resolve_pc() == ("192.168.1.10", 8765)
+    # Hint resolves by name or OS
+    assert oled_proxy.resolve_pc("macbook") == ("192.168.1.20", 8765)
+    assert oled_proxy.resolve_pc("darwin") == ("192.168.1.20", 8765)
+
+    ok, msg = oled_proxy.select_pc("MacBook")
+    assert ok is True and "MacBook" in msg
+    assert oled_proxy.resolve_pc() == ("192.168.1.20", 8765)
 
 
 # ---------------------------------------------------------------------------
@@ -454,7 +486,7 @@ def test_update_app_from_github_atomic_success(monkeypatch, tmp_path):
 
     def _fake_urlopen(req, timeout=15.0):
         fname = req.full_url.rsplit("/", 1)[-1]
-        return _FakeHTTPResponse(200, fake_files[fname])
+        return _FakeHTTPResponse(200, fake_files.get(fname, f"# updated {fname}\nOK = True\nprint(OK)\n".encode("utf-8")))
 
     monkeypatch.setattr(music_server.urllib.request, "urlopen", _fake_urlopen)
 

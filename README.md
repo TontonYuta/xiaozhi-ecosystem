@@ -1,91 +1,43 @@
-# Xiaozhi Ecosystem — ESP32-S3 Robot + Android Termux Brain + Linux Multi-PC Agent
+# Xiaozhi 3-Robot AI Ecosystem
 
-Hệ sinh thái hoàn chỉnh cho robot AI **Xiaozhi ESP32-S3 (`XH-S3E-AI_V1.0` / `ricky-war-tank`)**, kết hợp điện thoại **Android Termux (`Mi 10S`)** làm "Não Phụ 24/7" (Server nhạc LAN `24 kHz Mono 64 kbps + DSP`, Companion PWA 3 tab, 18 MCP tools) và **Linux PC Agent** giúp điều khiển nhiều máy tính Linux bằng giọng nói.
+Hệ sinh thái **3 Robot ESP32-S3 + Bộ não Mi 10S (Termux) + PC Agent + PC Brain Offline**, điều khiển hoàn toàn bằng **giọng nói tiếng Việt (26 MCP tools)** và **Companion App 5 tab tối ưu 60fps**.
 
-```mermaid
-flowchart LR
-    U[Người dùng] -- Giọng nói --> R["Robot ESP32-S3<br/>(XH-S3E N16R8)<br/>16MB Flash / 8MB PSRAM"]
-    R <-->|WSS Voice + MCP| X["xiaozhi.me Cloud LLM"]
-    X <-->|WSS 18 MCP Tools| B["Android Termux Brain<br/>(termux_bridge.py)"]
-    R <-->|"UDP 8889 + HTTP :8888<br/>24kHz Mono 64k MP3"| M["Termux Music Server & PWA<br/>(music_server.py)"]
-    U -- Chrome PWA :8888 --> M
-    B <-->|"UDP 8766 + HTTP :8765<br/>Bearer Token"| P["Linux PC Agent(s)<br/>(pc_agent.py)"]
-    B <-->|HTTPS + Secret| G["Google Drive / Sheets / Docs<br/>(Apps Script)"]
-    B <-->|JWT REST| D["DoAn2 Medical Copilot"]
-```
+## 1. Cấu trúc nhánh (Firmware tách biệt an toàn theo phần cứng)
 
-## Cấu trúc thư mục
+| Nhánh | Thiết bị | Màn hình & Audio | Build dir |
+|---|---|---|---|
+| **`domee-nv3023`** | **Domee Wide** | NV3023 `284×240` Direct-DMA `esp_new_jpeg` (38.7 FPS), ES7210 dual-mic + ES8311 | `build_domee/` |
+| **`round-lcd-moji`** | **Robot Màn Tròn** | Round LCD `240×240`, ES8311 Codec | `build_moji/` |
+| **`main`** | **Robot OLED Tank** | OLED `128×64` đơn sắc, AFE `VAD_MODE_2` + `400ms` + `AGC` + `Server AEC` | `build/` |
 
-```text
-xiaozhi-ecosystem/
-├── firmware/                  # Bản vá firmware ESP32-S3 (ESP-IDF v5.5.1)
-│   ├── patches/               # Git diff đầy đủ (xiaozhi-fw.patch)
-│   ├── modified_files/        # Toàn bộ các file C++ đã tùy biến
-│   ├── sdkconfig.overrides    # Cấu hình Wi-Fi RX, lwIP 20 sockets, PSRAM
-│   └── README.md              # Hướng dẫn build Docker + nạp Wi-Fi OTA
-├── termux-brain/              # Não phụ chạy 24/7 trên Android Termux
-│   ├── music_server.py        # Server nhạc LAN 24kHz Mono 64k + DSP + PWA backend + Auto-Opt
-│   ├── companion_ui.html      # Mobile PWA 3 tab (Nhạc & Robot, Nhắc & Ghi chú, Hệ thống)
-│   ├── termux_bridge.py       # 18 MCP tools kết nối xiaozhi.me
-│   ├── start_all.sh           # Watchdog 24/7 + wake-lock + Ongoing Notification
-│   ├── install_termux.sh      # Script cài đặt môi trường Termux
-│   ├── google_apps_script/    # Code.gs tích hợp Google Drive 5TB / Sheets / Docs
-│   ├── test_termux_bridge.py  # Unit tests (5/5 pass)
-│   └── .env.example           # Mẫu cấu hình bí mật
-├── pc-agent/                  # Điều khiển nhiều máy tính Linux bằng giọng nói
-│   ├── pc_agent.py            # HTTP :8765 (Bearer auth) + UDP :8766 auto-discovery
-│   ├── install_linux_pc.sh    # Script cài 1 lệnh systemd cho mọi máy Linux
-│   ├── test_pc_agent.py       # Unit tests (5/5 pass)
-│   └── .env.example
-└── docs/
-    ├── TECH_STACK.md          # Kiến trúc kỹ thuật, bảng cổng & benchmark đo thực tế
-    ├── HARDWARE_GUIDE.md      # Sơ đồ chân XH-S3E-AI_V1.0 & hướng dẫn độ phần cứng
-    └── SYSTEM_PROMPT.md       # System Prompt tối ưu cho xiaozhi.me & danh sách 18 tools
-```
+> Toàn bộ `termux-brain/`, `pc-agent/`, `pc-brain/` được đồng bộ giống nhau trên cả 3 nhánh; chỉ thư mục `firmware/` tách riêng theo từng bo mạch.
 
-## Điểm nổi bật & Benchmark thực tế
+## 2. Kiến trúc Module (`termux-brain/`, `pc-agent/`, `pc-brain/`)
 
-| Hạng mục | Kết quả đo thực tế |
-| --- | --- |
-| **Dừng nhạc từ App (`POST /api/stop_all`)** | **`27 – 43 ms`** (async `xTaskCreate` + paced stream) |
-| **Tự dò server nhạc trên LAN (`UDP 8889`)** | **`2.7 – 6.2 ms`** (chạy cả Wi-Fi nhà lẫn Hotspot) |
-| **Tự quét lại IP Robot khi đổi mạng** | **`0.40 giây`** (song song 48 luồng) |
-| **Mở bài hát đã cache / Offline MP3** | **`< 5 ms`** (bộ đệm `1.5 MB` PSRAM chứa > **3 phút**) |
-| **Mở bài YouTube mới chưa cache** | **`~6.3 – 6.7 giây`** (`in-process yt_dlp` direct pipe) |
-| **Chuẩn âm thanh loa robot** | **`24 kHz Mono 64 kbps`** + `highpass=120Hz, dynaudnorm` (-70% CPU ESP32) |
-| **Tài nguyên ESP32-S3 sau tối ưu** | **`126 KB` SRAM trống** (`107 KB` khi đang phát), `20` lwIP sockets, Wi-Fi RX `8/16/6` |
-| **Điều khiển giọng nói trên robot** | `self.music.play_song`, **`self.music.control` (`pause`/`resume`/`stop`)**, 14 kênh Radio |
-| **Tự động tối ưu ngầm trên Mi 10S** | Tự convert cache cũ sang `24k Mono + DSP` lúc rảnh (`-33%` dung lượng) + xoay vòng log |
+### `termux-brain/` — Bộ não di động trên Xiaomi Mi 10S (`:8888`)
+- **Nhạc, Video & Bản đồ**: `music_server.py`, `oled_local_worker.py`, `oled_proxy.py`, `map_navigator.py` (Google Maps GPS thật + OSRM chỉ đường tiếng Việt).
+- **4 MCP Endpoints độc lập (26 tools)**: `termux_bridge.py`, `mcp_config.py` (tách biệt Y tế nội bộ DoAn2 & Web Y khoa, công tắc bật/tắt gọn gàng cho người dùng).
+- **Điều khiển Điện thoại Mi 10S**: `phone_device.py` (tự quét package + launcher Activity động trên HyperOS, đèn pin, cuộc gọi, danh bạ, SMS, clipboard, âm lượng, độ sáng).
+- **Multi-PC không cần cài đặt**: `pc_portable.ps1` (Windows PowerShell không cần Python) & `pc_portable.py` (macOS/Linux) tự đăng ký Heartbeat về Mi 10S.
+- **Smart TV / Mod TV & Hồng ngoại IR Blaster (30 hãng)**:
+  - `smart_tv.py` + `tv_drivers/` (`samsung_ws.py`, `lg_webos.py`, `flipper_ir.py`): DIAL YouTube Cast theo giọng nói, **SmartTube** (Android TV Mod), **TizenTube** + Wake-on-LAN (Samsung Tizen), **LG webOS** (đặt chính xác 0–100% âm lượng + Toast TV), nạp file **`.ir` Flipper-IRDB**.
+  - `ir_remote.py`: 10 hãng TV + 12 hãng Điều hòa (có đảo gió/tốc độ quạt) + 8 hãng Quạt điện qua mắt IR phần cứng của Mi 10S.
+- **Nhà thông minh IoT & Kịch bản cả phòng**:
+  - `iot_hub.py`: Home Assistant REST + Tasmota / Shelly / ESPHome / Webhook LAN (Đèn, Ổ cắm, Rèm, Cảm biến).
+  - `smart_scenes.py`: 4 kịch bản (*Xem phim / Đi ngủ / Làm việc / Về nhà*), hẹn giờ tắt TV/Điều hòa/Quạt, cài SmartTube & tăng tốc Android TV qua ADB.
+- **Mắt AI Camera**: `vision_eye.py` (`termux-camera-photo` + Gemini/OpenAI Vision — chế độ Mô tả, Đọc thuốc, Dịch chữ, Hóa đơn).
+- **Chế độ Hybrid Online / Offline**: `offline_brain.py` + `install_offline_llm.sh` (tự chuyển Offline khi mất mạng: lệnh cục bộ 0ms + **Ollama `qwen2.5:1.5b` `Q4_K_M`** ~15 tok/s trên Snapdragon 870 + Offline TTS).
+- **Companion App 5 Tab (`companion_ui.html`)**: `Nhạc` | `Màn hình` | `Thiết bị` (`Điện thoại` • `Máy tính` • `TV • ĐH` • `Nhà IoT`) | `Trợ lý` | `Cài đặt`.
 
-## Cài đặt nhanh (Quickstart)
+### `pc-agent/` — Điều khiển PC đa nền tảng (Windows / macOS / Linux)
+- `pc_agent.py` + `backends/{linux,macos,windows}.py` + `yt_oled_stream.py`: âm lượng, media, độ sáng, mở/đóng app, clipboard, YouTube, Focus Mode, khóa/ngủ máy, tự đăng ký Heartbeat lên Mi 10S.
 
-### 1. Android Termux Brain (`termux-brain/`)
+### `pc-brain/` — Bộ não AI Offline trên bất kỳ PC nào (Windows / macOS / Linux)
+- `config.py`, `llm_engine.py`, `tts_engine.py`, `server.py` (OpenAI-compatible `:8890` + UDP Discovery `:8891`).
+- 1 lệnh chạy trên mọi máy: `install_pc_brain.ps1` (Windows 10/11) hoặc `install_pc_brain.sh` (Linux/macOS) — tự chọn model lượng tử hóa `Q4_K_M` theo RAM (`7B / 3B / 1.5B`).
+
+## 3. Kiểm thử tự động
 ```bash
-cd ~/xiaozhi-termux-bundle
-bash install_termux.sh
-cp .env.example .env && chmod 600 .env   # điền token xiaozhi.me & các key tùy chọn
-nohup ./start_all.sh >/dev/null 2>&1 &
+pytest -q termux-brain/ pc-brain/ pc-agent/
 ```
-Mở Chrome trên điện thoại vào `http://127.0.0.1:8888` -> **Thêm vào màn hình chính** để dùng như app native.
-
-### 2. Linux PC Agent (`pc-agent/`)
-```bash
-cd pc-agent
-bash install_linux_pc.sh "<PC_AGENT_TOKEN>" "My-Linux-PC"
-```
-Dùng cùng `PC_AGENT_TOKEN` trong `termux-brain/.env`. Robot tự nhận diện nhiều máy Linux trên mạng qua UDP `8766`.
-
-### 3. Firmware ESP32-S3 (`firmware/`)
-Xem chi tiết lệnh build Docker (`espressif/idf:v5.5.1`) và nạp **Wi-Fi OTA** không cần tháo vỏ trong [firmware/README.md](firmware/README.md).
-
-## Chạy toàn bộ Unit Tests
-```bash
-PYTHONPATH=termux-brain python3 -m unittest termux-brain/test_termux_bridge.py -v
-PYTHONPATH=pc-agent python3 -m unittest pc-agent/test_pc_agent.py -v
-```
-
-## Tài liệu chi tiết
-- [Kiến trúc & Tech Stack](docs/TECH_STACK.md)
-- [Hướng dẫn Phần cứng & Độ loa/pin/mic](docs/HARDWARE_GUIDE.md)
-- [System Prompt & Danh sách 18 MCP Tools](docs/SYSTEM_PROMPT.md)
-- [Hướng dẫn Build & Nạp OTA Firmware](firmware/README.md)
+Tổng cộng **133 unit tests** (`111` `termux-brain` + `4` `pc-brain` + `18` `pc-agent`).

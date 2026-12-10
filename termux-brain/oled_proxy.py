@@ -130,13 +130,114 @@ def discover_pc_agent(timeout: float = 0.9) -> tuple[str, int] | None:
     return None
 
 
-def _post_pc_agent(payload: dict, timeout: float = 5.0) -> tuple[int, dict]:
+_PC_REGISTRY: dict[str, dict] = {}
+_ACTIVE_PC_ID: str = ""
+_PC_ONLINE_TTL_S = 55.0
+_PC_PRUNE_TTL_S = 600.0
+
+
+def verify_pc_token(token: str) -> bool:
+    expected = _load_token()
+    if not expected:
+        return True
+    return bool(token) and token.strip() == expected
+
+
+def register_pc(info: dict, client_ip: str = "") -> dict:
+    """Register or refresh a PC Agent heartbeat in the Multi-PC Registry."""
+    global _ACTIVE_PC_ID
+    now = time.time()
+    ip = str(info.get("ip") or client_ip or "").strip()
+    if not ip or ip in ("127.0.0.1", "0.0.0.0", "::1"):
+        ip = str(client_ip or "").strip()
+    try:
+        port = int(info.get("port") or 8765)
+    except Exception:
+        port = 8765
+    name = str(info.get("name") or info.get("hostname") or ip or "PC").strip()[:64]
+    os_name = str(info.get("os") or "PC").strip()[:32]
+    pc_id = str(info.get("id") or f"{name.lower()}@{ip}:{port}").strip()
+    entry = {
+        "id": pc_id,
+        "name": name,
+        "os": os_name,
+        "ip": ip,
+        "port": port,
+        "last_seen": now,
+    }
+    _PC_REGISTRY[pc_id] = entry
+    # Auto-select if no active PC or previous active PC is offline
+    cur = _PC_REGISTRY.get(_ACTIVE_PC_ID)
+    if not cur or (now - float(cur.get("last_seen", 0))) > _PC_ONLINE_TTL_S:
+        _ACTIVE_PC_ID = pc_id
+    return {**entry, "online": True, "active": _ACTIVE_PC_ID == pc_id}
+
+
+def select_pc(pc_id: str) -> tuple[bool, str]:
+    """Select active PC by id, name, or OS."""
+    global _ACTIVE_PC_ID
+    q = str(pc_id or "").strip().lower()
+    if not q:
+        return False, "Thiếu ID hoặc tên máy tính."
+    for pid, entry in _PC_REGISTRY.items():
+        if pid.lower() == q or q in entry["name"].lower() or q in entry["os"].lower():
+            _ACTIVE_PC_ID = pid
+            return True, f"Đã chọn máy tính {entry['name']} ({entry['os']})."
+    return False, f"Không tìm thấy máy tính '{pc_id}' trong danh sách."
+
+
+def list_pcs() -> list[dict]:
+    """List all registered PCs with online/active status."""
+    now = time.time()
+    stale = [pid for pid, e in _PC_REGISTRY.items() if (now - float(e.get("last_seen", 0))) > _PC_PRUNE_TTL_S]
+    for pid in stale:
+        _PC_REGISTRY.pop(pid, None)
+    out: list[dict] = []
+    for pid, e in _PC_REGISTRY.items():
+        online = (now - float(e.get("last_seen", 0))) <= _PC_ONLINE_TTL_S
+        out.append({
+            "id": pid,
+            "name": e["name"],
+            "os": e["os"],
+            "ip": e["ip"],
+            "port": e["port"],
+            "online": online,
+            "active": pid == _ACTIVE_PC_ID,
+        })
+    out.sort(key=lambda x: (not x["online"], not x["active"], x["name"].lower()))
+    return out
+
+
+def resolve_pc(device_hint: str = "") -> tuple[str, int] | None:
+    """Resolve target (ip, port) from Multi-PC Registry first, then fallback to discover_pc_agent()."""
+    now = time.time()
+    online_entries = [
+        (pid, e) for pid, e in _PC_REGISTRY.items()
+        if (now - float(e.get("last_seen", 0))) <= _PC_ONLINE_TTL_S and e.get("ip")
+    ]
+    hint = str(device_hint or "").strip().lower()
+    if hint and online_entries:
+        for pid, e in online_entries:
+            if hint == pid.lower() or hint in e["name"].lower() or hint in e["os"].lower():
+                return e["ip"], int(e["port"])
+    if online_entries:
+        if _ACTIVE_PC_ID in _PC_REGISTRY:
+            cur = _PC_REGISTRY[_ACTIVE_PC_ID]
+            if (now - float(cur.get("last_seen", 0))) <= _PC_ONLINE_TTL_S and cur.get("ip"):
+                return cur["ip"], int(cur["port"])
+        online_entries.sort(key=lambda item: float(item[1].get("last_seen", 0)), reverse=True)
+        e0 = online_entries[0][1]
+        return e0["ip"], int(e0["port"])
+    return discover_pc_agent()
+
+
+def _post_pc_agent(payload: dict, timeout: float = 5.0, device: str = "") -> tuple[int, dict]:
     global _CACHED_AGENT
-    found = discover_pc_agent()
+    found = resolve_pc(device)
     if not found:
         return 503, {
             "ok": False,
-            "error": "Không tìm thấy PC Agent trên mạng LAN. Hãy mở máy tính có chạy xiaozhi-pc-agent.",
+            "error": "Không tìm thấy máy tính nào đang online. Hãy chạy lệnh kết nối nhanh trên máy tính cần điều khiển.",
         }
     ip, port = found
     headers = {"Content-Type": "application/json"}
@@ -340,36 +441,66 @@ def get_oled_video_status() -> dict:
 
 
 def get_pc_status() -> dict:
-    """Check if PC Agent is online via UDP discovery + GET /health (skipped when disabled)."""
+    """Check online PCs from Multi-PC Registry or fallback to UDP discovery + GET /health."""
     global _CACHED_AGENT
     if not _pc_enabled():
-        return {"online": False, "disabled": True, "name": "", "os": "", "ip": "", "port": 0}
+        return {"online": False, "disabled": True, "name": "", "os": "", "ip": "", "port": 0, "pcs": []}
+    pcs = list_pcs()
+    online_pcs = [p for p in pcs if p["online"]]
+    if online_pcs:
+        active = next((p for p in online_pcs if p["active"]), online_pcs[0])
+        return {
+            "online": True,
+            "active_id": active["id"],
+            "name": active["name"],
+            "os": active["os"],
+            "ip": active["ip"],
+            "port": int(active["port"]),
+            "pcs": pcs,
+        }
     found = discover_pc_agent()
     if not found:
-        return {"online": False, "name": "", "os": "", "ip": "", "port": 0}
+        return {"online": False, "name": "", "os": "", "ip": "", "port": 0, "pcs": pcs}
     ip, port = found
     try:
         req = urllib.request.Request(f"http://{ip}:{port}/health", method="GET")
         with urllib.request.urlopen(req, timeout=2.0) as r:
             if 200 <= r.status < 300:
                 info = json.loads(r.read().decode("utf-8", errors="ignore") or "{}")
+                name = str(info.get("name") or "")
+                os_name = str(info.get("os") or "")
                 return {
                     "online": True,
-                    "name": str(info.get("name") or ""),
-                    "os": str(info.get("os") or ""),
+                    "name": name,
+                    "os": os_name,
                     "ip": ip,
                     "port": int(port),
+                    "pcs": pcs or [{"id": f"{name.lower()}@{ip}:{port}", "name": name or ip, "os": os_name or "PC", "ip": ip, "port": int(port), "online": True, "active": True}],
                 }
     except Exception:
         _CACHED_AGENT = None
-    return {"online": False, "name": "", "os": "", "ip": "", "port": 0}
+    return {"online": False, "name": "", "os": "", "ip": "", "port": 0, "pcs": pcs}
 
 
-_SAFE_PC_QUICK_ACTIONS = {"media", "volume", "power", "status"}
+_SAFE_PC_QUICK_ACTIONS = {
+    "media",
+    "volume",
+    "brightness",
+    "power",
+    "status",
+    "open",
+    "close_app",
+    "focus_mode",
+    "read_clipboard",
+    "clipboard",
+    "notify",
+    "play_youtube",
+    "web_search",
+}
 
 
 def proxy_pc_quick(body: dict) -> tuple[int, dict]:
-    """Forward safe PC quick actions (`media`, `volume`, `power` lock-only, `status`)."""
+    """Forward safe PC quick actions to PC Agent (blocks destructive shutdown)."""
     body = body or {}
     action = str(body.get("action") or "").strip().lower()
     target = str(body.get("target") or "").strip()
@@ -381,18 +512,21 @@ def proxy_pc_quick(body: dict) -> tuple[int, dict]:
             "error": f"Hành động PC nhanh không được phép: '{action}'.",
         }
 
+    device = str(body.get("device") or body.get("pc_id") or "").strip()
     if action == "power":
         power_cmd = (target or value).lower()
-        if power_cmd != "lock":
+        if power_cmd not in ("lock", "sleep", "suspend"):
             return 403, {
                 "ok": False,
-                "error": "Chỉ cho phép khóa màn hình ('lock') qua phím nhanh PC.",
+                "error": "Chỉ cho phép khóa màn hình ('lock') hoặc ngủ ('sleep') qua phím nhanh PC.",
             }
-        return _post_pc_agent({"action": "power", "target": "lock", "value": "lock"})
+        norm_cmd = "sleep" if power_cmd in ("sleep", "suspend") else "lock"
+        p = {"action": "power", "target": norm_cmd, "value": norm_cmd}
+        return _post_pc_agent(p, device=device) if device else _post_pc_agent(p)
 
     payload: dict[str, object] = {"action": action}
     if target:
         payload["target"] = target
     if value:
         payload["value"] = value
-    return _post_pc_agent(payload)
+    return _post_pc_agent(payload, device=device) if device else _post_pc_agent(payload)

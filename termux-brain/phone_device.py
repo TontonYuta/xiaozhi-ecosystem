@@ -310,4 +310,276 @@ def phone_utility(arguments: dict[str, Any], runner=run_termux_cmd) -> str:
             return f"Không rung được điện thoại: {out}"
         return f"Đã rung điện thoại {dev} ({dur}ms)."
 
-    return "Hành động phone_utility không hợp lệ. Hỗ trợ: device_health, silent_mode, send_notification, toast, copy_clipboard, vibrate."
+    if action == "brightness":
+        raw_val = str(arguments.get("target") or arguments.get("text") or arguments.get("percent") or "").strip().lower()
+        if raw_val in ("auto", "tu_dong", "tự động"):
+            rc, out = runner(["termux-brightness", "auto"], timeout=3)
+            if rc != 0:
+                return f"Không bật được sáng tự động (cần cấp quyền Modify System Settings cho Termux:API): {out}"
+            return f"Đã bật độ sáng tự động trên điện thoại {dev}."
+        try:
+            pct = max(0, min(100, int(float(raw_val or 60))))
+        except Exception:
+            return "Mức độ sáng không hợp lệ (nhập 0-100 hoặc 'auto')."
+        lvl = round(pct * 255 / 100)
+        rc, out = runner(["termux-brightness", str(lvl)], timeout=3)
+        if rc != 0:
+            return f"Không chỉnh được độ sáng điện thoại (cần cấp quyền Modify System Settings cho Termux:API): {out}"
+        return f"Đã đặt độ sáng màn hình {dev} ở mức {pct}%."
+
+    if action == "read_clipboard":
+        rc, out = runner(["termux-clipboard-get"], timeout=3)
+        if rc != 0:
+            return f"Không đọc được clipboard điện thoại: {out}"
+        # Strip Termux:API warning line if present
+        lines = [ln for ln in out.splitlines() if "Unsupported argument type:" not in ln]
+        clip = "\n".join(lines).strip()
+        if not clip:
+            return f"Clipboard trên điện thoại {dev} hiện đang trống."
+        return f"Nội dung clipboard trên {dev}: {clip[:300]}"
+
+    if action == "wifi_info":
+        rc, out = runner(["termux-wifi-connectioninfo"], timeout=4)
+        if rc != 0:
+            return f"Không đọc được thông tin Wi-Fi điện thoại: {out}"
+        try:
+            d = parse_termux_json(out)
+            ssid = d.get("ssid") or "chưa kết nối"
+            ip = d.get("ip") or get_local_ip()
+            spd = d.get("link_speed_mbps", -1)
+            spd_str = f", tốc độ {spd} Mbps" if isinstance(spd, (int, float)) and spd > 0 else ""
+            return f"Wi-Fi {dev}: SSID {ssid}, IP {ip}{spd_str}."
+        except Exception:
+            return f"Wi-Fi {dev}: IP {get_local_ip()}."
+
+    if action == "open_url":
+        if not url or not url.startswith(("http://", "https://")):
+            return "Thiếu đường link hợp lệ (http:// hoặc https://) để mở trên điện thoại."
+        rc, out = runner(["termux-open-url", url], timeout=4)
+        if rc != 0:
+            return f"Không mở được link trên điện thoại: {out}"
+        return f"Đã mở link trên điện thoại {dev}."
+
+    if action == "open_app":
+        app_key = (target or text).strip().lower()
+        if not app_key:
+            return "Chưa nói tên ứng dụng cần mở (VD: youtube, zalo, facebook, messenger, tiktok, maps, chrome, spotify, gmail, telegram, shopee, grab, camera, settings)."
+        return _open_android_app(app_key, dev, runner=runner)
+
+    return (
+        "Hành động phone_utility không hợp lệ. Hỗ trợ: device_health, silent_mode, brightness, "
+        "open_app, open_url, read_clipboard, copy_clipboard, wifi_info, send_notification, toast, vibrate."
+    )
+
+
+_PKG_CACHE: tuple[float, list[str]] = (0.0, [])
+
+# (aliases, display_label, package_match_rules, exclude_substrs, fallback_url)
+_APP_CATALOG: list[tuple[tuple[str, ...], str, list[str], list[str], str | None]] = [
+    (("youtube music", "yt music"), "YouTube Music", ["youtube.music"], [], "https://music.youtube.com"),
+    (("youtube", "ytb"), "YouTube", ["com.google.android.youtube", "android.youtube", "youtube"], ["music"], "https://www.youtube.com"),
+    (("zalopay", "zalo pay"), "ZaloPay", ["zalopay"], [], None),
+    (("zalo",), "Zalo", ["com.zing.zalo"], ["zalopay"], "https://zalo.me"),
+    (("messenger",), "Messenger", ["com.facebook.orca"], [], "https://m.me"),
+    (("facebook", "fb"), "Facebook", ["com.facebook.katana", "com.facebook.lite"], [], "https://www.facebook.com"),
+    (("tiktok",), "TikTok", ["com.ss.android.ugc.trill", "com.zhiliaoapp.musically"], [], "https://www.tiktok.com"),
+    (("google maps", "bản đồ", "maps"), "Google Maps", ["com.google.android.apps.maps"], [], "https://maps.google.com"),
+    (("chrome", "trình duyệt"), "Chrome", ["com.android.chrome"], [], "https://www.google.com"),
+    (("gmail", "email"), "Gmail", ["com.google.android.gm"], [], None),
+    (("telegram",), "Telegram", ["org.telegram.messenger", "telegram"], [], None),
+    (("spotify",), "Spotify", ["com.spotify.music"], [], "https://open.spotify.com"),
+    (("shopee",), "Shopee", ["com.shopee.vn", "shopee"], ["spx"], None),
+    (("grab",), "Grab", ["com.grabtaxi.passenger", "grab"], [], None),
+    (("camera", "máy ảnh"), "Camera", ["com.android.camera"], ["tools", "extensions"], None),
+]
+
+
+def _list_installed_packages(runner=run_termux_cmd) -> list[str]:
+    global _PKG_CACHE
+    now = time.time()
+    if runner is run_termux_cmd and _PKG_CACHE[1] and (now - _PKG_CACHE[0]) < 60.0:
+        return _PKG_CACHE[1]
+    rc, out = runner(["/system/bin/pm", "list", "packages", "--user", "0"], timeout=4)
+    if rc != 0 or not out:
+        return []
+    pkgs = [ln.split("package:", 1)[1].strip() for ln in out.splitlines() if ln.startswith("package:")]
+    if runner is run_termux_cmd and pkgs:
+        _PKG_CACHE = (now, pkgs)
+    return pkgs
+
+
+def _resolve_launcher_activity(pkg: str, runner=run_termux_cmd) -> str | None:
+    rc, out = runner(["/system/bin/cmd", "package", "resolve-activity", "--brief", "--user", "0", pkg], timeout=4)
+    if rc != 0 or not out or "No activity found" in out:
+        return None
+    for ln in reversed(out.splitlines()):
+        s = ln.strip()
+        if "/" in s and " " not in s:
+            return s
+    return None
+
+
+def _open_android_app(app_key: str, dev: str, runner=run_termux_cmd) -> str:
+    if any(k in app_key for k in ("settings", "cài đặt")):
+        rc, out = runner(["am", "start", "--user", "0", "-a", "android.settings.SETTINGS"], timeout=4)
+        if rc == 0 and "Error:" not in out and "Exception" not in out:
+            return f"Đã mở Cài đặt trên điện thoại {dev}."
+        return f"Không mở được Cài đặt trên điện thoại: {out}"
+
+    label = app_key.title()
+    match_rules: list[str] = []
+    excludes: list[str] = []
+    fallback_url: str | None = None
+
+    for aliases, disp, rules, excl, fb_url in _APP_CATALOG:
+        if any(a in app_key for a in aliases):
+            label, match_rules, excludes, fallback_url = disp, rules, excl, fb_url
+            break
+
+    pkgs = _list_installed_packages(runner=runner)
+    candidate_pkgs: list[str] = []
+
+    if match_rules:
+        for rule in match_rules:
+            for p in pkgs:
+                if rule in p.lower() and not any(ex in p.lower() for ex in excludes):
+                    if p not in candidate_pkgs:
+                        candidate_pkgs.append(p)
+        # If pm list didn't return anything (e.g. restricted env), still try exact dotted rules
+        if not candidate_pkgs:
+            candidate_pkgs = [r for r in match_rules if "." in r]
+    else:
+        token = _strip_vi_accents(app_key).replace(" ", "")
+        if len(token) >= 2:
+            for p in pkgs:
+                if token in p.lower():
+                    candidate_pkgs.append(p)
+
+    last_err = ""
+    for pkg in candidate_pkgs:
+        comp = _resolve_launcher_activity(pkg, runner=runner)
+        if comp:
+            rc, out = runner(["am", "start", "--user", "0", "-n", comp], timeout=4)
+            if rc == 0 and "Error:" not in out and "Exception" not in out:
+                return f"Đã mở {label} ({pkg}) trên điện thoại {dev}."
+            last_err = out
+
+    if fallback_url:
+        rc, out = runner(["am", "start", "--user", "0", "-a", "android.intent.action.VIEW", "-d", fallback_url], timeout=4)
+        if rc == 0 and "Error:" not in out and "Exception" not in out:
+            return f"Đã mở {label} trên điện thoại {dev}."
+        last_err = out
+
+    if not candidate_pkgs and not fallback_url:
+        return f"Không tìm thấy ứng dụng '{app_key}' trên điện thoại {dev}."
+    return f"Không mở được {label} trên điện thoại: {last_err}"
+
+
+def _strip_vi_accents(s: str) -> str:
+    import unicodedata
+    s = s.replace("đ", "d").replace("Đ", "D")
+    return "".join(c for c in unicodedata.normalize("NFD", s) if unicodedata.category(c) != "Mn").lower().strip()
+
+
+def _resolve_contact_number(query: str, runner=run_termux_cmd) -> tuple[str | None, str]:
+    """Resolve a phone number directly or search Android contacts by name (accent-insensitive)."""
+    raw = str(query or "").strip()
+    digits = "".join(ch for ch in raw if ch.isdigit() or ch == "+")
+    if len(digits) >= 7:
+        return digits, raw
+    rc, out = runner(["termux-contact-list"], timeout=6)
+    if rc != 0:
+        return None, f"Không đọc được danh bạ (cần cấp quyền Danh bạ cho Termux:API): {out}"
+    try:
+        contacts = parse_termux_json(out)
+        if not isinstance(contacts, list):
+            return None, "Danh bạ trống."
+        q_norm = _strip_vi_accents(raw)
+        for c in contacts:
+            cname = str(c.get("name") or "").strip()
+            cnum = str(c.get("number") or "").strip()
+            if cname and cnum and q_norm in _strip_vi_accents(cname):
+                return cnum, cname
+        return None, f"Không tìm thấy liên hệ '{raw}' trong danh bạ."
+    except Exception as exc:
+        return None, f"Lỗi đọc danh bạ: {exc}"
+
+
+def phone_comms(arguments: dict[str, Any], runner=run_termux_cmd) -> str:
+    """Phone communication controls: call_log, find_contact, call, sms_read, sms_send."""
+    dev = get_device_name()
+    action = str(arguments.get("action") or "").strip().lower()
+    target = str(arguments.get("target") or "").strip()
+    message = str(arguments.get("message") or "").strip()
+    try:
+        limit = max(1, min(10, int(arguments.get("limit") or 5)))
+    except Exception:
+        limit = 5
+
+    if action == "call_log":
+        rc, out = runner(["termux-call-log", "-l", str(limit)], timeout=6)
+        if rc != 0:
+            return f"Không đọc được nhật ký cuộc gọi (cần cấp quyền Call Log cho Termux:API): {out}"
+        try:
+            items = parse_termux_json(out)
+            if not isinstance(items, list) or not items:
+                return "Chưa có cuộc gọi gần đây nào."
+            type_vi = {"INCOMING": "Gọi đến", "OUTGOING": "Gọi đi", "MISSED": "Gọi nhỡ", "REJECTED": "Từ chối"}
+            lines = []
+            for it in items[:limit]:
+                who = str(it.get("name") or it.get("phone_number") or "Ẩn danh").strip()
+                tp = type_vi.get(str(it.get("type") or "").upper(), str(it.get("type") or ""))
+                dt = str(it.get("date") or "")[:16]
+                lines.append(f"{tp} {who} ({dt})")
+            return f"Cuộc gọi gần nhất trên {dev}: " + "; ".join(lines) + "."
+        except Exception as exc:
+            return f"Lỗi đọc cuộc gọi: {exc}"
+
+    if action == "find_contact":
+        if not target:
+            return "Chưa nói tên người cần tìm trong danh bạ."
+        num, info = _resolve_contact_number(target, runner=runner)
+        if not num:
+            return info
+        return f"Liên hệ {info}: số điện thoại {num}."
+
+    if action == "call":
+        if not target:
+            return "Chưa nói tên hoặc số điện thoại cần gọi."
+        num, info = _resolve_contact_number(target, runner=runner)
+        if not num:
+            return info
+        rc, out = runner(["termux-telephony-call", num], timeout=5)
+        if rc != 0:
+            return f"Không thực hiện được cuộc gọi (cần cấp quyền Điện thoại cho Termux:API): {out}"
+        return f"Đang gọi {info} ({num}) trên điện thoại {dev}."
+
+    if action == "sms_read":
+        rc, out = runner(["termux-sms-list", "-l", str(limit)], timeout=6)
+        if rc != 0:
+            return f"Không đọc được tin nhắn SMS (cần cấp quyền SMS cho Termux:API): {out}"
+        try:
+            items = parse_termux_json(out)
+            if not isinstance(items, list) or not items:
+                return "Không có tin nhắn SMS mới nào."
+            lines = []
+            for it in items[:limit]:
+                sender = str(it.get("sender") or it.get("number") or "Ẩn danh").strip()
+                body = str(it.get("body") or "").replace("\n", " ").strip()[:100]
+                lines.append(f"[{sender}] {body}")
+            return f"Tin nhắn SMS gần nhất trên {dev}: " + "; ".join(lines)
+        except Exception as exc:
+            return f"Lỗi đọc SMS: {exc}"
+
+    if action == "sms_send":
+        if not target or not message:
+            return "Cần nhập cả người nhận (tên/số điện thoại) và nội dung tin nhắn."
+        num, info = _resolve_contact_number(target, runner=runner)
+        if not num:
+            return info
+        rc, out = runner(["termux-sms-send", "-n", num, message[:300]], timeout=6)
+        if rc != 0:
+            return f"Không gửi được SMS (cần cấp quyền SMS cho Termux:API): {out}"
+        return f"Đã gửi tin nhắn SMS tới {info} ({num}): '{message[:80]}'."
+
+    return "Hành động phone_comms không hợp lệ. Hỗ trợ: call_log, find_contact, call, sms_read, sms_send."

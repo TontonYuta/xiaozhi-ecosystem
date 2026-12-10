@@ -862,6 +862,28 @@ def mutate_reminders(payload: dict) -> dict:
     return {"ok": False, "error": "action không hợp lệ"}
 
 
+def handle_phone_control(payload: dict) -> dict:
+    """Unified Phone Control endpoint for Companion App & voice commands."""
+    import phone_device
+
+    action = str(payload.get("action") or "").strip().lower()
+    if action == "torch":
+        msg = phone_device.phone_torch({"on": bool(payload.get("on", True))})
+    elif action == "find":
+        msg = phone_device.phone_find()
+    elif action == "battery":
+        msg = phone_device.phone_battery()
+    elif action == "notifications":
+        msg = phone_device.phone_notifications({"limit": int(payload.get("limit") or 5), "app": str(payload.get("app") or "")})
+    elif action == "volume":
+        msg = phone_device.phone_volume({"percent": int(payload.get("percent") or 70), "stream": str(payload.get("stream") or "music")})
+    elif action in ("call_log", "find_contact", "call", "sms_read", "sms_send"):
+        msg = phone_device.phone_comms(payload)
+    else:
+        msg = phone_device.phone_utility(payload)
+    return {"ok": True, "action": action, "message": msg}
+
+
 def handle_medical_qa(payload: dict) -> dict:
     """Medical Q&A endpoint for Companion App (strictly splits Internal DoAn2 vs Public Medical Web)."""
     mode = str(payload.get("mode") or "internal").strip().lower()
@@ -1858,7 +1880,7 @@ def trigger_restart_brain() -> None:
 
 
 UPDATE_APP_BASE_URL = (
-    "https://raw.githubusercontent.com/TontonYuta/xiaozhi-ecosystem/main/termux-brain"
+    "https://raw.githubusercontent.com/TontonYuta/xiaozhi-ecosystem/domee-nv3023/termux-brain"
 )
 UPDATE_APP_FILES = (
     "companion_ui.html",
@@ -1866,6 +1888,16 @@ UPDATE_APP_FILES = (
     "oled_proxy.py",
     "oled_local_worker.py",
     "reminder_tts.py",
+    "phone_device.py",
+    "map_navigator.py",
+    "ir_remote.py",
+    "smart_tv.py",
+    "smart_scenes.py",
+    "iot_hub.py",
+    "vision_eye.py",
+    "offline_brain.py",
+    "pc_portable.py",
+    "pc_portable.ps1",
     "music_server.py",
     "termux_bridge.py",
 )
@@ -2441,11 +2473,21 @@ class MusicHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/voice_command":
             body = self._read_json_body()
-            self._send_json(handle_voice_command(str(body.get("text", ""))), 200)
+            cmd_txt = str(body.get("text", ""))
+            import offline_brain
+            if offline_brain.should_use_offline():
+                self._send_json(offline_brain.handle_offline_command(cmd_txt, speak=bool(body.get("speak", False))), 200)
+                return
+            self._send_json(handle_voice_command(cmd_txt), 200)
             return
         if path == "/api/medical_qa":
             body = self._read_json_body()
             res = handle_medical_qa(body)
+            self._send_json(res, 200 if res.get("ok") else 400)
+            return
+        if path == "/api/phone_control":
+            body = self._read_json_body()
+            res = handle_phone_control(body)
             self._send_json(res, 200 if res.get("ok") else 400)
             return
         if path == "/api/clear_cache":
@@ -2537,6 +2579,87 @@ class MusicHandler(BaseHTTPRequestHandler):
             st, body = oled_proxy.proxy_pc_quick(self._read_json_body())
             self._send_json(body, st)
             return
+        if path == "/api/pc_register":
+            import oled_proxy
+            auth = self.headers.get("Authorization", "").strip()
+            tok = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+            if not oled_proxy.verify_pc_token(tok):
+                self._send_json({"ok": False, "error": "Unauthorized"}, 401)
+                return
+            info = self._read_json_body()
+            entry = oled_proxy.register_pc(info, client_ip=self.client_address[0])
+            self._send_json({"ok": True, "pc": entry, "pcs": oled_proxy.list_pcs()}, 200)
+            return
+        if path == "/api/pc_select":
+            import oled_proxy
+            body = self._read_json_body()
+            ok, msg = oled_proxy.select_pc(str(body.get("id") or body.get("pc_id") or ""))
+            self._send_json({"ok": ok, "message": msg, "pcs": oled_proxy.list_pcs()}, 200 if ok else 404)
+            return
+        if path == "/api/ir_control":
+            import ir_remote
+            res = ir_remote.ir_control(self._read_json_body())
+            self._send_json(res, 200 if res.get("ok") else 400)
+            return
+        if path == "/api/tv_control":
+            import smart_tv
+            res = smart_tv.tv_control(self._read_json_body())
+            self._send_json(res, 200 if res.get("ok") else 400)
+            return
+        if path == "/api/scene":
+            import smart_scenes
+            body = self._read_json_body()
+            act = str(body.get("action") or "scene").strip().lower()
+            if act == "sleep_timer":
+                res = smart_scenes.set_device_timer(str(body.get("device") or "tv"), int(body.get("minutes") or 30))
+            elif act == "cancel_timer":
+                res = smart_scenes.cancel_device_timer(str(body.get("timer_id") or "all"))
+            elif act in ("install_smarttube", "boost_tv"):
+                res = smart_scenes.upgrade_android_tv(act, tv_ip=str(body.get("tv_ip") or ""))
+            else:
+                res = smart_scenes.run_scene(str(body.get("scene") or body.get("name") or ""))
+            self._send_json(res, 200 if res.get("ok") else 400)
+            return
+        if path == "/api/iot_control":
+            import iot_hub
+            res = iot_hub.iot_control(self._read_json_body())
+            self._send_json(res, 200 if res.get("ok") else 400)
+            return
+        if path == "/api/vision/ask":
+            import vision_eye
+            body = self._read_json_body()
+            res = vision_eye.vision_see(body)
+            if body.get("speak") and res.get("ok") and res.get("message"):
+                try:
+                    import reminder_tts
+                    threading.Thread(target=reminder_tts.speak_on_robot, args=(res["message"][:500],), daemon=True).start()
+                except Exception:
+                    pass
+            self._send_json(res, 200 if res.get("captured") else 400)
+            return
+        if path == "/api/vision/config":
+            import vision_eye
+            body = self._read_json_body()
+            vision_eye.save_vision_config(body)
+            self._send_json({"ok": True, "status": vision_eye.get_vision_status(), "message": "Đã lưu cấu hình Mắt AI thành công!"}, 200)
+            return
+        if path == "/api/offline/config":
+            import offline_brain
+            body = self._read_json_body()
+            offline_brain.save_offline_config(body)
+            st = offline_brain.get_offline_status()
+            mode_vi = {"auto": "Tự động (Hybrid)", "online": "Chỉ Online", "offline": "Offline 100%"}.get(st["mode"], st["mode"])
+            self._send_json({"ok": True, "status": st, "message": f"Đã chuyển sang chế độ {mode_vi}."}, 200)
+            return
+        if path == "/api/offline/ask":
+            import offline_brain
+            body = self._read_json_body()
+            res = offline_brain.handle_offline_command(
+                str(body.get("text") or body.get("command") or ""),
+                speak=bool(body.get("speak", False)),
+            )
+            self._send_json(res, 200)
+            return
         if path == "/api/mcp_config":
             import mcp_config
             payload = self._read_json_body()
@@ -2613,6 +2736,94 @@ class MusicHandler(BaseHTTPRequestHandler):
         if path == "/api/pc_status":
             import oled_proxy
             self._send_json(oled_proxy.get_pc_status(), 200)
+            return
+
+        if path == "/api/ir_status":
+            import ir_remote
+            self._send_json(ir_remote.get_ir_status(), 200)
+            return
+
+        if path == "/api/tv_status":
+            import smart_tv
+            self._send_json(smart_tv.get_tv_status(), 200)
+            return
+
+        if path == "/api/device_timers":
+            import smart_scenes
+            self._send_json({"ok": True, "timers": smart_scenes.list_device_timers()}, 200)
+            return
+
+        if path == "/api/iot_status":
+            import iot_hub
+            self._send_json(iot_hub.get_iot_status(), 200)
+            return
+
+        if path == "/api/vision/status":
+            import vision_eye
+            self._send_json(vision_eye.get_vision_status(), 200)
+            return
+
+        if path == "/api/offline/status":
+            import offline_brain
+            self._send_json(offline_brain.get_offline_status(), 200)
+            return
+
+        if path == "/api/vision/last.jpg":
+            import vision_eye
+            if os.path.isfile(vision_eye.LAST_PHOTO_PATH):
+                with open(vision_eye.LAST_PHOTO_PATH, "rb") as f:
+                    jpg = f.read()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Content-Length", str(len(jpg)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(jpg)
+                return
+            self._send_json({"ok": False, "error": "Chưa có ảnh chụp nào"}, 404)
+            return
+
+        if path == "/api/pc_pair_info":
+            import oled_proxy
+            host_hdr = self.headers.get("Host", "").strip()
+            hub_url = f"http://{host_hdr}" if host_hdr else f"http://{get_local_ip()}:{PORT}"
+            tok = oled_proxy._load_token()
+            q_tok = urllib.parse.quote(tok, safe="")
+            self._send_json({
+                "ok": True,
+                "hub_url": hub_url,
+                "windows_cmd": f'irm "{hub_url}/pc_portable.ps1?token={q_tok}" | iex',
+                "unix_cmd": f'curl -sS "{hub_url}/pc_portable.py?token={q_tok}" | python3 - --hub "{hub_url}" --token "{tok}"',
+            }, 200)
+            return
+
+        if path in ("/pc_portable.py", "/pc_portable.ps1"):
+            import oled_proxy
+            qs = urllib.parse.parse_qs(parsed.query)
+            tok = (qs.get("token") or [""])[0].strip()
+            if not tok:
+                auth = self.headers.get("Authorization", "").strip()
+                tok = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+            if not oled_proxy.verify_pc_token(tok):
+                self._send_json({"ok": False, "error": "Unauthorized"}, 401)
+                return
+            fname = "pc_portable.py" if path == "/pc_portable.py" else "pc_portable.ps1"
+            fpath = os.path.join(BASE_DIR, fname)
+            if not os.path.isfile(fpath):
+                self._send_json({"ok": False, "error": "Not found"}, 404)
+                return
+            with open(fpath, "r", encoding="utf-8") as f:
+                content = f.read()
+            if fname == "pc_portable.ps1":
+                host_hdr = self.headers.get("Host", "").strip()
+                hub_url = f"http://{host_hdr}" if host_hdr else f"http://{get_local_ip()}:{PORT}"
+                content = content.replace("__HUB_URL__", hub_url).replace("__TOKEN__", tok)
+            raw = content.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
             return
 
         if path == "/api/mcp_config":
