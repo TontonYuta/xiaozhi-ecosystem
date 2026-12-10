@@ -665,6 +665,22 @@
   details.fold-card[open] > summary .fold-chev { transform: rotate(180deg); }
   details.fold-card .fold-body { padding: 0 14px 14px; border-top: 1px solid var(--border); padding-top: 10px; }
   body.robot-offline .robot-dep { opacity: .55; }
+  /* 1-tap horizontal robot switcher bar */
+  .quick-rb-bar {
+    display: flex; align-items: center; gap: 6px; padding: 6px 12px 4px;
+    overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch;
+  }
+  .quick-rb-bar::-webkit-scrollbar { display: none; }
+  .qrb-pill {
+    flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px;
+    padding: 6px 11px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    background: var(--surface2); color: var(--muted); border: 1px solid var(--border);
+    cursor: pointer; touch-action: manipulation; transition: background .15s, border-color .15s, color .15s;
+  }
+  .qrb-pill.active { background: rgba(14,165,233,.18); color: var(--text); border-color: rgba(14,165,233,.6); }
+  .qrb-dot { width: 7px; height: 7px; border-radius: 50%; background: #64748b; }
+  .qrb-pill.online .qrb-dot { background: #22c55e; }
+  .qrb-scan { margin-left: auto; background: transparent; color: var(--muted); }
 </style>
 </head>
 <body>
@@ -692,6 +708,10 @@
       <span class="state-badge" id="robot-state-badge">Đang quét</span>
     </div>
   </header>
+
+  <div class="quick-rb-bar" id="quick-robot-bar" aria-label="Chuyển nhanh Robot">
+    <button type="button" class="qrb-pill qrb-scan" onclick="rescanRobotsNow()">↻ Quét robot</button>
+  </div>
 
   <div class="rb-backdrop" id="rb-backdrop" onclick="closeRobotMenu()"></div>
   <div class="robot-menu" id="robot-menu" role="menu" aria-label="Chuyển đổi Robot">
@@ -3326,6 +3346,20 @@ function applySyncState(st){
   const eco = st.ecosystem || {};
   const ram = st.ram || {};
 
+  // 0) 1-Tap Horizontal Robot Switcher Bar
+  const qbar = $('quick-robot-bar');
+  if (qbar && Array.isArray(st.robots)) {
+    const list = st.robots;
+    if (list.length) {
+      qbar.innerHTML = list.map(rb => {
+        const cls = `qrb-pill${rb.active ? ' active' : ''}${rb.online ? ' online' : ''}`;
+        const shortName = String(rb.name || rb.ip || 'Robot').replace(/\s*\(\.\d+\)$/, '');
+        const bat = (rb.battery_supported && rb.battery_level !== null && rb.battery_level !== undefined) ? ` ${rb.battery_level}%` : '';
+        return `<button type="button" class="${cls}" onclick="quickSwitchRobot('${rb.ip}')"><span class="qrb-dot"></span>${shortName}${bat}</button>`;
+      }).join('') + `<button type="button" class="qrb-pill qrb-scan" onclick="rescanRobotsNow()" title="Quét lại robot">↻</button>`;
+    }
+  }
+
   // 1) Ecosystem 4-pill real-time strip + persistent Top Header live telemetry
   const pRob = $('sync-pill-robot');
   if (pRob) {
@@ -3390,7 +3424,7 @@ function applySyncState(st){
     if (vTitle) vTitle.textContent = 'Giọng Nhắc việc, Thông báo & AI Offline';
     if (vBan) {
       vBan.style.borderLeft = '3px solid #38bdf8';
-      vBan.innerHTML = `<b style="color:#38bdf8">● Hội thoại trực tiếp: Xiaozhi Cloud (xiaozhi.me)</b><br>Engine Mi 10S hiện tại: <b>${engLabel}</b>${v.local_server_online ? ' · PC Local đang chờ robot nối OTA' : ''}.`;
+      vBan.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px"><div><b style="color:#38bdf8">● Hội thoại trực tiếp: Xiaozhi Cloud</b><br>Engine Mi 10S: <b>${engLabel}</b>${v.local_server_online ? ' · PC Local sẵn sàng' : ''}.</div><a href="https://xiaozhi.me" target="_blank" rel="noopener" class="btn sm" style="text-decoration:none;white-space:nowrap">Mở xiaozhi.me ↗</a></div>`;
     }
   }
   if (vBadge && v.label) {
@@ -3406,6 +3440,18 @@ async function syncEcosystemState(){
     const r = await fetch('/api/sync_state', { cache: 'no-store' });
     if (r.ok) applySyncState(await r.json());
   } catch (_) {}
+}
+
+async function quickSwitchRobot(ip){
+  if (!ip) return;
+  try {
+    const d = await postJson('/api/robots', { action: 'select', ip });
+    if (d && d.ok) {
+      toast(d.message || `Đã chuyển sang ${ip}`);
+      await syncEcosystemState();
+      if (typeof pollStatus === 'function') pollStatus();
+    }
+  } catch (_) { toast('Lỗi chuyển robot'); }
 }
 
 async function rescanRobotsNow(){

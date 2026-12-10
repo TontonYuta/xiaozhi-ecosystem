@@ -403,11 +403,20 @@ def get_robot_stream_target(ip: str | None = None) -> tuple[str, int, int]:
 
 def list_robots() -> list[dict]:
     now = time.time()
+    try:
+        active_prefixes, _ = _get_local_lan_prefixes()
+    except Exception:
+        active_prefixes = []
     with _ROBOT_STATE_LOCK:
         active_ip = _LAST_ROBOT_IP
     with _ROBOTS_LOCK:
         items = []
         for ip, r in _ROBOTS.items():
+            online = (now - float(r.get("last_seen") or 0)) < 120.0
+            # Prune offline ghosts from previous hotspot subnets (e.g. 192.168.103.x, 192.168.236.x)
+            if active_prefixes and not online and ip != active_ip:
+                if not any(ip.startswith(p + ".") for p in active_prefixes):
+                    continue
             rtype = r.get("type", "unknown")
             sw, sh = _resolve_screen_dims(rtype, None, r)
             items.append({
@@ -420,7 +429,7 @@ def list_robots() -> list[dict]:
                 "battery_level": r.get("battery_level"),
                 "battery_charging": bool(r.get("battery_charging", False)),
                 "active": ip == active_ip,
-                "online": (now - float(r.get("last_seen") or 0)) < 120.0,
+                "online": online,
                 "last_seen": float(r.get("last_seen") or 0),
             })
     items.sort(key=lambda x: (0 if x["active"] else 1, 0 if x["online"] else 1, -x["last_seen"], x["ip"]))
@@ -2880,7 +2889,9 @@ class MusicHandler(BaseHTTPRequestHandler):
                 "playing": bool(rd.get("is_playing") or rd.get("playing", False)),
                 "count": r_cnt,
             }
-            self._send_json(sync_state.build_sync_state(robot_info=r_info), 200)
+            st = sync_state.build_sync_state(robot_info=r_info)
+            st["robots"] = list_robots()
+            self._send_json(st, 200)
             return
 
         if path == "/api/voice/config":
