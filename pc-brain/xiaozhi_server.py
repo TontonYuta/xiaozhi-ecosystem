@@ -11,9 +11,11 @@ Replaces Xiaozhi Cloud (`api.tenclass.net`) completely for Domee / Round LCD / O
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
 import json
 import os
+import re
 import socket
 import struct
 import threading
@@ -239,7 +241,7 @@ class _StreamingOpusVad:
             self.silence_frames += 1
 
         if self.speech_started and (
-            (self.speech_frames >= 3 and self.silence_frames >= 13)
+            (self.speech_frames >= 3 and self.silence_frames >= 8)
             or len(self.pcm_chunks) >= 200
         ):
             full_pcm = np.concatenate(self.pcm_chunks)
@@ -275,6 +277,176 @@ def decode_opus_packets_to_pcm16k(packets: list[bytes]) -> np.ndarray:
         except Exception:
             continue
     return np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.float32)
+
+
+class _StreamingOpusEncoder:
+    """Continuous 48kHz/any -> 24kHz mono 60ms Opus frame encoder with zero inter-chunk clicks."""
+
+    def __init__(self, target_sr: int = SERVER_SR, frame_ms: int = FRAME_MS) -> None:
+        self.target_sr = target_sr
+        self.step = target_sr * frame_ms // 1000
+        self._enc = av.CodecContext.create("opus", "w")
+        self._enc.sample_rate = target_sr
+        self._enc.layout = "mono"
+        self._enc.format = "s16"
+        self._enc.bit_rate = 32000
+        self._enc.options = {"frame_duration": str(frame_ms), "application": "voip"}
+        self._enc.open()
+        self._buf = np.zeros(0, dtype=np.int16)
+        self._pts = 0
+
+    def feed_float32(self, arr: np.ndarray, in_sr: int) -> list[bytes]:
+        if arr.size == 0:
+            return []
+        if in_sr == self.target_sr * 2 and arr.size >= 2:
+            # Exact 2:1 fast decimation (48kHz -> 24kHz) with 2-tap anti-alias average
+            n = (arr.size // 2) * 2
+            arr = 0.5 * (arr[:n:2] + arr[1:n:2])
+        elif in_sr != self.target_sr and arr.size > 1:
+            n_out = int(round(arr.size * self.target_sr / in_sr))
+            x_old = np.linspace(0.0, 1.0, arr.size, endpoint=False)
+            x_new = np.linspace(0.0, 1.0, n_out, endpoint=False)
+            arr = np.interp(x_new, x_old, arr).astype(np.float32)
+        pcm = np.clip(arr * 32767.0, -32768.0, 32767.0).astype(np.int16)
+        self._buf = np.concatenate([self._buf, pcm]) if self._buf.size else pcm
+        out: list[bytes] = []
+        while self._buf.size >= self.step:
+            chunk = self._buf[: self.step].reshape(1, -1)
+            self._buf = self._buf[self.step :]
+            af = av.AudioFrame.from_ndarray(chunk, format="s16", layout="mono")
+            af.sample_rate = self.target_sr
+            af.pts = self._pts
+            self._pts += self.step
+            for pkt in self._enc.encode(af):
+                out.append(bytes(pkt))
+        return out
+
+    def flush(self) -> list[bytes]:
+        out: list[bytes] = []
+        if self._buf.size > 0:
+            padded = np.pad(self._buf, (0, self.step - self._buf.size), mode="constant").reshape(1, -1)
+            self._buf = np.zeros(0, dtype=np.int16)
+            af = av.AudioFrame.from_ndarray(padded, format="s16", layout="mono")
+            af.sample_rate = self.target_sr
+            af.pts = self._pts
+            self._pts += self.step
+            for pkt in self._enc.encode(af):
+                out.append(bytes(pkt))
+        for pkt in self._enc.encode(None):
+            out.append(bytes(pkt))
+        return out
+
+
+def _normalize_pcm16k(pcm: np.ndarray) -> tuple[np.ndarray, float, float]:
+    rms = float(np.sqrt(np.mean(pcm * pcm))) if pcm.size else 0.0
+    peak = float(np.max(np.abs(pcm))) if pcm.size else 0.0
+    work = pcm
+    if 0.004 <= peak < 0.65:
+        gain = min(18.0, 0.75 / max(peak, 1e-6))
+        work = np.clip(pcm * gain, -1.0, 1.0).astype(np.float32)
+    return work, rms, peak
+
+
+def _pcm16k_to_wav_bytes(pcm: np.ndarray) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes((np.clip(pcm, -1.0, 1.0) * 32767.0).astype(np.int16).tobytes())
+    return buf.getvalue()
+
+
+_CLAUSE_SPLIT_RE = re.compile(r"([.!?\n]+|[,;:]\s+)")
+
+
+def _pop_ready_clauses(buf: str, *, flush: bool = False) -> tuple[list[str], str]:
+    clauses: list[str] = []
+    while True:
+        m = _CLAUSE_SPLIT_RE.search(buf)
+        if not m:
+            break
+        end = m.end()
+        piece = buf[:end].strip()
+        is_soft = m.group(1).strip() in (",", ";", ":")
+        if is_soft and len(piece) < 22:
+            # Look for next punctuation after this short comma
+            m2 = _CLAUSE_SPLIT_RE.search(buf, end)
+            if not m2:
+                break
+            end = m2.end()
+            piece = buf[:end].strip()
+        if piece:
+            clauses.append(piece)
+        buf = buf[end:].lstrip()
+    if flush and buf.strip():
+        clauses.append(buf.strip())
+        buf = ""
+    return clauses, buf
+
+
+def iter_gemini_native_audio_clauses(history: list[dict[str, str]], pcm16k: np.ndarray):
+    """Stream Vietnamese reply clauses directly from Gemini Native Audio-In SSE (zero local STT delay)."""
+    if not LLM_API_KEY:
+        return
+    wav_b64 = base64.b64encode(_pcm16k_to_wav_bytes(pcm16k)).decode("ascii")
+    contents: list[dict[str, Any]] = []
+    for h in history[-6:]:
+        role = "model" if h.get("role") == "assistant" else "user"
+        txt = str(h.get("content") or "").strip()
+        if txt:
+            contents.append({"role": role, "parts": [{"text": txt}]})
+    contents.append({
+        "role": "user",
+        "parts": [
+            {"inline_data": {"mime_type": "audio/wav", "data": wav_b64}},
+            {"text": "Nghe lời người dùng nói trong đoạn âm thanh trên và trả lời tự nhiên, ngắn gọn 1-2 câu bằng tiếng Việt. Nếu chỉ có tiếng ồn không rõ lời nói, chỉ trả về đúng: [SILENT]"},
+        ],
+    })
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{LLM_API_MODEL}:streamGenerateContent?alt=sse&key={LLM_API_KEY}"
+    payload = json.dumps({
+        "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+        "contents": contents,
+        "generationConfig": {"temperature": 0.4, "maxOutputTokens": 160},
+    }, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
+
+    buf = ""
+    checked_silent = False
+    with urllib.request.urlopen(req, timeout=20.0) as resp:
+        for raw_line in resp:
+            line = raw_line.decode("utf-8", errors="ignore").strip()
+            if not line.startswith("data:"):
+                continue
+            data_str = line[5:].strip()
+            if not data_str or data_str == "[DONE]":
+                continue
+            try:
+                obj = json.loads(data_str)
+            except json.JSONDecodeError:
+                continue
+            cands = obj.get("candidates") or []
+            if not cands:
+                continue
+            parts = ((cands[0].get("content") or {}).get("parts")) or []
+            delta = "".join(str(p.get("text") or "") for p in parts)
+            if not delta:
+                continue
+            buf += delta
+            if not checked_silent and len(buf.strip()) >= 4:
+                up = buf.strip().upper()
+                if up.startswith("[SILENT") or up == "SILENT":
+                    return
+                if not "[SILENT]".startswith(up):
+                    checked_silent = True
+            if checked_silent:
+                ready, buf = _pop_ready_clauses(buf, flush=False)
+                for c in ready:
+                    yield c
+    if buf.strip() and not buf.strip().upper().startswith("[SILENT"):
+        ready, _ = _pop_ready_clauses(buf, flush=True)
+        for c in ready:
+            yield c
 
 
 def encode_wav_to_opus_frames(wav_bytes: bytes, target_sr: int = SERVER_SR, frame_ms: int = FRAME_MS) -> list[bytes]:
@@ -509,42 +681,133 @@ async def handle_ws_client(ws: Any) -> None:
     async def process_utterance(pcm: np.ndarray) -> None:
         nonlocal listening
         t0 = time.perf_counter()
-        text = await asyncio.to_thread(transcribe_pcm16k, pcm)
-        if not text:
-            print(f"[Xiaozhi WS] Empty STT ({len(pcm)} samples), resuming listen.", flush=True)
+        if len(pcm) < 3200:
             vad.reset()
             listening = True
             return
-        print(f"[Xiaozhi STT] ({time.perf_counter()-t0:.2f}s) User: {text}", flush=True)
-        await send_json({"type": "stt", "text": text})
+        work, rms, peak = _normalize_pcm16k(pcm)
+        if peak < 0.004:
+            print(f"[Xiaozhi WS] Too quiet (rms={rms:.4f}, peak={peak:.4f}), resuming listen.", flush=True)
+            vad.reset()
+            listening = True
+            return
 
-        t1 = time.perf_counter()
-        reply = await asyncio.to_thread(query_ollama_llm, history, text)
-        history.append({"role": "user", "content": text})
-        history.append({"role": "assistant", "content": reply})
-        if len(history) > 12:
-            del history[:-12]
-        print(f"[Xiaozhi LLM] ({time.perf_counter()-t1:.2f}s) Bot: {reply}", flush=True)
-
-        t2 = time.perf_counter()
         with _STATE_LOCK:
             cur_voice = _ACTIVE_VOICE
-        ok, wav_or_err = await asyncio.to_thread(tts_engine.synthesize_vieneu_wav, reply, cur_voice)
-        if not ok or not isinstance(wav_or_err, (bytes, bytearray)):
-            print(f"[Xiaozhi TTS] Error: {wav_or_err}", flush=True)
-            return
-        opus_frames = await asyncio.to_thread(encode_wav_to_opus_frames, bytes(wav_or_err), SERVER_SR, FRAME_MS)
-        print(f"[Xiaozhi TTS] ({time.perf_counter()-t2:.2f}s) {cur_voice}: {len(opus_frames)} Opus frames", flush=True)
 
-        await send_json({"type": "tts", "state": "start"})
-        await send_json({"type": "tts", "state": "sentence_start", "text": reply})
+        loop = asyncio.get_running_loop()
+        q: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+        stop_ev = threading.Event()
+
+        def _producer() -> None:
+            full_reply_parts: list[str] = []
+            enc = _StreamingOpusEncoder(SERVER_SR, FRAME_MS)
+            used_cloud_audio = False
+            try:
+                clauses_iter: Any = None
+                if LLM_API_KEY:
+                    try:
+                        clauses_iter = iter_gemini_native_audio_clauses(list(history), work)
+                        used_cloud_audio = True
+                    except Exception as exc:
+                        print(f"[Xiaozhi Cloud Audio] Fallback to Whisper: {exc}", flush=True)
+                        used_cloud_audio = False
+
+                if used_cloud_audio and clauses_iter is not None:
+                    first_clause_logged = False
+                    for clause in clauses_iter:
+                        if stop_ev.is_set():
+                            return
+                        if not first_clause_logged:
+                            print(f"[Xiaozhi Gemini Audio] First clause in {time.perf_counter()-t0:.2f}s: {clause!r}", flush=True)
+                            first_clause_logged = True
+                        full_reply_parts.append(clause)
+                        loop.call_soon_threadsafe(q.put_nowait, ("clause", clause))
+                        for chunk_f32, sr in tts_engine.iter_vieneu_pcm_stream(clause, cur_voice):
+                            if stop_ev.is_set():
+                                return
+                            for pkt in enc.feed_float32(chunk_f32, sr):
+                                loop.call_soon_threadsafe(q.put_nowait, ("audio", pkt))
+                    for pkt in enc.flush():
+                        if stop_ev.is_set():
+                            return
+                        loop.call_soon_threadsafe(q.put_nowait, ("audio", pkt))
+                else:
+                    # Offline fallback: faster-whisper -> Ollama -> VieNeu stream
+                    text = transcribe_pcm16k(pcm)
+                    if not text or stop_ev.is_set():
+                        return
+                    print(f"[Xiaozhi STT] ({time.perf_counter()-t0:.2f}s) User: {text}", flush=True)
+                    loop.call_soon_threadsafe(q.put_nowait, ("stt", text))
+                    reply = query_ollama_llm(list(history), text)
+                    if not reply or stop_ev.is_set():
+                        return
+                    full_reply_parts.append(reply)
+                    loop.call_soon_threadsafe(q.put_nowait, ("clause", reply))
+                    for chunk_f32, sr in tts_engine.iter_vieneu_pcm_stream(reply, cur_voice):
+                        if stop_ev.is_set():
+                            return
+                        for pkt in enc.feed_float32(chunk_f32, sr):
+                            loop.call_soon_threadsafe(q.put_nowait, ("audio", pkt))
+                    for pkt in enc.flush():
+                        if stop_ev.is_set():
+                            return
+                        loop.call_soon_threadsafe(q.put_nowait, ("audio", pkt))
+            except Exception as exc:
+                print(f"[Xiaozhi Pipeline] Error: {exc}", flush=True)
+            finally:
+                loop.call_soon_threadsafe(q.put_nowait, ("done", " ".join(full_reply_parts).strip()))
+
+        prod_thread = threading.Thread(target=_producer, daemon=True)
+        prod_thread.start()
+
+        tts_started = False
+        frames_sent = 0
+        pending_clauses: list[str] = []
+        full_reply = ""
         try:
-            for idx, frame in enumerate(opus_frames):
-                await ws.send(pack_binary_audio(frame, version))
-                if idx >= 3:  # 180ms initial burst buffer, then pace at 55ms/frame
-                    await asyncio.sleep(0.055)
+            while True:
+                kind, val = await q.get()
+                if kind == "stt":
+                    await send_json({"type": "stt", "text": val})
+                elif kind == "clause":
+                    if tts_started:
+                        await send_json({"type": "tts", "state": "sentence_start", "text": val})
+                    else:
+                        pending_clauses.append(val)
+                elif kind == "audio":
+                    if not tts_started:
+                        tts_started = True
+                        ttfa = time.perf_counter() - t0
+                        print(f"[Xiaozhi TTFA] {ttfa:.2f}s ({cur_voice} streaming!)", flush=True)
+                        await send_json({"type": "tts", "state": "start"})
+                        for cl in pending_clauses:
+                            await send_json({"type": "tts", "state": "sentence_start", "text": cl})
+                        pending_clauses.clear()
+                    await ws.send(pack_binary_audio(val, version))
+                    frames_sent += 1
+                    if frames_sent > 3:
+                        await asyncio.sleep(0.055)
+                elif kind == "done":
+                    full_reply = str(val or "")
+                    break
+        except asyncio.CancelledError:
+            stop_ev.set()
+            raise
         finally:
-            await send_json({"type": "tts", "state": "stop"})
+            stop_ev.set()
+            if tts_started:
+                await send_json({"type": "tts", "state": "stop"})
+                print(f"[Xiaozhi Stream Done] {time.perf_counter()-t0:.2f}s total | {frames_sent} Opus frames | Bot: {full_reply}", flush=True)
+                if full_reply:
+                    history.append({"role": "user", "content": "(người dùng nói bằng giọng nói)"})
+                    history.append({"role": "assistant", "content": full_reply})
+                    if len(history) > 12:
+                        del history[:-12]
+            else:
+                print(f"[Xiaozhi WS] Silent/empty turn ({time.perf_counter()-t0:.2f}s), resuming listen.", flush=True)
+                vad.reset()
+                listening = True
 
     try:
         async for raw in ws:
@@ -639,7 +902,8 @@ async def run_server() -> None:
 
     start_ota_http_thread()
     threading.Thread(target=tts_engine.prewarm_vieneu, daemon=True).start()
-    threading.Thread(target=_get_whisper, daemon=True).start()
+    if not LLM_API_KEY:
+        threading.Thread(target=_get_whisper, daemon=True).start()
 
     async def handle_ota(request: web.Request) -> web.Response:
         if request.method == "POST":

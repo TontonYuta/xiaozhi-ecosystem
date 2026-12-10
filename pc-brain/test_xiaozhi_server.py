@@ -59,3 +59,19 @@ def test_streaming_opus_vad_triggers_on_speech_then_silence():
             break
     assert triggered_pcm is not None
     assert len(triggered_pcm) >= 8000
+
+
+def test_streaming_opus_encoder_and_clause_splitter():
+    clauses, rem = xs._pop_ready_clauses("Chào bạn, tôi khỏe lắm! Hôm nay bạn thế nào", flush=False)
+    assert clauses == ["Chào bạn, tôi khỏe lắm!"]
+    assert rem == "Hôm nay bạn thế nào"
+    clauses2, rem2 = xs._pop_ready_clauses(rem, flush=True)
+    assert clauses2 == ["Hôm nay bạn thế nào"]
+    assert rem2 == ""
+
+    enc = xs._StreamingOpusEncoder(target_sr=24000, frame_ms=60)
+    # 0.32s @ 48kHz (same shape as VieNeu infer_stream chunk)
+    t = np.linspace(0.0, 0.32, 15360, endpoint=False)
+    chunk = (np.sin(2 * np.pi * 440.0 * t) * 0.5).astype(np.float32)
+    pkts = enc.feed_float32(chunk, 48000) + enc.flush()
+    assert len(pkts) >= 5
