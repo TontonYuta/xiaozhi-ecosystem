@@ -711,7 +711,7 @@ def phone_play_song(song: str) -> dict:
             if not pending:
                 return
             dl = subprocess.Popen(
-                ["yt-dlp", "--no-playlist", "--js-runtimes", "node", "-q", "-f", "bestaudio/best", "-o", "-", pending["video_url"]],
+                ["yt-dlp", "--no-playlist", "-q", "-f", "ba/b", "-o", "-", pending["video_url"]],
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             )
             mpv = subprocess.Popen(["mpv", "--no-video", "--really-quiet", "-"], stdin=dl.stdout)
@@ -1402,7 +1402,7 @@ def search_youtube(query: str, limit: int = 5) -> list[dict]:
 
 
 def _extract_direct_audio_url(video_url: str) -> str:
-    """Fast in-process audio stream URL extraction using Android/iOS YouTube client (no node JS overhead)."""
+    """Fast in-process audio stream URL extraction (default client, no broken android/ios SABR)."""
     if yt_dlp is None:
         return ""
     try:
@@ -1410,8 +1410,7 @@ def _extract_direct_audio_url(video_url: str) -> str:
             "quiet": True,
             "no_warnings": True,
             "noplaylist": True,
-            "format": "bestaudio/best",
-            "extractor_args": {"youtube": {"player_client": ["android", "ios"]}},
+            "format": "ba/b",
         }
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(video_url, download=False)
@@ -1472,10 +1471,14 @@ def play_exact_item(payload: dict) -> tuple[int, dict]:
     if url:
         with _STATE_LOCK:
             _PENDING[vid] = {"video_url": url, "meta": meta, "ts": time.time()}
-    else:
+    elif re.fullmatch(r"[A-Za-z0-9_-]{11}", vid):
         url = f"https://www.youtube.com/watch?v={vid}"
         with _STATE_LOCK:
             _PENDING.setdefault(vid, {"video_url": url, "meta": meta, "ts": time.time()})
+    else:
+        url = f"ytsearch1:{title}"
+        with _STATE_LOCK:
+            _PENDING[vid] = {"video_url": url, "meta": meta, "ts": time.time()}
 
     # Pre-resolve direct audio CDN URL in background while command travels to robot
     mp3_path = os.path.join(CACHE_DIR, f"{vid}.mp3")
@@ -2357,16 +2360,14 @@ class MusicHandler(BaseHTTPRequestHandler):
                     pass
                 ff_proc = None
 
-        # Safe fallback: yt-dlp --js-runtimes node | ffmpeg
+        # Safe fallback: yt-dlp | ffmpeg
         if not first_chunk:
             dl_cmd = [
                 "yt-dlp",
                 "--no-playlist",
-                "--js-runtimes",
-                "node",
                 "-q",
                 "-f",
-                "bestaudio/best",
+                "ba/b",
                 "-o",
                 "-",
                 video_url,

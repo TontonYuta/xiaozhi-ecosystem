@@ -160,11 +160,15 @@ void MachTimOledDisplay::SetupOttoFace() {
 
     CreateEyeCanvas();
 
-    lv_obj_t* oled_name_lbl = lv_label_create(eye_container_);
-    lv_label_set_text(oled_name_lbl, "JARVIS");
-    lv_obj_set_style_text_color(oled_name_lbl, lv_color_black(), 0);
-    lv_obj_set_style_text_font(oled_name_lbl, &lv_font_montserrat_14, 0);
-    lv_obj_align(oled_name_lbl, LV_ALIGN_BOTTOM_MID, 0, 0);
+    if (container_ != nullptr) {
+        lv_obj_t* top_bar = lv_obj_get_child(container_, 0);
+        if (top_bar != nullptr) {
+            lv_obj_t* mimi_lbl = lv_label_create(top_bar);
+            lv_label_set_text(mimi_lbl, "Mimi");
+            lv_obj_set_style_text_color(mimi_lbl, lv_color_black(), 0);
+            lv_obj_set_style_pad_right(mimi_lbl, 2, 0);
+        }
+    }
 
     blink_timer_ = lv_timer_create(
         [](lv_timer_t* timer) {
