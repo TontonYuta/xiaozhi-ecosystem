@@ -189,7 +189,7 @@ def _robot_request(
     """Per-IP serialized short-lived HTTP client for ESP32-S3 (never holds idle httpd sockets open)."""
     headers = {"Connection": "close"}
     if body_bytes is not None:
-        headers["Content-Type"] = "application/json"
+        headers["Content-Type"] = "application/octet-stream" if path.startswith("/api/watchface_pack") else "application/json"
         headers["Content-Length"] = str(len(body_bytes))
 
     if retries is None:
@@ -751,7 +751,7 @@ def proxy_robot_control(payload: dict, *, keep_playlist: bool = False) -> tuple[
                     "h": int(wf_meta.get("h") or 140),
                     "accent": str(wf_meta.get("accent") or "F97316"),
                 })
-                st, txt = _robot_request(_LAST_ROBOT_IP, "POST", f"/api/watchface_pack?{q}", wf_blob, timeout=15.0)
+                st, txt = _robot_request(_LAST_ROBOT_IP, "POST", f"/api/watchface_pack?{q}", wf_blob, timeout=15.0, retries=1)
                 body = json.loads(txt) if txt else {}
                 body.setdefault("ok", bool(body.get("success", st == 200)))
                 _ROBOT_CACHE_TS = 0.0
