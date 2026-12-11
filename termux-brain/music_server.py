@@ -1423,11 +1423,20 @@ def _extract_direct_audio_url(video_url: str) -> str:
 
 
 def play_exact_item(payload: dict) -> tuple[int, dict]:
-    vid = _safe_id(str(payload.get("id") or ""), str(payload.get("title") or "song"))
+    raw_id = str(payload.get("id") or "").strip()
+    if raw_id.startswith("vid:"):
+        raw_id = raw_id[4:]
+    if raw_id.endswith(".mp3"):
+        raw_id = raw_id[:-4]
+    url = str(payload.get("url") or "").strip()
+    if not raw_id and url:
+        m_yt = re.search(r"(?:v=|youtu\.be/)([A-Za-z0-9_-]{11})", url)
+        if m_yt:
+            raw_id = m_yt.group(1)
+    vid = _safe_id(raw_id, str(payload.get("title") or url or "song"))
     title = str(payload.get("title") or vid).strip()
     artist = str(payload.get("artist") or "YouTube").strip()
     duration = int(payload.get("duration") or 0)
-    url = str(payload.get("url") or "").strip()
     target = str(payload.get("target") or "robot").strip().lower()
 
     # Stop any active map/video before starting robot music so LCD MusicVisualizer never skips/blanks
