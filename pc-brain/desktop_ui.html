@@ -2047,16 +2047,15 @@
     naruto: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 12c1.2 0 2-1 2-2a2 2 0 0 0-4 0c0 2.2 1.8 4 4 4a4 4 0 0 0 4-4"/><path d="M12 3l2 3h-4l2-3z"/></svg>'
   };
 
-  const WATCH_FACES_ROUND = [
+  const BASE_WATCH_FACES_ROUND = [
     { id: 'bot', label: 'Live Bot', icon: WF_ICONS.bot },
     { id: 'braun', label: 'Braun Classic', icon: WF_ICONS.braun },
     { id: 'chrono', label: 'Chrono Ring', icon: WF_ICONS.chrono },
     { id: 'swiss', label: 'Swiss Digital', icon: WF_ICONS.swiss },
     { id: 'orbit', label: 'Orbit Solar', icon: WF_ICONS.orbit },
-    { id: 'retro', label: 'Retro Matrix', icon: WF_ICONS.retro },
-    { id: 'naruto', label: 'Naruto Anime', icon: WF_ICONS.naruto },
-    { id: 'sasuke', label: 'Sasuke Anime', icon: WF_ICONS.naruto }
+    { id: 'retro', label: 'Retro Matrix', icon: WF_ICONS.retro }
   ];
+  let DYNAMIC_WATCH_FACES_ROUND = [];
 
   const WATCH_FACES_WIDE = [
     { id: 'face', label: 'Mặt cảm xúc', icon: WF_ICONS.bot },
@@ -2177,7 +2176,7 @@
   }
 
   function getWatchFaceList(profile) {
-    if (profile === 'round') return WATCH_FACES_ROUND;
+    if (profile === 'round') return BASE_WATCH_FACES_ROUND.concat(DYNAMIC_WATCH_FACES_ROUND);
     if (profile === 'wide') return WATCH_FACES_WIDE;
     return [];
   }
@@ -2666,6 +2665,15 @@
         state.termuxUrl = cfg.termux_url || '';
         $('termux-url-btn').textContent = state.termuxUrl.replace(/^https?:\/\//, '') || 'Chưa cấu hình';
         $('termux-url-input').value = state.termuxUrl;
+        if (state.termuxUrl) {
+          fetch(state.termuxUrl.replace(/\/$/, '') + '/api/watchfaces').then(r => r.json()).then(d => {
+            if (d && Array.isArray(d.items)) {
+              DYNAMIC_WATCH_FACES_ROUND = d.items.map(it => ({ id: it.id, label: it.label || it.id, icon: WF_ICONS.naruto }));
+              state.lastWfProfile = '';
+              renderAll();
+            }
+          }).catch(() => {});
+        }
         if (cfg.pc_name) $('sidebar-pc-name').textContent = cfg.pc_name;
       }
     } catch (_) {}

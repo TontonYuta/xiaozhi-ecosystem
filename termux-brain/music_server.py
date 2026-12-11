@@ -68,6 +68,7 @@ _LAST_ROBOT_IP = ""
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 UI_HTML_PATH = os.path.join(BASE_DIR, "companion_ui.html")
+WATCHFACES_DIR = os.path.join(BASE_DIR, "watchfaces")
 NOTES_PATH = os.path.join(BASE_DIR, "notes.json")
 FAVORITES_PATH = os.path.join(CACHE_DIR, "favorites.json")
 LAST_ROBOT_IP_PATH = os.path.join(CACHE_DIR, "last_robot_ip.txt")
@@ -733,6 +734,29 @@ def proxy_robot_control(payload: dict, *, keep_playlist: bool = False) -> tuple[
         _prepare_robot_transition(mode, _LAST_ROBOT_IP, keep_playlist=keep_playlist)
     elif act in ("set_clock_style", "set_display_mode"):
         _prepare_robot_transition("watch_face", _LAST_ROBOT_IP)
+        if act == "set_clock_style":
+            wf_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(norm_payload.get("style") or "").strip().lower())
+            wf_meta_path = os.path.join(WATCHFACES_DIR, f"{wf_id}.json")
+            wf_bin_path = os.path.join(WATCHFACES_DIR, f"{wf_id}.bin")
+            if wf_id and os.path.isfile(wf_meta_path) and os.path.isfile(wf_bin_path):
+                try:
+                    with open(wf_meta_path, encoding="utf-8") as f:
+                        wf_meta = json.load(f)
+                    with open(wf_bin_path, "rb") as f:
+                        wf_blob = f.read()
+                    q = urllib.parse.urlencode({
+                        "name": wf_id,
+                        "w": int(wf_meta.get("w") or 102),
+                        "h": int(wf_meta.get("h") or 140),
+                        "accent": str(wf_meta.get("accent") or "F97316"),
+                    })
+                    st, txt = _robot_request(_LAST_ROBOT_IP, "POST", f"/api/watchface_pack?{q}", wf_blob, timeout=8.0)
+                    body = json.loads(txt) if txt else {}
+                    body.setdefault("ok", bool(body.get("success", st == 200)))
+                    _ROBOT_CACHE_TS = 0.0
+                    return st, body
+                except Exception as exc:
+                    return 502, {"ok": False, "error": f"Không đẩy được mặt đồng hồ {wf_id} ({_LAST_ROBOT_IP}): {exc}"}
     try:
         raw = json.dumps(norm_payload, ensure_ascii=False).encode("utf-8")
         status, text = _robot_request(_LAST_ROBOT_IP, "POST", "/api/control", raw, timeout=4.0)
@@ -3118,6 +3142,30 @@ class MusicHandler(BaseHTTPRequestHandler):
             st = ram_optimizer.get_ram_status()
             st["eco_mode"] = os.path.exists(os.path.join(BASE_DIR, ".eco_mode"))
             self._send_json(st, 200)
+            return
+
+        if path == "/api/watchfaces":
+            items = []
+            if os.path.isdir(WATCHFACES_DIR):
+                for fn in sorted(os.listdir(WATCHFACES_DIR)):
+                    if not fn.endswith(".json"):
+                        continue
+                    cid = fn[:-5]
+                    if not os.path.isfile(os.path.join(WATCHFACES_DIR, f"{cid}.bin")):
+                        continue
+                    try:
+                        with open(os.path.join(WATCHFACES_DIR, fn), encoding="utf-8") as f:
+                            meta = json.load(f)
+                        items.append({
+                            "id": str(meta.get("id") or cid),
+                            "label": str(meta.get("label") or cid.title()),
+                            "accent": str(meta.get("accent") or "F97316"),
+                            "w": int(meta.get("w") or 102),
+                            "h": int(meta.get("h") or 140),
+                        })
+                    except Exception:
+                        pass
+            self._send_json({"ok": True, "items": items}, 200)
             return
 
         if path == "/api/sync_state":
