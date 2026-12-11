@@ -227,8 +227,12 @@ void McpServer::AddCommonTools() {
     if (common_display) {
         AddTool("self.display.set_watch_face",
             "Đổi mặt đồng hồ hoặc quay về mặt robot (Set watch face / clock style). "
-            "Valid style: 'off' (mặt robot / tắt đồng hồ), 'digital' (đồng hồ số), 'analog' (đồng hồ kim), "
-            "'desk' (để bàn), 'minimal' (tối giản), 'radar' (đồng hồ radar), 'astro' (phi hành gia).",
+            "Valid style: 'bot' / '0' / 'off' (mặt robot sống động), "
+            "'braun' / '1' / 'analog' (đồng hồ kim Braun), "
+            "'chrono' / '2' / 'digital' (vòng chrono), "
+            "'swiss' / '3' / 'minimal' (tối giản Thụy Sĩ), "
+            "'orbit' / '4' / 'astro' (quỹ đạo mặt trời), "
+            "'retro' / '5' / 'desk' / 'radar' (màn hình retro).",
             PropertyList({
                 Property("style", kPropertyTypeString)
             }),

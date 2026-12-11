@@ -1521,6 +1521,8 @@ esp_err_t OtaServer::HandleApiStatusGet(httpd_req_t* req) {
   cJSON_AddStringToObject(root, "display_mode", display ? display->GetDisplayMode() : "");
   cJSON_AddStringToObject(root, "clock_style", display ? display->GetClockStyle() : "");
   cJSON_AddStringToObject(root, "screen_type", (display && display->width() >= 200) ? "lcd" : "oled");
+  cJSON_AddNumberToObject(root, "screen_width", display ? display->width() : 0);
+  cJSON_AddNumberToObject(root, "screen_height", display ? display->height() : 0);
   auto* bl = board.GetBacklight();
   int brightness_val = bl ? static_cast<int>(bl->brightness()) : (display ? display->GetBrightness() : 80);
   cJSON_AddNumberToObject(root, "brightness", brightness_val);
@@ -1585,14 +1587,22 @@ esp_err_t OtaServer::HandleApiControlPost(httpd_req_t* req) {
       std::string artist;
     };
     auto* args = new MusicArgs{song, artist};
-    if (xTaskCreate(
+    if (xTaskCreateWithCaps(
+            [](void* p) {
+              auto* a = static_cast<MusicArgs*>(p);
+              Application::GetInstance().PlayMusic(a->song, a->artist);
+              delete a;
+              vTaskDeleteWithCaps(nullptr);
+            },
+            "web_music", 8192, args, 5, nullptr, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS &&
+        xTaskCreate(
             [](void* p) {
               auto* a = static_cast<MusicArgs*>(p);
               Application::GetInstance().PlayMusic(a->song, a->artist);
               delete a;
               vTaskDelete(nullptr);
             },
-            "web_music", 8192, args, 5, nullptr) != pdPASS) {
+            "web_music", 6144, args, 5, nullptr) != pdPASS) {
       delete args;
       httpd_resp_sendstr(req, "{\"success\":false,\"message\":\"Không tạo được tác vụ phát nhạc\"}");
       return ESP_OK;
@@ -1691,13 +1701,14 @@ esp_err_t OtaServer::HandleApiControlPost(httpd_req_t* req) {
     cJSON_Delete(root);
     auto* display = Board::GetInstance().GetDisplay();
     if (!display || !display->SetClockStyle(style.c_str())) {
-      httpd_resp_sendstr(req, "{\"success\":false,\"message\":\"Mẫu đồng hồ không hợp lệ (digital, minimal, analog, desk)\"}");
+      httpd_resp_sendstr(req, "{\"success\":false,\"message\":\"Mẫu đồng hồ không hợp lệ (bot, braun, chrono, swiss, orbit, retro, 0-5)\"}");
       return ESP_OK;
     }
     const char* applied = display->GetClockStyle();
+    const char* mode = display->GetDisplayMode();
     char resp[160];
-    snprintf(resp, sizeof(resp), "{\"success\":true,\"display_mode\":\"clock\",\"clock_style\":\"%s\",\"message\":\"Mặt đồng hồ: %s\"}",
-             applied, applied);
+    snprintf(resp, sizeof(resp), "{\"success\":true,\"display_mode\":\"%s\",\"clock_style\":\"%s\",\"message\":\"Mặt đồng hồ: %s\"}",
+             mode ? mode : "clock", applied ? applied : "", applied ? applied : "");
     httpd_resp_sendstr(req, resp);
     return ESP_OK;
   }
@@ -1741,6 +1752,22 @@ esp_err_t OtaServer::HandleApiControlPost(httpd_req_t* req) {
     snprintf(resp, sizeof(resp), "{\"success\":true,\"led_enabled\":%s,\"message\":\"Đèn RGB: %s\"}",
              enabled ? "true" : "false", enabled ? "BẬT" : "TẮT");
     httpd_resp_sendstr(req, resp);
+    return ESP_OK;
+  }
+
+  if (action == "set_ota_url") {
+    cJSON* j_url = cJSON_GetObjectItem(root, "url");
+    std::string url = cJSON_IsString(j_url) ? j_url->valuestring : "";
+    cJSON_Delete(root);
+    Settings wifi_settings("wifi", true);
+    if (url.empty()) {
+      wifi_settings.EraseKey("ota_url");
+      httpd_resp_sendstr(req, "{\"success\":true,\"ota_url\":\"\",\"message\":\"Đã chuyển về Xiaozhi Cloud mặc định, đang khởi động lại...\"}");
+    } else {
+      wifi_settings.SetString("ota_url", url);
+      httpd_resp_sendstr(req, "{\"success\":true,\"message\":\"Đã chuyển sang Server giọng Hải Đăng cục bộ, đang khởi động lại...\"}");
+    }
+    ScheduleDelayedReboot(1200);
     return ESP_OK;
   }
 
