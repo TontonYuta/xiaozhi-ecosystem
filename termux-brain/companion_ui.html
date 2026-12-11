@@ -1395,6 +1395,7 @@ async function searchMusic() {
         </div>
         <div class="item-acts">
           <button type="button" class="btn sm primary" data-mus-idx="${idx}">Phát</button>
+          <button type="button" class="btn sm ghost" data-dl-idx="${idx}">Lưu kho</button>
         </div>
       </div>`;
     }).join('');
@@ -1402,6 +1403,12 @@ async function searchMusic() {
       btn.addEventListener('click', () => {
         const it = lastMusicSearchItems[Number(btn.dataset.musIdx)];
         if (it) playSpecificItem(it);
+      });
+    });
+    $('search-results').querySelectorAll('[data-dl-idx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const it = lastMusicSearchItems[Number(btn.dataset.dlIdx)];
+        if (it) saveSongToLibrary(it, btn);
       });
     });
   } catch (_) {
@@ -1419,6 +1426,23 @@ async function playSearch() {
     toast('Đang phát trên Điện thoại...');
     const d = await postJson('/api/phone_play', { song: q });
     toast(d.message || (d.ok ? 'Đang phát trên điện thoại' : 'Lỗi phát nhạc'));
+  }
+}
+
+async function saveSongToLibrary(it, btn) {
+  if (btn) { btn.disabled = true; btn.textContent = 'Đang lưu...'; }
+  try {
+    const id = String(it.id || '');
+    const url = String(it.url || (id ? ('https://www.youtube.com/watch?v=' + id) : ''));
+    const title = String(it.title || it.name || '');
+    const artist = String(it.artist || it.channel || 'YouTube');
+    const d = await postJson('/api/library/download', { id, url, title, artist, duration: it.duration || 0 });
+    toast(d.message || d.error || 'Đang tải vào kho...');
+    if (btn) btn.textContent = d.already_cached ? 'Đã có' : 'Đã gửi';
+    setTimeout(refreshStatus, 5000);
+  } catch (_) {
+    toast('Lỗi lưu bài hát');
+    if (btn) { btn.disabled = false; btn.textContent = 'Lưu kho'; }
   }
 }
 

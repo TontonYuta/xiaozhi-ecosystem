@@ -51,6 +51,7 @@ QUERY_INDEX_PATH = os.path.join(CACHE_DIR, "query_index.json")
 
 _STATE_LOCK = threading.Lock()
 _MEDIA_TRANSITION_LOCK = threading.Lock()
+_DOWNLOADING_IDS: set[str] = set()
 _PENDING: dict[str, dict] = {}
 _QUERY_INDEX: dict[str, str] = {}
 _START_TIME = time.time()
@@ -136,6 +137,7 @@ _ROBOT_LOCKS_GUARD = threading.Lock()
 _ROBOT_IP_LOCKS: dict[str, threading.Lock] = {}
 _ROBOT_STATE_LOCK = threading.Lock()
 _MEDIA_TRANSITION_LOCK = threading.Lock()
+_DOWNLOADING_IDS: set[str] = set()
 _ROBOT_EPOCH: int = 0
 _ROBOT_CONN: http.client.HTTPConnection | None = None
 _ROBOT_CONN_IP: str = ""
@@ -1711,6 +1713,124 @@ def control_playlist(payload: dict) -> dict:
     return {"ok": False, "error": "action không hợp lệ"}
 
 
+def download_to_library(payload: dict) -> tuple[int, dict]:
+    """Download & transcode a YouTube track into Mi 10S music_cache in background (zero robot impact)."""
+    raw_id = str(payload.get("id") or "").strip()
+    if raw_id.startswith("vid:"):
+        raw_id = raw_id[4:]
+    if raw_id.endswith(".mp3"):
+        raw_id = raw_id[:-4]
+    url = str(payload.get("url") or "").strip()
+    if not raw_id and url:
+        m_yt = re.search(r"(?:v=|youtu\.be/)([A-Za-z0-9_-]{11})", url)
+        if m_yt:
+            raw_id = m_yt.group(1)
+    vid = _safe_id(raw_id, str(payload.get("title") or url or "song"))
+    title = str(payload.get("title") or vid).strip()
+    artist = str(payload.get("artist") or "YouTube").strip()
+    duration = int(payload.get("duration") or 0)
+
+    if not url:
+        if re.fullmatch(r"[A-Za-z0-9_-]{11}", vid):
+            url = f"https://www.youtube.com/watch?v={vid}"
+        else:
+            url = f"ytsearch1:{title}"
+
+    mp3_path = os.path.join(CACHE_DIR, f"{vid}.mp3")
+    meta_path = os.path.join(CACHE_DIR, f"{vid}.json")
+    if os.path.isfile(mp3_path) and os.path.getsize(mp3_path) > 4096:
+        return 200, {
+            "ok": True,
+            "already_cached": True,
+            "id": vid,
+            "message": f"Bài '{title}' đã có sẵn trong kho nhạc.",
+        }
+
+    with _STATE_LOCK:
+        if vid in _DOWNLOADING_IDS:
+            return 200, {
+                "ok": True,
+                "downloading": True,
+                "id": vid,
+                "message": f"Đang tải '{title}' vào kho rồi...",
+            }
+        _DOWNLOADING_IDS.add(vid)
+
+    meta = {
+        "title": title,
+        "artist": artist,
+        "duration": duration,
+        "audio_url": f"/stream/{vid}.mp3",
+    }
+
+    def _bg_download() -> None:
+        tmp_path = f"{mp3_path}.dl.{threading.get_ident()}.tmp"
+        dl_proc = None
+        try:
+            direct = _extract_direct_audio_url(url)
+            ff_in = direct if direct else "pipe:0"
+            if not direct:
+                dl_proc = subprocess.Popen(
+                    ["yt-dlp", "--no-playlist", "-q", "-f", "ba/b", "-o", "-", url],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                )
+            cmd = [
+                "nice", "-n", "15", "ffmpeg", "-y", "-loglevel", "error",
+                "-i", ff_in,
+                "-vn", "-af", AUDIO_DSP_FILTER,
+                "-acodec", "libmp3lame", "-ab", BITRATE, "-ar", "24000", "-ac", "1",
+                "-map_metadata", "-1", "-id3v2_version", "0", "-write_id3v1", "0", "-write_xing", "0",
+                "-f", "mp3", tmp_path,
+            ]
+            res = subprocess.run(
+                cmd,
+                stdin=dl_proc.stdout if dl_proc else None,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                timeout=180,
+            )
+            if dl_proc and dl_proc.stdout:
+                dl_proc.stdout.close()
+            if dl_proc:
+                dl_proc.wait(timeout=5)
+            if res.returncode == 0 and os.path.isfile(tmp_path) and os.path.getsize(tmp_path) > 4096:
+                os.replace(tmp_path, mp3_path)
+                with open(meta_path, "w", encoding="utf-8") as mf:
+                    json.dump(meta, mf, ensure_ascii=False)
+                with _STATE_LOCK:
+                    _QUERY_INDEX[title.lower()] = vid
+                    _save_query_index()
+                kb = os.path.getsize(mp3_path) // 1024
+                print(f"[{_ts()}] [LIBRARY SAVE] Cached '{title}' ({vid}, {kb} KB)", flush=True)
+            else:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+        except Exception as exc:
+            print(f"[{_ts()}] [LIBRARY SAVE ERR] {vid}: {exc}", flush=True)
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+        finally:
+            if dl_proc and dl_proc.poll() is None:
+                try:
+                    dl_proc.terminate()
+                except Exception:
+                    pass
+            with _STATE_LOCK:
+                _DOWNLOADING_IDS.discard(vid)
+
+    threading.Thread(target=_bg_download, daemon=True).start()
+    return 200, {
+        "ok": True,
+        "downloading": True,
+        "id": vid,
+        "message": f"Đang tải '{title}' vào kho Mi 10S (không ảnh hưởng robot).",
+    }
+
+
 def mutate_library(payload: dict) -> dict:
     action = str(payload.get("action", "")).strip().lower()
     vid = str(payload.get("id", "")).strip()
@@ -2546,6 +2666,10 @@ class MusicHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/library":
             self._send_json(mutate_library(self._read_json_body()), 200)
+            return
+        if path == "/api/library/download":
+            st, body = download_to_library(self._read_json_body())
+            self._send_json(body, st)
             return
         if path == "/api/upload_mp3":
             length = int(self.headers.get("Content-Length", "0"))
