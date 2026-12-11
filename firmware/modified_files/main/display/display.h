@@ -55,6 +55,7 @@ public:
      *                false = restore main UI
      */
     virtual void SetMediaOverlayActive(bool active) {}
+    virtual bool IsLiveVideoActive() const { return false; }
 
     // For rotation display
     virtual bool SetRotation(int rotation_degree, bool save_setting) { return false; }

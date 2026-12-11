@@ -5,7 +5,12 @@ set -u
 APP_DIR="$HOME/xiaozhi-termux-bundle"
 cd "$APP_DIR" || exit 1
 
-termux-wake-lock 2>/dev/null || true
+# Respect Eco Mode flag (skip permanent wake-lock if enabled)
+if [ ! -f "$APP_DIR/.eco_mode" ]; then
+  termux-wake-lock 2>/dev/null || true
+else
+  termux-wake-unlock 2>/dev/null || true
+fi
 sshd 2>/dev/null || true
 
 # Clean stale temporary files from interrupted streams
@@ -69,7 +74,7 @@ maintenance_loop() {
   done
 }
 
-# Avoid duplicate watchdogs
+# Strict single-instance guard: kill any orphan duplicates before starting
 if [ -f "$APP_DIR/watchdog.pid" ]; then
   OLD_PID=$(cat "$APP_DIR/watchdog.pid" 2>/dev/null || true)
   if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
@@ -77,6 +82,9 @@ if [ -f "$APP_DIR/watchdog.pid" ]; then
     exit 0
   fi
 fi
+pkill -f "python3.*music_server\.py" 2>/dev/null || true
+pkill -f "python3.*termux_bridge\.py" 2>/dev/null || true
+sleep 1
 echo $$ > "$APP_DIR/watchdog.pid"
 
 start_loop "music_server.py" "$APP_DIR/music.log" &

@@ -14,6 +14,7 @@
 #include "audio/audio_codec.h"
 #include "board.h"
 #include "display.h"
+#include "led/led.h"
 #include "features/music/esp32_music.h"
 #include "settings.h"
 
@@ -1514,9 +1515,19 @@ esp_err_t OtaServer::HandleApiStatusGet(httpd_req_t* req) {
   cJSON_AddBoolToObject(root, "is_playing", playing);
   cJSON_AddStringToObject(root, "song_title", (music && playing) ? music->GetTitle().c_str() : "");
   cJSON_AddStringToObject(root, "song_artist", (music && playing) ? music->GetArtist().c_str() : "");
+  cJSON_AddNumberToObject(root, "song_position_ms", (music && playing) ? static_cast<double>(music->GetPositionMs()) : 0);
+  cJSON_AddNumberToObject(root, "song_duration_ms", (music && playing) ? static_cast<double>(music->GetDurationMs()) : 0);
   cJSON_AddStringToObject(root, "eye_style", display ? display->GetEyeStyle() : "");
   cJSON_AddStringToObject(root, "display_mode", display ? display->GetDisplayMode() : "");
   cJSON_AddStringToObject(root, "clock_style", display ? display->GetClockStyle() : "");
+  cJSON_AddStringToObject(root, "screen_type", (display && display->width() >= 200) ? "lcd" : "oled");
+  cJSON_AddNumberToObject(root, "screen_width", display ? display->width() : 0);
+  cJSON_AddNumberToObject(root, "screen_height", display ? display->height() : 0);
+  auto* bl = board.GetBacklight();
+  int brightness_val = bl ? static_cast<int>(bl->brightness()) : (display ? display->GetBrightness() : 80);
+  cJSON_AddNumberToObject(root, "brightness", brightness_val);
+  auto* led = board.GetLed();
+  cJSON_AddBoolToObject(root, "led_enabled", led ? led->IsEnabled() : false);
 
   char* out = cJSON_PrintUnformatted(root);
   httpd_resp_set_type(req, "application/json; charset=utf-8");
@@ -1576,14 +1587,22 @@ esp_err_t OtaServer::HandleApiControlPost(httpd_req_t* req) {
       std::string artist;
     };
     auto* args = new MusicArgs{song, artist};
-    if (xTaskCreate(
+    if (xTaskCreateWithCaps(
+            [](void* p) {
+              auto* a = static_cast<MusicArgs*>(p);
+              Application::GetInstance().PlayMusic(a->song, a->artist);
+              delete a;
+              vTaskDeleteWithCaps(nullptr);
+            },
+            "web_music", 8192, args, 5, nullptr, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS &&
+        xTaskCreate(
             [](void* p) {
               auto* a = static_cast<MusicArgs*>(p);
               Application::GetInstance().PlayMusic(a->song, a->artist);
               delete a;
               vTaskDelete(nullptr);
             },
-            "web_music", 8192, args, 5, nullptr) != pdPASS) {
+            "web_music", 6144, args, 5, nullptr) != pdPASS) {
       delete args;
       httpd_resp_sendstr(req, "{\"success\":false,\"message\":\"Không tạo được tác vụ phát nhạc\"}");
       return ESP_OK;
@@ -1682,14 +1701,73 @@ esp_err_t OtaServer::HandleApiControlPost(httpd_req_t* req) {
     cJSON_Delete(root);
     auto* display = Board::GetInstance().GetDisplay();
     if (!display || !display->SetClockStyle(style.c_str())) {
-      httpd_resp_sendstr(req, "{\"success\":false,\"message\":\"Mẫu đồng hồ không hợp lệ (digital, minimal, analog, desk)\"}");
+      httpd_resp_sendstr(req, "{\"success\":false,\"message\":\"Mẫu đồng hồ không hợp lệ (bot, braun, chrono, swiss, orbit, retro, 0-5)\"}");
       return ESP_OK;
     }
     const char* applied = display->GetClockStyle();
+    const char* mode = display->GetDisplayMode();
     char resp[160];
-    snprintf(resp, sizeof(resp), "{\"success\":true,\"display_mode\":\"clock\",\"clock_style\":\"%s\",\"message\":\"Mặt đồng hồ: %s\"}",
-             applied, applied);
+    snprintf(resp, sizeof(resp), "{\"success\":true,\"display_mode\":\"%s\",\"clock_style\":\"%s\",\"message\":\"Mặt đồng hồ: %s\"}",
+             mode ? mode : "clock", applied ? applied : "", applied ? applied : "");
     httpd_resp_sendstr(req, resp);
+    return ESP_OK;
+  }
+
+  if (action == "set_brightness") {
+    cJSON* j_br = cJSON_GetObjectItem(root, "brightness");
+    int pct = cJSON_IsNumber(j_br) ? std::clamp(j_br->valueint, 0, 100) : 80;
+    cJSON_Delete(root);
+    auto& board = Board::GetInstance();
+    auto* display = board.GetDisplay();
+    auto* bl = board.GetBacklight();
+    bool ok = false;
+    if (display && display->SetBrightness(pct)) {
+      ok = true;
+    } else if (bl) {
+      bl->SetBrightness(static_cast<uint8_t>(pct), true);
+      ok = true;
+    }
+    if (!ok) {
+      httpd_resp_sendstr(req, "{\"success\":false,\"message\":\"Không thể chỉnh độ sáng màn hình\"}");
+      return ESP_OK;
+    }
+    char resp[128];
+    snprintf(resp, sizeof(resp), "{\"success\":true,\"brightness\":%d,\"message\":\"Độ sáng màn hình: %d%%\"}",
+             pct, pct);
+    httpd_resp_sendstr(req, resp);
+    return ESP_OK;
+  }
+
+  if (action == "set_led") {
+    cJSON* j_en = cJSON_GetObjectItem(root, "enabled");
+    bool enabled = cJSON_IsBool(j_en) ? cJSON_IsTrue(j_en) : false;
+    cJSON_Delete(root);
+    auto* led = Board::GetInstance().GetLed();
+    if (!led) {
+      httpd_resp_sendstr(req, "{\"success\":false,\"message\":\"Board không hỗ trợ LED RGB\"}");
+      return ESP_OK;
+    }
+    led->SetEnabled(enabled);
+    char resp[128];
+    snprintf(resp, sizeof(resp), "{\"success\":true,\"led_enabled\":%s,\"message\":\"Đèn RGB: %s\"}",
+             enabled ? "true" : "false", enabled ? "BẬT" : "TẮT");
+    httpd_resp_sendstr(req, resp);
+    return ESP_OK;
+  }
+
+  if (action == "set_ota_url") {
+    cJSON* j_url = cJSON_GetObjectItem(root, "url");
+    std::string url = cJSON_IsString(j_url) ? j_url->valuestring : "";
+    cJSON_Delete(root);
+    Settings wifi_settings("wifi", true);
+    if (url.empty()) {
+      wifi_settings.EraseKey("ota_url");
+      httpd_resp_sendstr(req, "{\"success\":true,\"ota_url\":\"\",\"message\":\"Đã chuyển về Xiaozhi Cloud mặc định, đang khởi động lại...\"}");
+    } else {
+      wifi_settings.SetString("ota_url", url);
+      httpd_resp_sendstr(req, "{\"success\":true,\"message\":\"Đã chuyển sang Server giọng Hải Đăng cục bộ, đang khởi động lại...\"}");
+    }
+    ScheduleDelayedReboot(1200);
     return ESP_OK;
   }
 

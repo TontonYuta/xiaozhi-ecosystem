@@ -580,7 +580,7 @@ def scan_for_robot(force: bool = False) -> dict | None:
 
 
 def _trigger_bg_robot_scan() -> None:
-    interval = min(180.0, 25.0 * (2 ** min(_SCAN_MISS_COUNT, 3)))
+    interval = min(300.0, 60.0 * (2 ** min(_SCAN_MISS_COUNT, 3)))
     if not _SCAN_IN_PROGRESS and (time.time() - _LAST_SCAN_TS) >= interval:
         threading.Thread(target=scan_for_robot, args=(False,), daemon=True).start()
 
@@ -954,7 +954,7 @@ def handle_medical_qa(payload: dict) -> dict:
                     target=lambda: (
                         reminder_tts.build_reminder_mp3(rid, clean, CACHE_DIR),
                         reminder_tts.announce_reminder_on_robot(
-                            rid, _LAST_ROBOT_IP, _local_ip_for(_LAST_ROBOT_IP), PORT, CACHE_DIR
+                            rid, clean, CACHE_DIR, robot_ip=_LAST_ROBOT_IP, server_port=PORT
                         ),
                         reminder_tts.cleanup_reminder_audio(rid, CACHE_DIR, delay_sec=45.0),
                     ),
@@ -2735,11 +2735,44 @@ class MusicHandler(BaseHTTPRequestHandler):
             import ram_optimizer
             self._send_json(ram_optimizer.optimize_ram(), 200)
             return
+        if path == "/api/system/eco_mode":
+            payload = self._read_json_body()
+            enabled = bool(payload.get("enabled", True))
+            eco_flag = os.path.join(BASE_DIR, ".eco_mode")
+            try:
+                if enabled:
+                    with open(eco_flag, "w", encoding="utf-8") as ef:
+                        ef.write("1\n")
+                    subprocess.Popen(["termux-wake-unlock"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                else:
+                    if os.path.exists(eco_flag):
+                        os.remove(eco_flag)
+                    subprocess.Popen(["termux-wake-lock"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception:
+                pass
+            self._send_json({
+                "ok": True,
+                "eco_mode": enabled,
+                "message": "Đã bật Tiết kiệm Pin (nhả wake-lock)." if enabled else "Đã tắt Tiết kiệm Pin (giữ wake-lock 24/7).",
+            }, 200)
+            return
         if path == "/api/voice/config":
             import reminder_tts
-            cfg = reminder_tts.save_voice_config(self._read_json_body())
+            payload = self._read_json_body()
+            cfg = reminder_tts.save_voice_config(payload)
             lbl = next((v["label"] for v in cfg["voices"] if v["id"] == cfg["voice"]), cfg["voice"])
-            self._send_json({"ok": True, **cfg, "message": f"Đã đổi giọng robot sang {lbl} ({cfg['rate']})."}, 200)
+            msg = f"Đã đổi giọng robot sang {lbl} ({cfg['rate']})."
+            if "local_voice_server" in payload:
+                target_url = str(cfg.get("local_ota_url") or "") if cfg.get("local_voice_server") else ""
+                if cfg.get("local_voice_server") and not target_url:
+                    msg = "Chưa tìm thấy OTA URL của Server Laptop."
+                else:
+                    st_code, r_body = proxy_robot_control({"action": "set_ota_url", "url": target_url})
+                    if st_code == 200 and r_body.get("ok"):
+                        msg = str(r_body.get("message") or ("Đã chuyển robot sang Server Hải Đăng!" if target_url else "Đã trả robot về Xiaozhi Cloud!"))
+                    else:
+                        msg = ("Đã bật chế độ Local (robot chưa hỗ trợ chuyển tự động hoặc đang offline)." if target_url else "Đã tắt chế độ Local.")
+            self._send_json({"ok": True, **cfg, "message": msg}, 200)
             return
         if path == "/api/voice/test":
             import reminder_tts
@@ -2865,7 +2898,9 @@ class MusicHandler(BaseHTTPRequestHandler):
 
         if path == "/api/system/ram":
             import ram_optimizer
-            self._send_json(ram_optimizer.get_ram_status(), 200)
+            st = ram_optimizer.get_ram_status()
+            st["eco_mode"] = os.path.exists(os.path.join(BASE_DIR, ".eco_mode"))
+            self._send_json(st, 200)
             return
 
         if path == "/api/sync_state":
@@ -3134,7 +3169,7 @@ def _auto_maintenance_loop() -> None:
     time.sleep(5.0)
     _optimize_legacy_cache_once()
     while True:
-        time.sleep(300.0)
+        time.sleep(1800.0)
         if _ACTIVE_STREAMS == 0:
             cleanup_cache()
             _trim_large_logs()

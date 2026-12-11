@@ -1360,6 +1360,10 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
             if (cf != LV_COLOR_FORMAT_I1) {
                 Display* lcd  = display;
                 // ── LCD path: full MusicVisualizer (spectrum + music UI overlay) ──
+                if (lcd->IsLiveVideoActive()) {
+                    ESP_LOGI(TAG, "Skipping MusicVisualizer while live video is active");
+                    return;
+                }
                 if (!music_visualizer_) {
                     music_visualizer_ = std::make_unique<music::MusicVisualizer>();
                 }
@@ -1390,13 +1394,25 @@ void Application::SetupAudioPlayerCallback(AudioStreamPlayer* player) {
                 }
 
                 music::VisualizerConfig cfg;
+#ifdef CONFIG_BOARD_TYPE_MOVECALL_MOJI_ESP32S3
+                cfg.round_screen  = true;
+                cfg.canvas_x      = 30;
+                cfg.canvas_y      = 94;
+                cfg.canvas_width  = 180;
+                cfg.canvas_height = 86;
+                cfg.bar_count     = 20;
+                cfg.lcd_height    = lcd->height();
+                cfg.lcd_width     = lcd->width();
+                cfg.status_bar_h  = 0;
+#else
                 cfg.canvas_x      = 0;
                 cfg.canvas_y      = status_h;
                 cfg.canvas_width  = lcd->width();
                 cfg.canvas_height = lcd->height() - status_h;
-                cfg.lcd_height = lcd->height();
-                cfg.lcd_width = lcd->width();
-                cfg.status_bar_h = status_h;
+                cfg.lcd_height    = lcd->height();
+                cfg.lcd_width     = lcd->width();
+                cfg.status_bar_h  = status_h;
+#endif
                 cfg.audio_buf_size = AUDIO_PCM_OUT_BUF_SIZE;
 
                 // Provide initial info snapshot so first UI frame is populated
