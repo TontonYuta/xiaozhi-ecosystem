@@ -784,6 +784,11 @@ body.has-mini .toast { bottom: calc(var(--nav-h) + var(--safe-b) + 74px); }
         <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><line x1="4" y1="12" x2="20" y2="12"/><circle cx="12" cy="12" r="2" fill="currentColor"/></svg>
         <span class="wf-label">Swiss Minimal</span>
       </button>
+
+      <button type="button" class="wf-card" id="ck-naruto" onclick="setWatchFace('naruto')" style="grid-column: 1 / -1; flex-direction: row; justify-content: center; gap: 10px; padding: 8px 12px; display:none;">
+        <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="#F97316" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 12c1.2 0 2-1 2-2a2 2 0 0 0-4 0c0 2.2 1.8 4 4 4a4 4 0 0 0 4-4"/></svg>
+        <span class="wf-label">Naruto Anime</span>
+      </button>
     </div>
   </div>
 </section>
@@ -1129,7 +1134,7 @@ body.has-mini .toast { bottom: calc(var(--nav-h) + var(--safe-b) + 74px); }
 <script>
 const $ = (id) => document.getElementById(id);
 
-const ALL_CLOCK_STYLES = ['digital', 'analog', 'desk', 'minimal', 'radar', 'astro'];
+const ALL_CLOCK_STYLES = ['digital', 'analog', 'desk', 'minimal', 'radar', 'astro', 'naruto'];
 const WIDE_CLOCK_LABELS = {
   digital: 'Cyber Deck',
   analog: 'Chrono Cockpit',
@@ -1146,6 +1151,7 @@ const STD_CLOCK_LABELS = {
   astro: 'Orbit Solar',
   desk: 'Retro Matrix',
   minimal: 'Swiss Minimal',
+  naruto: 'Naruto Anime',
 };
 
 let currentTab = 'control';
@@ -1326,6 +1332,10 @@ function updateWatchFaceLabels() {
   const faceLbl = $('ck-face') && $('ck-face').querySelector('.wf-label');
   if (faceLbl) faceLbl.textContent = STD_CLOCK_LABELS.face;
   if ($('oled-only-ctrl')) $('oled-only-ctrl').style.display = currentRobotType === 'oled' ? 'block' : 'none';
+  if ($('ck-naruto')) {
+    const isRound = currentRobotType !== 'oled' && currentScreenWidth === 240 && currentScreenHeight === 240;
+    $('ck-naruto').style.display = isRound ? 'flex' : 'none';
+  }
   if ($('display-screen-badge')) $('display-screen-badge').textContent = getScreenName();
   if ($('video-card-title')) {
     $('video-card-title').textContent = isWide
