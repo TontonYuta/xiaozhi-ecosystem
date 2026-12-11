@@ -717,6 +717,14 @@ body.has-mini .toast { bottom: calc(var(--nav-h) + var(--safe-b) + 74px); }
 
     <div id="wf-tabs" class="wf-tabs" role="tablist" aria-label="Phân loại mặt đồng hồ"></div>
 
+    <div id="music-ui-mode-bar" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;padding:7px 10px;background:var(--elevated);border:1px solid var(--border);border-radius:var(--radius);">
+      <span style="font-size:12px;font-weight:600;color:var(--text-2);">Sóng nhạc</span>
+      <div style="display:flex;gap:6px;">
+        <button type="button" class="wf-tab active" id="mm-full" onclick="setMusicUiMode('full')">Toàn màn hình</button>
+        <button type="button" class="wf-tab" id="mm-mini" onclick="setMusicUiMode('mini')">Trên đồng hồ</button>
+      </div>
+    </div>
+
     <div class="wf-grid" role="group" aria-label="Chọn mặt đồng hồ">
       <button type="button" class="wf-card" id="ck-face" onclick="setWatchFace('face')">
         <div class="wf-preview" aria-hidden="true">
@@ -1302,6 +1310,12 @@ function rebootRobot() {
   robotCtrl({ action: 'reboot' });
 }
 
+function setMusicUiMode(mode) {
+  if ($('mm-full')) $('mm-full').classList.toggle('active', mode === 'full');
+  if ($('mm-mini')) $('mm-mini').classList.toggle('active', mode === 'mini');
+  robotCtrl({ action: 'set_music_mode', mode });
+}
+
 function setEyeStyle(style) {
   $('eye-otto').classList.toggle('active', style === 'otto');
   $('eye-pika').classList.toggle('active', style === 'pika');
@@ -1347,6 +1361,7 @@ function updateWatchFaceLabels() {
   const isLcd = currentRobotType !== 'oled';
   const tabsEl = $('wf-tabs');
   if (tabsEl) tabsEl.style.display = isLcd ? 'flex' : 'none';
+  if ($('music-ui-mode-bar')) $('music-ui-mode-bar').style.display = isLcd ? 'flex' : 'none';
   filterWatchFacesBySeries();
   if ($('display-screen-badge')) $('display-screen-badge').textContent = getScreenName();
   if ($('video-card-title')) {
