@@ -2146,7 +2146,7 @@ async function loadDynamicWatchFaces() {
       btn.className = 'wf-card wf-dyn';
       btn.id = 'ck-' + id;
       btn.onclick = () => setWatchFace(id);
-      btn.innerHTML = `<div class="wf-preview" aria-hidden="true"><svg viewBox="0 0 72 44" fill="none"><circle cx="36" cy="22" r="15" fill="#13161B" stroke="${col}" stroke-width="1.6"/><text x="36" y="21" text-anchor="middle" fill="#F4F5F7" font-size="8.5" font-weight="700" font-family="monospace">12:00</text><circle cx="36" cy="29" r="3" fill="${col}"/></svg></div><span class="wf-label">${escapeHtml(item.label || id)}</span>`;
+      btn.innerHTML = `<div class="wf-preview" aria-hidden="true"><svg viewBox="0 0 72 44" fill="none"><circle cx="36" cy="22" r="15" fill="#13161B" stroke="${col}" stroke-width="1.6"/><text x="36" y="21" text-anchor="middle" fill="#F4F5F7" font-size="8.5" font-weight="700" font-family="monospace">12:00</text><circle cx="36" cy="29" r="3" fill="${col}"/></svg></div><span class="wf-label">${esc(item.label || id)}</span>`;
       grid.appendChild(btn);
     });
     updateWatchFaceLabels();
