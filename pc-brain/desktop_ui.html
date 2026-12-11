@@ -2177,7 +2177,7 @@
 
   function getWatchFaceList(profile) {
     if (profile === 'round') return BASE_WATCH_FACES_ROUND.concat(DYNAMIC_WATCH_FACES_ROUND);
-    if (profile === 'wide') return WATCH_FACES_WIDE;
+    if (profile === 'wide') return WATCH_FACES_WIDE.concat(DYNAMIC_WATCH_FACES_ROUND);
     return [];
   }
 

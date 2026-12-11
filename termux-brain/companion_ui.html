@@ -1327,9 +1327,9 @@ function updateWatchFaceLabels() {
   const faceLbl = $('ck-face') && $('ck-face').querySelector('.wf-label');
   if (faceLbl) faceLbl.textContent = STD_CLOCK_LABELS.face;
   if ($('oled-only-ctrl')) $('oled-only-ctrl').style.display = currentRobotType === 'oled' ? 'block' : 'none';
-  const isRound = currentRobotType !== 'oled' && currentScreenWidth === 240 && currentScreenHeight === 240;
+  const isLcd = currentRobotType !== 'oled';
   document.querySelectorAll('.wf-card.wf-dyn').forEach(el => {
-    el.style.display = isRound ? 'flex' : 'none';
+    el.style.display = isLcd ? 'flex' : 'none';
   });
   if ($('display-screen-badge')) $('display-screen-badge').textContent = getScreenName();
   if ($('video-card-title')) {
