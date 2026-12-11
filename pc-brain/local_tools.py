@@ -65,10 +65,21 @@ def discover_termux_url() -> str:
     if env_u:
         return env_u
     try:
-        out = subprocess.check_output(["ip", "route", "show", "default"], text=True, timeout=1.5)
-        m = re.search(r"default via (\d+\.\d+\.\d+\.\d+)", out)
-        if m:
-            return f"http://{m.group(1)}:8888"
+        if os.name == "nt":
+            out = subprocess.check_output(["route", "print", "0.0.0.0"], text=True, timeout=2.0)
+            m = re.search(r"0\.0\.0\.0\s+0\.0\.0\.0\s+(\d+\.\d+\.\d+\.\d+)", out)
+            if m:
+                return f"http://{m.group(1)}:8888"
+        elif os.uname().sysname == "Darwin":
+            out = subprocess.check_output(["route", "-n", "get", "default"], text=True, timeout=1.5)
+            m = re.search(r"gateway:\s*(\d+\.\d+\.\d+\.\d+)", out)
+            if m:
+                return f"http://{m.group(1)}:8888"
+        else:
+            out = subprocess.check_output(["ip", "route", "show", "default"], text=True, timeout=1.5)
+            m = re.search(r"default via (\d+\.\d+\.\d+\.\d+)", out)
+            if m:
+                return f"http://{m.group(1)}:8888"
     except Exception:
         pass
     return "http://192.168.57.214:8888"

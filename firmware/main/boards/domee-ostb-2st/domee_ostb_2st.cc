@@ -545,10 +545,18 @@ private:
         hud_status_lbl_ = lv_label_create(hud_left_hdr_);
         lv_label_set_text(hud_status_lbl_, "Sẵn sàng");
         lv_obj_set_pos(hud_status_lbl_, 26, 2);
-        lv_obj_set_width(hud_status_lbl_, 154);
+        lv_obj_set_width(hud_status_lbl_, 112);
         lv_label_set_long_mode(hud_status_lbl_, LV_LABEL_LONG_SCROLL_CIRCULAR);
         lv_obj_set_style_text_color(hud_status_lbl_, lv_color_hex(0xF3F2EE), 0);
         lv_obj_set_style_text_font(hud_status_lbl_, GetTextFont(), 0);
+
+        lv_obj_t* hud_name_lbl = lv_label_create(hud_left_hdr_);
+        lv_label_set_text(hud_name_lbl, "LILY");
+        lv_obj_set_pos(hud_name_lbl, 142, 3);
+        lv_obj_set_width(hud_name_lbl, 44);
+        lv_obj_set_style_text_align(hud_name_lbl, LV_TEXT_ALIGN_RIGHT, 0);
+        lv_obj_set_style_text_color(hud_name_lbl, lv_color_hex(0xFF4D00), 0);
+        lv_obj_set_style_text_font(hud_name_lbl, &lv_font_montserrat_14, 0);
 
         // Right Instrument Strip (x=204..276, w=72, y=8..232, h=224, radius=14, bg=#181A20)
         hud_right_strip_ = lv_obj_create(scr);

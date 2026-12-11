@@ -2141,8 +2141,8 @@
       body: JSON.stringify(body || {})
     });
     const data = await res.json().catch(() => ({ ok: false, error: 'HTTP ' + res.status }));
-    if (!res.ok && data.ok !== true) {
-      throw new Error(data.error || ('HTTP ' + res.status));
+    if ((!res.ok && data.ok !== true) || data.ok === false || data.success === false) {
+      throw new Error(data.error || data.message || ('HTTP ' + res.status));
     }
     return data;
   }
@@ -2456,9 +2456,10 @@
         if (!it) return;
         const target = btn.dataset.target || 'robot';
         playMediaItem({
-          id: it.id || it.video_id || it.filename || '',
+          id: String(it.id || it.video_id || it.filename || '').replace(/^vid:/, '').replace(/\.mp3$/i, ''),
           title: it.title || it.name || it.filename || '',
-          artist: it.artist || it.channel || ''
+          artist: it.artist || it.channel || '',
+          url: it.url || ''
         }, target);
       });
     });
@@ -2540,9 +2541,10 @@
         const act = btn.dataset.ytAct;
         if (act === 'robot' || act === 'phone') {
           playMediaItem({
-            id: it.id || '',
+            id: String(it.id || '').replace(/^vid:/, '').replace(/\.mp3$/i, ''),
             title: it.title || '',
-            artist: it.artist || it.channel || it.uploader || ''
+            artist: it.artist || it.channel || it.uploader || '',
+            url: it.url || ''
           }, act);
         } else if (act === 'video') {
           const url = it.url || (it.id ? ('https://www.youtube.com/watch?v=' + it.id) : '');
@@ -2554,14 +2556,16 @@
 
   async function playMediaItem(item, target) {
     try {
-      await apiPost('/api/proxy/play_item', {
-        id: item.id,
+      const cleanId = String(item.id || '').replace(/^vid:/, '').replace(/\.mp3$/i, '');
+      const res = await apiPost('/api/proxy/play_item', {
+        id: cleanId,
+        url: item.url || (cleanId ? ('https://www.youtube.com/watch?v=' + cleanId) : ''),
         title: item.title,
         artist: item.artist || '',
         target: target || 'robot'
       });
       const dest = target === 'phone' ? 'điện thoại Mi 10S' : 'Robot';
-      toast('Đang phát trên ' + dest + ': ' + (item.title || item.id), 'ok');
+      toast(res.message || ('Đang phát trên ' + dest + ': ' + (item.title || cleanId)), 'ok');
       setTimeout(() => refreshAll(), 600);
     } catch (err) {
       toast('Lỗi phát nhạc: ' + err.message, 'err');

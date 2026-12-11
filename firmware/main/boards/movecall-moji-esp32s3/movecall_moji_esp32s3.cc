@@ -330,6 +330,13 @@ private:
             bot_tdot_[i] = dot;
         }
 
+        // Subtle top robot name badge on Live Bot eye screen
+        lv_obj_t* bot_name_lbl = lv_label_create(wf_root_);
+        lv_obj_set_style_text_font(bot_name_lbl, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(bot_name_lbl, lv_color_hex(0xEA580C), 0);
+        lv_label_set_text(bot_name_lbl, "ANDY");
+        lv_obj_align(bot_name_lbl, LV_ALIGN_TOP_MID, 0, 22);
+
         // Subtle bottom ambient time when idle (no chat text)
         bot_time_lbl_ = lv_label_create(wf_root_);
         lv_obj_set_style_text_font(bot_time_lbl_, &lv_font_montserrat_14, 0);
