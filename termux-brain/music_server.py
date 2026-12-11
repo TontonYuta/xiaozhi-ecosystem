@@ -60,6 +60,7 @@ QUERY_INDEX_PATH = os.path.join(CACHE_DIR, "query_index.json")
 _STATE_LOCK = threading.Lock()
 _MEDIA_TRANSITION_LOCK = threading.Lock()
 _DOWNLOADING_IDS: set[str] = set()
+_EXTRACTION_EVENTS: dict[str, threading.Event] = {}
 _PENDING: dict[str, dict] = {}
 _QUERY_INDEX: dict[str, str] = {}
 _START_TIME = time.time()
@@ -146,6 +147,7 @@ _ROBOT_IP_LOCKS: dict[str, threading.Lock] = {}
 _ROBOT_STATE_LOCK = threading.Lock()
 _MEDIA_TRANSITION_LOCK = threading.Lock()
 _DOWNLOADING_IDS: set[str] = set()
+_EXTRACTION_EVENTS: dict[str, threading.Event] = {}
 _ROBOT_EPOCH: int = 0
 _ROBOT_CONN: http.client.HTTPConnection | None = None
 _ROBOT_CONN_IP: str = ""
@@ -1455,7 +1457,46 @@ def search_youtube(query: str, limit: int = 5) -> list[dict]:
             "duration": int(e.get("duration") or 0),
             "url": url,
         })
-    return results[:limit]
+    top = results[:limit]
+    # Pre-resolve direct CDN URLs for top 2 results in background so 1st tap starts in <1s!
+    if top:
+        def _prewarm_search(items_snap: list[dict]) -> None:
+            for it in items_snap[:2]:
+                _get_or_extract_direct_url(it["id"], it["url"])
+        threading.Thread(target=_prewarm_search, args=(list(top),), daemon=True).start()
+    return top
+
+
+def _get_or_extract_direct_url(vid: str, video_url: str) -> str:
+    """Single-flight direct audio URL extraction with 15-min RAM cache."""
+    now = time.time()
+    ev = None
+    is_owner = False
+    with _STATE_LOCK:
+        hit = _DIRECT_AUDIO_CACHE.get(vid)
+        if hit and (now - hit[0]) < _DIRECT_AUDIO_CACHE_TTL_S:
+            return hit[1]
+        ev = _EXTRACTION_EVENTS.get(vid)
+        if ev is None:
+            ev = threading.Event()
+            _EXTRACTION_EVENTS[vid] = ev
+            is_owner = True
+    if not is_owner and ev is not None:
+        ev.wait(timeout=8.0)
+        with _STATE_LOCK:
+            hit = _DIRECT_AUDIO_CACHE.get(vid)
+            return hit[1] if hit else ""
+    try:
+        du = _extract_direct_audio_url(video_url)
+        if du:
+            with _STATE_LOCK:
+                _DIRECT_AUDIO_CACHE[vid] = (time.time(), du)
+        return du
+    finally:
+        with _STATE_LOCK:
+            _EXTRACTION_EVENTS.pop(vid, None)
+        if ev is not None:
+            ev.set()
 
 
 def _extract_direct_audio_url(video_url: str) -> str:
@@ -1517,42 +1558,34 @@ def play_exact_item(payload: dict) -> tuple[int, dict]:
         if had_screen_stream:
             time.sleep(0.15)
 
+    if url:
+        resolved_video_url = url
+    elif re.fullmatch(r"[A-Za-z0-9_-]{11}", vid):
+        resolved_video_url = f"https://www.youtube.com/watch?v={vid}"
+    else:
+        resolved_video_url = f"ytsearch1:{title}"
+
     meta = {
         "title": title,
         "artist": artist,
         "duration": duration,
         "audio_url": f"/stream/{vid}.mp3",
+        "video_url": resolved_video_url,
     }
     meta_path = os.path.join(CACHE_DIR, f"{vid}.json")
-    if not os.path.isfile(meta_path):
-        with open(meta_path, "w", encoding="utf-8") as f:
-            json.dump(meta, f, ensure_ascii=False)
-    if url:
-        with _STATE_LOCK:
-            _PENDING[vid] = {"video_url": url, "meta": meta, "ts": time.time()}
-    elif re.fullmatch(r"[A-Za-z0-9_-]{11}", vid):
-        url = f"https://www.youtube.com/watch?v={vid}"
-        with _STATE_LOCK:
-            _PENDING.setdefault(vid, {"video_url": url, "meta": meta, "ts": time.time()})
-    else:
-        url = f"ytsearch1:{title}"
-        with _STATE_LOCK:
-            _PENDING[vid] = {"video_url": url, "meta": meta, "ts": time.time()}
+    with open(meta_path, "w", encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False)
+    with _STATE_LOCK:
+        _PENDING[vid] = {"video_url": resolved_video_url, "meta": meta, "ts": time.time()}
 
     # Pre-resolve direct audio CDN URL in background while command travels to robot
     mp3_path = os.path.join(CACHE_DIR, f"{vid}.mp3")
     if not (os.path.isfile(mp3_path) and os.path.getsize(mp3_path) > 4096):
-        def _bg_preresolve(v: str, u: str) -> None:
-            now = time.time()
-            with _STATE_LOCK:
-                hit = _DIRECT_AUDIO_CACHE.get(v)
-                if hit and (now - hit[0]) < _DIRECT_AUDIO_CACHE_TTL_S:
-                    return
-            du = _extract_direct_audio_url(u)
-            if du:
-                with _STATE_LOCK:
-                    _DIRECT_AUDIO_CACHE[v] = (time.time(), du)
-        threading.Thread(target=_bg_preresolve, args=(vid, url), daemon=True).start()
+        threading.Thread(
+            target=_get_or_extract_direct_url,
+            args=(vid, resolved_video_url),
+            daemon=True,
+        ).start()
 
     if target == "phone":
         return 200, phone_play_song(f"vid:{vid}")
@@ -2301,12 +2334,16 @@ def resolve_metadata(song: str, artist: str = "") -> dict:
                 if os.path.isfile(mp3_path) and os.path.getsize(mp3_path) > 4096:
                     _touch(mp3_path)
                 else:
+                    fallback_url = (
+                        str(meta.get("video_url") or "").strip()
+                        or (f"https://www.youtube.com/watch?v={vid}" if re.fullmatch(r"[A-Za-z0-9_-]{11}", vid) else f"ytsearch1:{meta.get('title') or vid}")
+                    )
                     with _STATE_LOCK:
-                        _PENDING[vid] = {
-                            "video_url": f"https://www.youtube.com/watch?v={vid}",
+                        _PENDING.setdefault(vid, {
+                            "video_url": fallback_url,
                             "meta": meta,
                             "ts": time.time(),
-                        }
+                        })
                 print(f"[{_ts()}] [MUSIC DIRECT VID] {meta.get('title')} ({vid})", flush=True)
                 return meta
 
@@ -2512,17 +2549,8 @@ class MusicHandler(BaseHTTPRequestHandler):
         ff_proc = None
         first_chunk = b""
 
-        # Fast path: check pre-resolved 15-min direct audio URL cache first, then in-process extract
-        direct_url = ""
-        with _STATE_LOCK:
-            cached_du = _DIRECT_AUDIO_CACHE.get(vid)
-            if cached_du and (time.time() - cached_du[0]) < _DIRECT_AUDIO_CACHE_TTL_S:
-                direct_url = cached_du[1]
-        if not direct_url:
-            direct_url = _extract_direct_audio_url(video_url)
-            if direct_url:
-                with _STATE_LOCK:
-                    _DIRECT_AUDIO_CACHE[vid] = (time.time(), direct_url)
+        # Fast path: single-flight direct audio URL extraction (reuses search/play pre-resolve)
+        direct_url = _get_or_extract_direct_url(vid, video_url)
         if direct_url:
             ff_proc = subprocess.Popen(
                 _make_ff_cmd(direct_url), stdout=subprocess.PIPE, stderr=subprocess.PIPE
