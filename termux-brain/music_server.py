@@ -36,11 +36,19 @@ CACHE_DIR = os.environ.get(
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "music_cache"),
 )
 BITRATE = os.environ.get("MUSIC_BITRATE", "96k")
-# Warm, clean, zero-latency (<5ms) DSP tuned for small robot speakers (replaces 2.25s-delay dynaudnorm)
+SAMPLE_RATE = os.environ.get("MUSIC_SAMPLE_RATE", "32000")
+# Warm, clear, zero-clipping (<5ms) DSP tuned for small 3W robot I2S speakers:
+# - Cuts <210Hz cone rattle & >10.5kHz MP3 hiss
+# - Tames 3.2kHz plastic-enclosure screech, adds gentle 450Hz warmth & 6.5kHz air
+# - Soft compressor + -6dB / 0.72 limiter prevents hardware Class-D amp clipping
 AUDIO_DSP_FILTER = os.environ.get(
     "MUSIC_DSP_FILTER",
-    "highpass=f=160,lowpass=f=9500,equalizer=f=320:t=q:w=1.2:g=1.5,"
-    "equalizer=f=2600:t=q:w=1.4:g=1.5,volume=-2dB,alimiter=limit=0.85:attack=5:release=50",
+    "highpass=f=210,lowpass=f=10500,"
+    "equalizer=f=450:t=q:w=1.1:g=1.2,"
+    "equalizer=f=3200:t=q:w=1.5:g=-1.5,"
+    "equalizer=f=6500:t=q:w=1.2:g=1.2,"
+    "acompressor=threshold=-16dB:ratio=3:attack=8:release=120:makeup=1dB,"
+    "volume=-6dB,alimiter=limit=0.72:attack=5:release=60",
 )
 _DIRECT_AUDIO_CACHE: dict[str, tuple[float, str]] = {}
 _DIRECT_AUDIO_CACHE_TTL_S = 900.0
@@ -89,7 +97,7 @@ _PL_STATE: dict = {
 _STREAM_GEN = 0
 _ACTIVE_STREAMS = 0
 _LAST_PLAYED_VID = ""
-CURRENT_AUDIO_FORMAT = "24k_mono_64k_dsp"
+CURRENT_AUDIO_FORMAT = "32k_mono_96k_dsp3"
 
 
 def _abort_active_streams() -> None:
@@ -1779,7 +1787,7 @@ def download_to_library(payload: dict) -> tuple[int, dict]:
                 "nice", "-n", "15", "ffmpeg", "-y", "-loglevel", "error",
                 "-i", ff_in,
                 "-vn", "-af", AUDIO_DSP_FILTER,
-                "-acodec", "libmp3lame", "-ab", BITRATE, "-ar", "24000", "-ac", "1",
+                "-acodec", "libmp3lame", "-ab", BITRATE, "-ar", SAMPLE_RATE, "-ac", "1",
                 "-map_metadata", "-1", "-id3v2_version", "0", "-write_id3v1", "0", "-write_xing", "0",
                 "-f", "mp3", tmp_path,
             ]
@@ -1884,7 +1892,7 @@ def handle_upload_mp3(filename: str, raw_bytes: bytes) -> dict:
         ff_cmd = [
             "ffmpeg", "-y", "-loglevel", "error", "-i", tmp_in,
             "-vn", "-af", AUDIO_DSP_FILTER,
-            "-acodec", "libmp3lame", "-ab", BITRATE, "-ar", "24000", "-ac", "1",
+            "-acodec", "libmp3lame", "-ab", BITRATE, "-ar", SAMPLE_RATE, "-ac", "1",
             "-map_metadata", "-1", "-id3v2_version", "0", "-write_id3v1", "0", "-write_xing", "0",
             "-f", "mp3", tmp_out,
         ]
@@ -2484,7 +2492,7 @@ class MusicHandler(BaseHTTPRequestHandler):
                 "-ab",
                 BITRATE,
                 "-ar",
-                "24000",
+                SAMPLE_RATE,
                 "-ac",
                 "1",
                 "-map_metadata",
@@ -3324,7 +3332,7 @@ def _optimize_legacy_cache_once() -> int:
             cmd = [
                 "nice", "-n", "15", "ffmpeg", "-y", "-loglevel", "error", "-i", mp3_path,
                 "-vn", "-af", AUDIO_DSP_FILTER,
-                "-acodec", "libmp3lame", "-ab", BITRATE, "-ar", "24000", "-ac", "1",
+                "-acodec", "libmp3lame", "-ab", BITRATE, "-ar", SAMPLE_RATE, "-ac", "1",
                 "-map_metadata", "-1", "-id3v2_version", "0", "-write_id3v1", "0", "-write_xing", "0",
                 "-f", "mp3", tmp_out,
             ]

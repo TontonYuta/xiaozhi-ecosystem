@@ -43,6 +43,7 @@ MAGIC_MJPG_STOP = b"STOP"
 
 ANTI_CRACKLE_AF = (
     "highpass=f=200,lowpass=f=8000,"
+    "equalizer=f=3200:t=q:w=1.5:g=-1.5,"
     "volume=-6dB,alimiter=limit=0.78:attack=5:release=50"
 )
 PREBUFFER_BYTES = 48 * 1024  # 48 KB (~6s of 64kbps 24kHz mono MP3 to eliminate Wi-Fi/CPU audio underruns)
