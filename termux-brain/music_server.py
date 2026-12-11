@@ -3160,6 +3160,7 @@ class MusicHandler(BaseHTTPRequestHandler):
                         items.append({
                             "id": str(meta.get("id") or cid),
                             "label": str(meta.get("label") or cid.title()),
+                            "series": str(meta.get("series") or "Anime khác"),
                             "accent": str(meta.get("accent") or "F97316"),
                             "w": int(meta.get("w") or 102),
                             "h": int(meta.get("h") or 140),

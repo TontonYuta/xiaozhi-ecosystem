@@ -2086,6 +2086,7 @@
     pcBrain: null,
     currentView: 'control',
     activeWatchFaceId: '',
+    activeWfSeries: 'Cơ bản',
     lastWfProfile: '',
     paletteOpen: false,
     paletteItems: [],
@@ -2176,9 +2177,11 @@
   }
 
   function getWatchFaceList(profile) {
-    if (profile === 'round') return BASE_WATCH_FACES_ROUND.concat(DYNAMIC_WATCH_FACES_ROUND);
-    if (profile === 'wide') return WATCH_FACES_WIDE.concat(DYNAMIC_WATCH_FACES_ROUND);
-    return [];
+    const base = (profile === 'round') ? BASE_WATCH_FACES_ROUND
+               : (profile === 'wide')  ? WATCH_FACES_WIDE : [];
+    return base.map(w => Object.assign({ series: 'Cơ bản' }, w)).concat(
+      (profile === 'round' || profile === 'wide') ? DYNAMIC_WATCH_FACES_ROUND : []
+    );
   }
 
   function computeActiveWatchFaceId(rb, profile) {
@@ -2303,13 +2306,31 @@
       return;
     }
 
-    const faces = getWatchFaceList(profile);
+    const allFaces = getWatchFaceList(profile);
+    const seriesOrder = ['Cơ bản', 'Naruto', 'Dragon Ball', 'One Punch Man', 'Anime khác'];
+    const counts = {};
+    allFaces.forEach((w) => {
+      const s = w.series || 'Anime khác';
+      counts[s] = (counts[s] || 0) + 1;
+    });
+    const availSeries = seriesOrder.filter((s) => counts[s] > 0);
+    if (!availSeries.includes(state.activeWfSeries)) state.activeWfSeries = 'Cơ bản';
+    const faces = allFaces.filter((w) => (w.series || 'Anime khác') === state.activeWfSeries);
+
     if (sub) {
       sub.textContent = profile === 'round' ? 'Round LCD 240×240' : 'Domee Wide 284×240';
     }
 
-    if (state.lastWfProfile !== profile || !container.querySelector('.wf-grid')) {
-      container.innerHTML = '<div class="wf-grid">' + faces.map((wf) => (
+    const renderKey = profile + '|' + state.activeWfSeries + '|' + allFaces.length;
+    if (state.lastWfProfile !== renderKey || !container.querySelector('.wf-grid')) {
+      const tabsHtml = '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">' + availSeries.map((s) => (
+        '<button type="button" class="wf-series-tab" data-series="' + esc(s) + '" style="padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;cursor:pointer;border:1px solid ' +
+        (s === state.activeWfSeries ? 'var(--accent,#EA580C)' : 'var(--border,#27272A)') + ';background:' +
+        (s === state.activeWfSeries ? 'var(--accent,#EA580C)' : 'var(--elevated,#18181B)') + ';color:' +
+        (s === state.activeWfSeries ? '#fff' : 'var(--text-2,#A1A1AA)') + ';">' + esc(s) + ' (' + counts[s] + ')</button>'
+      )).join('') + '</div>';
+
+      container.innerHTML = tabsHtml + '<div class="wf-grid">' + faces.map((wf) => (
         '<button type="button" class="wf-card' + (wf.id === activeId ? ' active' : '') + '" data-style="' + esc(wf.id) + '" data-label="' + esc(wf.label) + '" data-profile="' + esc(profile) + '">' +
           '<div class="wf-preview">' + wf.icon + '</div>' +
           '<div class="wf-info">' +
@@ -2319,12 +2340,19 @@
         '</button>'
       )).join('') + '</div>';
 
+      container.querySelectorAll('.wf-series-tab').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.activeWfSeries = btn.dataset.series;
+          state.lastWfProfile = '';
+          renderWatchFaces();
+        });
+      });
       container.querySelectorAll('.wf-card').forEach((card) => {
         card.addEventListener('click', () => {
           applyWatchFace(card.dataset.style, card.dataset.label, card.dataset.profile);
         });
       });
-      state.lastWfProfile = profile;
+      state.lastWfProfile = renderKey;
     } else {
       container.querySelectorAll('.wf-card').forEach((card) => {
         card.classList.toggle('active', card.dataset.style === activeId);
@@ -2668,7 +2696,7 @@
         if (state.termuxUrl) {
           fetch(state.termuxUrl.replace(/\/$/, '') + '/api/watchfaces').then(r => r.json()).then(d => {
             if (d && Array.isArray(d.items)) {
-              DYNAMIC_WATCH_FACES_ROUND = d.items.map(it => ({ id: it.id, label: it.label || it.id, icon: WF_ICONS.naruto }));
+              DYNAMIC_WATCH_FACES_ROUND = d.items.map(it => ({ id: it.id, label: it.label || it.id, series: it.series || 'Anime khác', icon: WF_ICONS.naruto }));
               state.lastWfProfile = '';
               renderAll();
             }
