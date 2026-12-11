@@ -117,6 +117,9 @@ def _norm_segment(seg: str) -> str:
     s = s.replace("->", " thành ").replace("→", " thành ")
     s = re.sub(r"\s+&\s+", " và ", s)
 
+    # 10) Strip stray CJK / Chinese characters so Vietnamese TTS never reads Chinese glitches
+    s = re.sub(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+", " ", s)
+
     # Collapse extra spaces
     s = re.sub(r"[ \t]{2,}", " ", s)
     return s.strip()

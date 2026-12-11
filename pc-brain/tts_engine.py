@@ -110,6 +110,37 @@ def synthesize_vieneu_wav(text: str, voice: str = "Hải Đăng") -> tuple[bool,
         return False, f"Lỗi tổng hợp giọng VieNeu ({v_key}): {exc}"
 
 
+def iter_vieneu_pcm_stream(text: str, voice: str = "Hải Đăng"):
+    """Yield (float32_mono_chunk, sample_rate) progressively via VieNeu infer_stream (~0.5s TTFA)."""
+    if not _has_vieneu():
+        return
+    clean = str(text or "").strip()[:600]
+    if not clean:
+        return
+    try:
+        import vn_tts_norm
+        clean = vn_tts_norm.normalize_for_tts(clean)[:600]
+    except Exception:
+        pass
+    import numpy as np
+
+    v_key = str(voice or "Hải Đăng").strip() or "Hải Đăng"
+    tts = _get_vieneu()
+    sr = int(getattr(tts, "sample_rate", 48000) or 48000)
+    v_obj = tts.get_preset_voice(v_key) if hasattr(tts, "get_preset_voice") else v_key
+    with _VIENEU_LOCK:
+        if hasattr(tts, "infer_stream"):
+            for chunk in tts.infer_stream(text=clean, voice=v_obj, apply_watermark=False):
+                arr = np.asarray(chunk, dtype=np.float32).squeeze()
+                if arr.size:
+                    yield arr, sr
+        else:
+            audio = tts.infer(text=clean, voice=v_obj)
+            arr = np.asarray(audio, dtype=np.float32).squeeze()
+            if arr.size:
+                yield arr, sr
+
+
 def prewarm_vieneu() -> None:
     """Pre-load VieNeu model and warm default Hải Đăng / Trúc Ly previews in background."""
     if not _has_vieneu():

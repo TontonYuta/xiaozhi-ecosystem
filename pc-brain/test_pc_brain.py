@@ -65,4 +65,15 @@ def test_chat_completion_ollama_and_llama_cpp():
 def test_build_status_and_tts_detect():
     st = server.build_status(config.load_config())
     assert st["ok"] is True and st["service"] == "xiaozhi-pc-brain"
-    assert tts_engine.detect_tts_engine() in ("piper", "espeak-ng", "say", "none")
+    assert tts_engine.detect_tts_engine() in ("vieneu", "piper", "espeak-ng", "say", "none")
+
+
+def test_desktop_ui_and_termux_url_present():
+    import os
+    assert os.path.isfile(server._DESKTOP_UI_PATH)
+    with open(server._DESKTOP_UI_PATH, encoding="utf-8") as f:
+        html = f.read()
+    assert "Xiaozhi Desktop" in html
+    assert "/api/proxy/sync_state" in html
+    assert "Ctrl+K" in html or "cmdk" in html.lower()
+    assert server.get_termux_base_url().startswith("http")

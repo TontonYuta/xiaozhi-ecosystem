@@ -13,17 +13,29 @@ Exposes:
 from __future__ import annotations
 
 import json
+import os
 import socket
 import threading
 import time
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from config import PcBrainConfig, load_config
 import llm_engine
+import local_tools
 import tts_engine
 
 CFG: PcBrainConfig = load_config()
+_TERMUX_OVERRIDE_URL: str = ""
+_DESKTOP_UI_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "desktop_ui.html")
+
+
+def get_termux_base_url() -> str:
+    if _TERMUX_OVERRIDE_URL:
+        return _TERMUX_OVERRIDE_URL
+    return local_tools.discover_termux_url()
 
 
 def build_status(cfg: PcBrainConfig = CFG) -> dict[str, Any]:
@@ -88,8 +100,59 @@ class PcBrainHandler(BaseHTTPRequestHandler):
         except Exception:
             return {}
 
+    def _proxy_termux(self, method: str, sub_path: str, raw_body: bytes | None = None) -> None:
+        base = get_termux_base_url().rstrip("/")
+        url = f"{base}/api/{sub_path.lstrip('/')}"
+        headers = {"Accept": "application/json"}
+        if raw_body is not None:
+            headers["Content-Type"] = self.headers.get("Content-Type") or "application/json"
+        req = urllib.request.Request(url, data=raw_body, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=25.0) as resp:
+                data = resp.read()
+                ctype = resp.headers.get("Content-Type") or "application/json; charset=utf-8"
+                self.send_response(resp.status)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+        except urllib.error.HTTPError as exc:
+            data = exc.read()
+            self.send_response(exc.code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        except Exception as exc:
+            self._send_json({"ok": False, "error": f"Không kết nối được Mi 10S ({base}): {exc}"}, 502)
+
     def do_GET(self) -> None:
         path = self.path.split("?", 1)[0]
+        qs = ("?" + self.path.split("?", 1)[1]) if "?" in self.path else ""
+        if path in ("/", "/desktop", "/index.html"):
+            if os.path.isfile(_DESKTOP_UI_PATH):
+                with open(_DESKTOP_UI_PATH, "rb") as f:
+                    data = f.read()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            self._send_json({"ok": False, "error": "desktop_ui.html missing"}, 404)
+            return
+        if path == "/api/desktop/config":
+            self._send_json({
+                "ok": True,
+                "pc_name": CFG.pc_name,
+                "port": CFG.port,
+                "termux_url": get_termux_base_url(),
+            })
+            return
+        if path.startswith("/api/proxy/"):
+            sub = path[len("/api/proxy/"):] + qs
+            self._proxy_termux("GET", sub)
+            return
         if path == "/health":
             self._send_json({"ok": True, "service": "xiaozhi-pc-brain", "name": CFG.pc_name})
             return
@@ -111,7 +174,23 @@ class PcBrainHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": False, "error": "Unauthorized"}, 401)
             return
         path = self.path.split("?", 1)[0]
+        qs = ("?" + self.path.split("?", 1)[1]) if "?" in self.path else ""
+        if path.startswith("/api/proxy/"):
+            n = int(self.headers.get("Content-Length", "0") or "0")
+            raw_body = self.rfile.read(n) if n > 0 else b"{}"
+            sub = path[len("/api/proxy/"):] + qs
+            self._proxy_termux("POST", sub, raw_body)
+            return
         body = self._read_json()
+
+        if path == "/api/desktop/config":
+            global _TERMUX_OVERRIDE_URL
+            new_url = str(body.get("termux_url") or "").strip().rstrip("/")
+            if new_url and not new_url.startswith("http"):
+                new_url = "http://" + new_url
+            _TERMUX_OVERRIDE_URL = new_url
+            self._send_json({"ok": True, "termux_url": get_termux_base_url()})
+            return
 
         if path == "/api/pc_brain/ask":
             text = str(body.get("text") or body.get("prompt") or "").strip()

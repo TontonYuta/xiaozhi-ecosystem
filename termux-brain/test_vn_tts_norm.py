@@ -34,3 +34,7 @@ def test_preserves_urls():
     out = normalize_for_tts("Mở link http://192.168.94.163:8003/xiaozhi/ota/ lúc 10/12/2026")
     assert "http://192.168.94.163:8003/xiaozhi/ota/" in out
     assert "ngày 10 tháng 12 năm 2026" in out
+
+
+def test_strips_stray_chinese_cjk():
+    assert normalize_for_tts("Xin chào 你好, hôm nay 10/12/2026 rất tốt 很好") == "Xin chào , hôm nay ngày 10 tháng 12 năm 2026 rất tốt"
