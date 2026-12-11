@@ -674,7 +674,7 @@ def _prepare_robot_transition(
                 pass
 
         # 2) Stop active Video stream whenever entering music/radio/video/map/watch_face
-        if target_mode in ("music", "radio", "video", "map", "watch_face"):
+        if target_mode in ("music", "radio", "video", "map", "watch_face", "watch_face_keep_music"):
             try:
                 import oled_local_worker
                 if oled_local_worker.get_local_stream_status().get("active"):
@@ -685,7 +685,7 @@ def _prepare_robot_transition(
                 pass
 
         # 3) Stop active Map stream whenever entering music/radio/video/map/watch_face
-        if target_mode in ("music", "radio", "video", "map", "watch_face"):
+        if target_mode in ("music", "radio", "video", "map", "watch_face", "watch_face_keep_music"):
             try:
                 import map_navigator
                 if map_navigator.get_map_status().get("active"):
@@ -735,16 +735,7 @@ def proxy_robot_control(payload: dict, *, keep_playlist: bool = False) -> tuple[
     elif act == "set_display_mode":
         _prepare_robot_transition("watch_face", _LAST_ROBOT_IP)
     elif act == "set_clock_style":
-        if oled_proxy:
-            try:
-                oled_proxy.stop_video_stream()
-            except Exception:
-                pass
-        if map_navigator:
-            try:
-                map_navigator.stop_map_stream()
-            except Exception:
-                pass
+        _prepare_robot_transition("watch_face_keep_music", _LAST_ROBOT_IP, keep_playlist=True)
         wf_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(norm_payload.get("style") or "").strip().lower())
         wf_meta_path = os.path.join(WATCHFACES_DIR, f"{wf_id}.json")
         wf_bin_path = os.path.join(WATCHFACES_DIR, f"{wf_id}.bin")
