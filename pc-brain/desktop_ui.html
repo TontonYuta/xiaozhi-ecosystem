@@ -222,6 +222,7 @@
     from { transform: rotate(0deg); }
     to { transform: rotate(360deg); }
   }
+  .btn-reload-app.spinning svg { animation: spin 750ms linear infinite; }
 
   /* Robot Roster */
   .robot-list {
@@ -1545,9 +1546,14 @@
         <div class="brand-mark" aria-hidden="true"><span class="brand-dot"></span></div>
         <span class="brand-title">Xiaozhi Desktop</span>
       </div>
-      <button type="button" class="kbd-trigger" id="open-palette-btn" title="Mở bảng lệnh nhanh (Ctrl+K)">
-        <span id="shortcut-mod">Ctrl</span><span>K</span>
-      </button>
+      <div style="display:flex;align-items:center;gap:6px">
+        <button type="button" class="kbd-trigger btn-reload-app" id="btn-app-reload" onclick="reloadApp()" title="Tải lại ứng dụng" aria-label="Tải lại ứng dụng" style="padding:4px 7px">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+        </button>
+        <button type="button" class="kbd-trigger" id="open-palette-btn" title="Mở bảng lệnh nhanh (Ctrl+K)">
+          <span id="shortcut-mod">Ctrl</span><span>K</span>
+        </button>
+      </div>
     </div>
 
     <div class="sidebar-scroll">
@@ -3473,6 +3479,12 @@
     ]);
     startPolling();
   }
+
+  window.reloadApp = function() {
+    const btn = document.getElementById('btn-app-reload');
+    if (btn) btn.classList.add('spinning');
+    setTimeout(() => window.location.reload(), 160);
+  };
 
   init();
 })();

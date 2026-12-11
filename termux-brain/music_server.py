@@ -732,31 +732,41 @@ def proxy_robot_control(payload: dict, *, keep_playlist: bool = False) -> tuple[
     elif act in ("play_music", "play_radio"):
         mode = "radio" if act == "play_radio" else "music"
         _prepare_robot_transition(mode, _LAST_ROBOT_IP, keep_playlist=keep_playlist)
-    elif act in ("set_clock_style", "set_display_mode"):
+    elif act == "set_display_mode":
         _prepare_robot_transition("watch_face", _LAST_ROBOT_IP)
-        if act == "set_clock_style":
-            wf_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(norm_payload.get("style") or "").strip().lower())
-            wf_meta_path = os.path.join(WATCHFACES_DIR, f"{wf_id}.json")
-            wf_bin_path = os.path.join(WATCHFACES_DIR, f"{wf_id}.bin")
-            if wf_id and os.path.isfile(wf_meta_path) and os.path.isfile(wf_bin_path):
-                try:
-                    with open(wf_meta_path, encoding="utf-8") as f:
-                        wf_meta = json.load(f)
-                    with open(wf_bin_path, "rb") as f:
-                        wf_blob = f.read()
-                    q = urllib.parse.urlencode({
-                        "name": wf_id,
-                        "w": int(wf_meta.get("w") or 102),
-                        "h": int(wf_meta.get("h") or 140),
-                        "accent": str(wf_meta.get("accent") or "F97316"),
-                    })
-                    st, txt = _robot_request(_LAST_ROBOT_IP, "POST", f"/api/watchface_pack?{q}", wf_blob, timeout=8.0)
-                    body = json.loads(txt) if txt else {}
-                    body.setdefault("ok", bool(body.get("success", st == 200)))
-                    _ROBOT_CACHE_TS = 0.0
-                    return st, body
-                except Exception as exc:
-                    return 502, {"ok": False, "error": f"Không đẩy được mặt đồng hồ {wf_id} ({_LAST_ROBOT_IP}): {exc}"}
+    elif act == "set_clock_style":
+        if oled_proxy:
+            try:
+                oled_proxy.stop_video_stream()
+            except Exception:
+                pass
+        if map_navigator:
+            try:
+                map_navigator.stop_map_stream()
+            except Exception:
+                pass
+        wf_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(norm_payload.get("style") or "").strip().lower())
+        wf_meta_path = os.path.join(WATCHFACES_DIR, f"{wf_id}.json")
+        wf_bin_path = os.path.join(WATCHFACES_DIR, f"{wf_id}.bin")
+        if wf_id and os.path.isfile(wf_meta_path) and os.path.isfile(wf_bin_path):
+            try:
+                with open(wf_meta_path, encoding="utf-8") as f:
+                    wf_meta = json.load(f)
+                with open(wf_bin_path, "rb") as f:
+                    wf_blob = f.read()
+                q = urllib.parse.urlencode({
+                    "name": wf_id,
+                    "w": int(wf_meta.get("w") or 102),
+                    "h": int(wf_meta.get("h") or 140),
+                    "accent": str(wf_meta.get("accent") or "F97316"),
+                })
+                st, txt = _robot_request(_LAST_ROBOT_IP, "POST", f"/api/watchface_pack?{q}", wf_blob, timeout=15.0)
+                body = json.loads(txt) if txt else {}
+                body.setdefault("ok", bool(body.get("success", st == 200)))
+                _ROBOT_CACHE_TS = 0.0
+                return st, body
+            except Exception as exc:
+                return 502, {"ok": False, "error": f"Không đẩy được mặt đồng hồ {wf_id} ({_LAST_ROBOT_IP}): {exc}"}
     try:
         raw = json.dumps(norm_payload, ensure_ascii=False).encode("utf-8")
         status, text = _robot_request(_LAST_ROBOT_IP, "POST", "/api/control", raw, timeout=4.0)
