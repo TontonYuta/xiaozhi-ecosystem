@@ -1370,6 +1370,9 @@ function setPlayTarget(tgt) {
   $('tgt-phone').classList.toggle('active', tgt === 'phone');
 }
 
+let lastMusicSearchItems = [];
+let lastVideoSearchItems = [];
+
 async function searchMusic() {
   const q = ($('song-input').value || '').trim();
   if (!q) return toast('Nhập tên bài hát cần tìm');
@@ -1377,13 +1380,13 @@ async function searchMusic() {
   try {
     const d = await api('/api/search?q=' + encodeURIComponent(q));
     const items = d.items || d.results || [];
-    if (!items.length) {
+    lastMusicSearchItems = items.slice(0, 6);
+    if (!lastMusicSearchItems.length) {
       $('search-results').innerHTML = '<div class="empty-state">Không tìm thấy kết quả phù hợp.</div>';
       return;
     }
-    $('search-results').innerHTML = items.slice(0, 6).map(it => {
+    $('search-results').innerHTML = lastMusicSearchItems.map((it, idx) => {
       const title = esc(it.title || it.name || '');
-      const url = esc(it.url || it.id || '');
       const dur = esc(it.duration_str || it.duration || '');
       return `<div class="item">
         <div class="item-body">
@@ -1391,10 +1394,16 @@ async function searchMusic() {
           <div class="item-sub">${dur || 'YouTube'}</div>
         </div>
         <div class="item-acts">
-          <button type="button" class="btn sm primary" onclick="playSpecificItem('${url}','${title.replace(/'/g, "\\'")}')">Phát</button>
+          <button type="button" class="btn sm primary" data-mus-idx="${idx}">Phát</button>
         </div>
       </div>`;
     }).join('');
+    $('search-results').querySelectorAll('[data-mus-idx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const it = lastMusicSearchItems[Number(btn.dataset.musIdx)];
+        if (it) playSpecificItem(it);
+      });
+    });
   } catch (_) {
     $('search-results').innerHTML = '<div class="empty-state">Lỗi tìm kiếm nhạc.</div>';
   }
@@ -1413,13 +1422,18 @@ async function playSearch() {
   }
 }
 
-async function playSpecificItem(urlOrId, title) {
+async function playSpecificItem(itemOrUrl, legacyTitle) {
+  const isObj = itemOrUrl && typeof itemOrUrl === 'object';
+  const id = isObj ? String(itemOrUrl.id || '') : '';
+  const url = isObj ? String(itemOrUrl.url || (id ? 'https://www.youtube.com/watch?v=' + id : '')) : String(itemOrUrl || '');
+  const title = isObj ? String(itemOrUrl.title || itemOrUrl.name || '') : String(legacyTitle || '');
+  const artist = isObj ? String(itemOrUrl.artist || itemOrUrl.channel || 'YouTube') : 'YouTube';
   if (playTarget === 'robot') {
-    const d = await postJson('/api/play_item', { url: urlOrId, title });
-    toast(d.message || (d.ok ? `Đang phát: ${title}` : 'Lỗi phát bài hát'));
+    const d = await postJson('/api/play_item', { id, url, title, artist, target: 'robot' });
+    toast(d.message || d.error || ((d.ok !== false && d.success !== false) ? `Đang phát: ${title}` : 'Lỗi phát bài hát'));
   } else {
-    const d = await postJson('/api/phone_play', { url: urlOrId, song: title });
-    toast(d.message || (d.ok ? `Đang phát trên điện thoại: ${title}` : 'Lỗi phát bài hát'));
+    const d = await postJson('/api/phone_play', { id, url, song: title });
+    toast(d.message || d.error || ((d.ok !== false && d.success !== false) ? `Đang phát trên điện thoại: ${title}` : 'Lỗi phát bài hát'));
   }
   setTimeout(refreshStatus, 700);
 }
@@ -1526,23 +1540,32 @@ async function searchOledVideo() {
   try {
     const d = await api('/api/search?q=' + encodeURIComponent(q));
     const items = d.items || d.results || [];
-    if (!items.length) {
+    lastVideoSearchItems = items.slice(0, 5);
+    if (!lastVideoSearchItems.length) {
       $('video-results').innerHTML = '<div class="empty-state">Không tìm thấy video.</div>';
       return;
     }
-    $('video-results').innerHTML = items.slice(0, 5).map(it => {
+    $('video-results').innerHTML = lastVideoSearchItems.map((it, idx) => {
       const title = esc(it.title || it.name || '');
-      const url = esc(it.url || it.id || '');
       return `<div class="item">
         <div class="item-body">
           <div class="item-title">${title}</div>
           <div class="item-sub">${esc(it.duration_str || 'YouTube')}</div>
         </div>
         <div class="item-acts">
-          <button type="button" class="btn sm primary" onclick="castOledVideo('${url}','${title.replace(/'/g, "\\'")}')">Chiếu</button>
+          <button type="button" class="btn sm primary" data-vid-idx="${idx}">Chiếu</button>
         </div>
       </div>`;
     }).join('');
+    $('video-results').querySelectorAll('[data-vid-idx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const it = lastVideoSearchItems[Number(btn.dataset.vidIdx)];
+        if (it) {
+          const url = it.url || (it.id ? ('https://www.youtube.com/watch?v=' + it.id) : '');
+          castOledVideo(url, it.title || it.name || '');
+        }
+      });
+    });
   } catch (_) {
     $('video-results').innerHTML = '<div class="empty-state">Lỗi tìm video.</div>';
   }
@@ -1551,8 +1574,8 @@ async function searchOledVideo() {
 async function castOledVideo(url, title) {
   toast('Đang gửi video lên màn hình Robot...');
   try {
-    const d = await postJson('/api/oled_video', { url, title });
-    toast(d.message || (d.ok ? 'Đang chiếu video' : 'Không chiếu được video'));
+    const d = await postJson('/api/oled_video', { url, query: title || url, title });
+    toast(d.message || d.error || (d.ok ? 'Đang chiếu video' : 'Không chiếu được video'));
     refreshOledStatus();
   } catch (_) { toast('Lỗi chiếu video'); }
 }
