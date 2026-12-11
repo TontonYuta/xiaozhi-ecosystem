@@ -2446,6 +2446,7 @@
         '<div class="media-actions">' +
           '<button type="button" class="btn-xs accent" data-cache-idx="' + idx + '" data-target="robot">Phát Robot</button>' +
           '<button type="button" class="btn-xs" data-cache-idx="' + idx + '" data-target="phone">Phát ĐT</button>' +
+          '<button type="button" class="btn-xs" data-cache-del="' + idx + '">Xóa</button>' +
         '</div>' +
       '</div>';
     }).join('');
@@ -2461,6 +2462,20 @@
           artist: it.artist || it.channel || '',
           url: it.url || ''
         }, target);
+      });
+    });
+    box.querySelectorAll('[data-cache-del]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const it = state.cachedItems[Number(btn.dataset.cacheDel)];
+        if (!it) return;
+        const id = String(it.id || it.video_id || it.filename || '').replace(/^vid:/, '').replace(/\.mp3$/i, '');
+        try {
+          await apiPost('/api/proxy/library', { action: 'delete', id });
+          toast('Đã xóa khỏi kho: ' + (it.title || id), 'ok');
+          refreshAll();
+        } catch (err) {
+          toast('Lỗi xóa bài: ' + err.message, 'err');
+        }
       });
     });
   }
@@ -2530,6 +2545,7 @@
           '<button type="button" class="btn-xs accent" data-yt-idx="' + idx + '" data-yt-act="robot">Phát Robot</button>' +
           '<button type="button" class="btn-xs" data-yt-idx="' + idx + '" data-yt-act="phone">Phát ĐT</button>' +
           '<button type="button" class="btn-xs" data-yt-idx="' + idx + '" data-yt-act="video">Chiếu Video</button>' +
+          '<button type="button" class="btn-xs" data-yt-idx="' + idx + '" data-yt-act="save">Lưu kho</button>' +
         '</div>' +
       '</div>';
     }).join('');
@@ -2549,9 +2565,31 @@
         } else if (act === 'video') {
           const url = it.url || (it.id ? ('https://www.youtube.com/watch?v=' + it.id) : '');
           pushOledVideo(url, it.title || '');
+        } else if (act === 'save') {
+          saveToLibrary(it, btn);
         }
       });
     });
+  }
+
+  async function saveToLibrary(it, btn) {
+    if (btn) { btn.disabled = true; btn.textContent = 'Đang lưu...'; }
+    try {
+      const cleanId = String(it.id || '').replace(/^vid:/, '').replace(/\.mp3$/i, '');
+      const res = await apiPost('/api/proxy/library/download', {
+        id: cleanId,
+        url: it.url || (cleanId ? ('https://www.youtube.com/watch?v=' + cleanId) : ''),
+        title: it.title || '',
+        artist: it.artist || it.channel || it.uploader || 'YouTube',
+        duration: it.duration || 0
+      });
+      toast(res.message || 'Đang tải vào kho Mi 10S...', 'ok');
+      if (btn) btn.textContent = res.already_cached ? 'Đã có' : 'Đã gửi';
+      setTimeout(() => refreshAll(), 5000);
+    } catch (err) {
+      toast('Lỗi lưu kho: ' + err.message, 'err');
+      if (btn) { btn.disabled = false; btn.textContent = 'Lưu kho'; }
+    }
   }
 
   async function playMediaItem(item, target) {
