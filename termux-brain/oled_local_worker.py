@@ -887,11 +887,13 @@ class _LocalStreamSession:
             self.audio_ready_event.set()
             return
 
+        if self.stop_event.is_set():
+            return
         self._audio_server = _EphemeralAudioServer(mp3_path, self.done_event, self.stop_event)
         port = self._audio_server.start()
         local_ip = _get_local_ip_for(self.robot_ip)
         url = f"http://{local_ip}:{port}/live.mp3"
-        if _post_robot_control(self.robot_ip, {"action": "play_radio_url", "url": url}):
+        if not self.stop_event.is_set() and _post_robot_control(self.robot_ip, {"action": "play_radio_url", "url": url}):
             self._audio_started = True
         self.audio_ready_event.set()
 

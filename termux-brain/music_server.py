@@ -50,6 +50,7 @@ os.makedirs(CACHE_DIR, exist_ok=True)
 QUERY_INDEX_PATH = os.path.join(CACHE_DIR, "query_index.json")
 
 _STATE_LOCK = threading.Lock()
+_MEDIA_TRANSITION_LOCK = threading.Lock()
 _PENDING: dict[str, dict] = {}
 _QUERY_INDEX: dict[str, str] = {}
 _START_TIME = time.time()
@@ -134,6 +135,7 @@ def _is_bridge_running() -> bool:
 _ROBOT_LOCKS_GUARD = threading.Lock()
 _ROBOT_IP_LOCKS: dict[str, threading.Lock] = {}
 _ROBOT_STATE_LOCK = threading.Lock()
+_MEDIA_TRANSITION_LOCK = threading.Lock()
 _ROBOT_EPOCH: int = 0
 _ROBOT_CONN: http.client.HTTPConnection | None = None
 _ROBOT_CONN_IP: str = ""
@@ -635,7 +637,73 @@ def _fetch_robot_status(force: bool = False) -> dict | None:
     return None
 
 
-def proxy_robot_control(payload: dict) -> tuple[int, dict]:
+def _prepare_robot_transition(
+    target_mode: str,
+    target_ip: str = "",
+    *,
+    keep_playlist: bool = False,
+) -> None:
+    """Single-flight state coordinator preventing conflicts across music, video, map, and watch faces."""
+    ip = (target_ip or _LAST_ROBOT_IP or "").strip()
+    with _MEDIA_TRANSITION_LOCK:
+        stopped_visual = False
+        stopped_audio = False
+
+        # 1) Stop active playlist if user explicitly switches away from playlist or to video/map/watch_face
+        if not keep_playlist or target_mode in ("video", "map", "watch_face"):
+            try:
+                with _PL_LOCK:
+                    if _PL_STATE.get("active") or _PL_STATE.get("repeat_one"):
+                        _PL_STATE["stop"] = True
+                        _PL_STATE["active"] = False
+                        _PL_STATE["repeat_one"] = False
+            except Exception:
+                pass
+
+        # 2) Stop active Video stream whenever entering music/radio/video/map/watch_face
+        if target_mode in ("music", "radio", "video", "map", "watch_face"):
+            try:
+                import oled_local_worker
+                if oled_local_worker.get_local_stream_status().get("active"):
+                    import oled_proxy
+                    oled_proxy.stop_oled_video_from_app()
+                    stopped_visual = True
+            except Exception:
+                pass
+
+        # 3) Stop active Map stream whenever entering music/radio/video/map/watch_face
+        if target_mode in ("music", "radio", "video", "map", "watch_face"):
+            try:
+                import map_navigator
+                if map_navigator.get_map_status().get("active"):
+                    map_navigator.stop_map()
+                    stopped_visual = True
+            except Exception:
+                pass
+
+        # 4) Abort in-flight MP3 transcode pipes & phone audio on mode switch
+        if target_mode in ("music", "radio", "video", "map", "watch_face"):
+            try:
+                _abort_active_streams()
+                stopped_audio = True
+            except Exception:
+                pass
+
+        # 5) Explicitly stop robot playback when entering video, map, or watch_face
+        if ip and target_mode in ("video", "map", "watch_face"):
+            try:
+                _robot_request(ip, "POST", "/api/control", b'{"action":"stop_media"}', timeout=2.5)
+                stopped_audio = True
+            except Exception:
+                pass
+
+        if stopped_visual:
+            time.sleep(0.45)
+        elif stopped_audio and target_mode in ("video", "map", "watch_face"):
+            time.sleep(0.25)
+
+
+def proxy_robot_control(payload: dict, *, keep_playlist: bool = False) -> tuple[int, dict]:
     global _ROBOT_CACHE_TS
     if not _LAST_ROBOT_IP:
         _fetch_robot_status(force=True)
@@ -649,31 +717,10 @@ def proxy_robot_control(payload: dict) -> tuple[int, dict]:
     elif act == "volume":
         norm_payload["action"] = "set_volume"
     elif act in ("play_music", "play_radio"):
-        # Stop any active video/map stream cleanly BEFORE starting music so Domee exits
-        # Direct-DMA video (lvgl_port_resume) and MusicVisualizer renders cleanly.
-        # (Never send redundant async stop_media: ESP32 PlayMusic() stops prior audio itself.)
-        try:
-            stopped_visual = False
-            try:
-                import oled_local_worker
-                if oled_local_worker.get_local_stream_status().get("active"):
-                    import oled_proxy
-                    oled_proxy.stop_oled_video_from_app()
-                    stopped_visual = True
-            except Exception:
-                pass
-            try:
-                import map_navigator
-                if map_navigator.get_map_status().get("active"):
-                    map_navigator.stop_map()
-                    stopped_visual = True
-            except Exception:
-                pass
-            if stopped_visual:
-                _abort_active_streams()
-                time.sleep(0.45)
-        except Exception:
-            pass
+        mode = "radio" if act == "play_radio" else "music"
+        _prepare_robot_transition(mode, _LAST_ROBOT_IP, keep_playlist=keep_playlist)
+    elif act in ("set_clock_style", "set_display_mode"):
+        _prepare_robot_transition("watch_face", _LAST_ROBOT_IP)
     try:
         raw = json.dumps(norm_payload, ensure_ascii=False).encode("utf-8")
         status, text = _robot_request(_LAST_ROBOT_IP, "POST", "/api/control", raw, timeout=4.0)
@@ -1414,6 +1461,8 @@ def _extract_direct_audio_url(video_url: str) -> str:
         }
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(video_url, download=False)
+        if isinstance(info, dict) and isinstance(info.get("entries"), list) and info["entries"]:
+            info = info["entries"][0]
         if isinstance(info, dict):
             return str(info.get("url") or "")
     except Exception:
@@ -1526,7 +1575,7 @@ def _robot_playlist_worker() -> None:
 
         if not just_monitor:
             print(f"[{_ts()}] [PLAYLIST] Playing ({'repeat-1' if repeat_one else 'queue'}): {title}", flush=True)
-            proxy_robot_control({"action": "play_music", "song": f"vid:{vid}", "artist": ""})
+            proxy_robot_control({"action": "play_music", "song": f"vid:{vid}", "artist": ""}, keep_playlist=True)
 
         started_playing = just_monitor
         if not started_playing:
@@ -2540,11 +2589,6 @@ class MusicHandler(BaseHTTPRequestHandler):
             trigger_restart_brain()
             return
         if path == "/api/oled_video":
-            try:
-                import map_navigator
-                map_navigator.stop_map()
-            except Exception:
-                pass
             import oled_proxy
             payload = self._read_json_body()
             caller_ip = (self.client_address[0] if self.client_address else "") or ""
@@ -2554,6 +2598,7 @@ class MusicHandler(BaseHTTPRequestHandler):
                 with _ROBOTS_LOCK:
                     known_ips = set(_ROBOTS.keys())
                 target_ip = caller_ip if (caller_ip and caller_ip != "127.0.0.1" and caller_ip in known_ips) else _LAST_ROBOT_IP
+            _prepare_robot_transition("video", target_ip)
             active_type, active_w, active_h = get_robot_stream_target(target_ip)
             st, body = oled_proxy.start_oled_video_from_app(
                 payload,
@@ -2578,6 +2623,7 @@ class MusicHandler(BaseHTTPRequestHandler):
                 with _ROBOTS_LOCK:
                     known_ips = set(_ROBOTS.keys())
                 ip = caller_ip if (caller_ip and caller_ip != "127.0.0.1" and caller_ip in known_ips) else (_LAST_ROBOT_IP or "")
+            _prepare_robot_transition("map", ip)
             _, active_w, active_h = get_robot_stream_target(ip)
             res = map_navigator.start_map(
                 robot_ip=ip,
@@ -2816,6 +2862,7 @@ class MusicHandler(BaseHTTPRequestHandler):
             html = _load_ui_html()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
             self.send_header("Content-Length", str(len(html)))
             self.end_headers()
             self.wfile.write(html)
