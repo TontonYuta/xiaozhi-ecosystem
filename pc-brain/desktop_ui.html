@@ -2321,8 +2321,16 @@
       sub.textContent = profile === 'round' ? 'Round LCD 240×240' : 'Domee Wide 284×240';
     }
 
-    const renderKey = profile + '|' + state.activeWfSeries + '|' + allFaces.length;
+    const musicMode = (rb && rb.music_ui_mode === 'mini') ? 'mini' : 'full';
+    const renderKey = profile + '|' + state.activeWfSeries + '|' + allFaces.length + '|' + musicMode;
     if (state.lastWfProfile !== renderKey || !container.querySelector('.wf-grid')) {
+      const modeBarHtml = '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;padding:7px 10px;background:var(--elevated,#18181B);border:1px solid var(--border,#27272A);border-radius:8px;">' +
+        '<span style="font-size:12px;font-weight:600;color:var(--text-2,#A1A1AA);">Sóng nhạc</span>' +
+        '<div style="display:flex;gap:6px;">' +
+          '<button type="button" class="wf-mm-btn" data-mode="full" style="padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;cursor:pointer;border:1px solid ' + (musicMode === 'full' ? 'var(--accent,#EA580C)' : 'var(--border,#27272A)') + ';background:' + (musicMode === 'full' ? 'var(--accent,#EA580C)' : 'transparent') + ';color:' + (musicMode === 'full' ? '#fff' : 'var(--text-2,#A1A1AA)') + ';">Toàn màn hình</button>' +
+          '<button type="button" class="wf-mm-btn" data-mode="mini" style="padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;cursor:pointer;border:1px solid ' + (musicMode === 'mini' ? 'var(--accent,#EA580C)' : 'var(--border,#27272A)') + ';background:' + (musicMode === 'mini' ? 'var(--accent,#EA580C)' : 'transparent') + ';color:' + (musicMode === 'mini' ? '#fff' : 'var(--text-2,#A1A1AA)') + ';">Trên đồng hồ</button>' +
+        '</div></div>';
+
       const tabsHtml = '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">' + availSeries.map((s) => (
         '<button type="button" class="wf-series-tab" data-series="' + esc(s) + '" style="padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;cursor:pointer;border:1px solid ' +
         (s === state.activeWfSeries ? 'var(--accent,#EA580C)' : 'var(--border,#27272A)') + ';background:' +
@@ -2330,7 +2338,7 @@
         (s === state.activeWfSeries ? '#fff' : 'var(--text-2,#A1A1AA)') + ';">' + esc(s) + ' (' + counts[s] + ')</button>'
       )).join('') + '</div>';
 
-      container.innerHTML = tabsHtml + '<div class="wf-grid">' + faces.map((wf) => (
+      container.innerHTML = modeBarHtml + tabsHtml + '<div class="wf-grid">' + faces.map((wf) => (
         '<button type="button" class="wf-card' + (wf.id === activeId ? ' active' : '') + '" data-style="' + esc(wf.id) + '" data-label="' + esc(wf.label) + '" data-profile="' + esc(profile) + '">' +
           '<div class="wf-preview">' + wf.icon + '</div>' +
           '<div class="wf-info">' +
@@ -2339,6 +2347,15 @@
           '</div>' +
         '</button>'
       )).join('') + '</div>';
+
+      container.querySelectorAll('.wf-mm-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          robotControl({ action: 'set_music_mode', mode: btn.dataset.mode }).then(() => {
+            state.lastWfProfile = '';
+            refreshAll();
+          });
+        });
+      });
 
       container.querySelectorAll('.wf-series-tab').forEach((btn) => {
         btn.addEventListener('click', () => {
