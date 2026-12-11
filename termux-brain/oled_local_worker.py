@@ -42,10 +42,10 @@ MAGIC_MJPG = b"MJPG"
 MAGIC_MJPG_STOP = b"STOP"
 
 ANTI_CRACKLE_AF = (
-    "highpass=f=200,lowpass=f=10000,equalizer=f=2600:t=q:w=1.4:g=1.2,"
-    "volume=-3dB,alimiter=limit=0.78:attack=5:release=50"
+    "highpass=f=200,lowpass=f=8000,"
+    "volume=-6dB,alimiter=limit=0.78:attack=5:release=50"
 )
-PREBUFFER_BYTES = 32 * 1024  # 32 KB (~2.6s of 96kbps mono MP3 to eliminate Wi-Fi/CPU audio underruns)
+PREBUFFER_BYTES = 48 * 1024  # 48 KB (~6s of 64kbps 24kHz mono MP3 to eliminate Wi-Fi/CPU audio underruns)
 DEFAULT_FPS = 18
 DEFAULT_CONTRAST = 1.35
 DEFAULT_PRESET = "detail"  # "detail" (Floyd-Steinberg dither) or "anime" (crisp edges)
@@ -468,11 +468,15 @@ def build_ffmpeg_cmd(
                 "-af",
                 ANTI_CRACKLE_AF,
                 "-ar",
-                "44100",
+                "24000",
                 "-ac",
                 "1",
                 "-b:a",
-                "96k",
+                "64k",
+                "-map_metadata",
+                "-1",
+                "-write_id3v1",
+                "0",
                 "-write_xing",
                 "0",
                 "-id3v2_version",
