@@ -108,7 +108,7 @@ class PcBrainHandler(BaseHTTPRequestHandler):
             headers["Content-Type"] = self.headers.get("Content-Type") or "application/json"
         req = urllib.request.Request(url, data=raw_body, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=8.0) as resp:
+            with urllib.request.urlopen(req, timeout=25.0) as resp:
                 data = resp.read()
                 ctype = resp.headers.get("Content-Type") or "application/json; charset=utf-8"
                 self.send_response(resp.status)
