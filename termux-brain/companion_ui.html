@@ -1212,9 +1212,21 @@ function toast(msg) {
   toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
 }
 
+let sliderLockUntil = 0;
+
 async function api(url, opts) {
   const r = await fetch(url, Object.assign({ cache: 'no-store' }, opts || {}));
-  return r.json();
+  let data = null;
+  try {
+    data = await r.json();
+  } catch (_) {
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    throw new Error('Phản hồi không hợp lệ');
+  }
+  if (!r.ok && data && !data.error && !data.message) {
+    throw new Error('HTTP ' + r.status);
+  }
+  return data;
 }
 
 async function postJson(url, body) {
@@ -1265,15 +1277,20 @@ function switchTab(name, btn) {
 async function robotCtrl(payload) {
   try {
     const d = await postJson('/api/robot_control', payload);
-    toast(d.message || (d.ok ? 'Đã gửi lệnh' : (d.error || 'Lỗi kết nối robot')));
-    setTimeout(refreshStatus, 650);
-  } catch (_) {
-    toast('Không kết nối được tới Robot');
+    const ok = !!(d && (d.ok || d.success));
+    toast((d && (d.message || d.error)) || (ok ? 'Đã gửi lệnh' : 'Lỗi kết nối robot'));
+    setTimeout(refreshStatus, ok ? 650 : 120);
+    return ok;
+  } catch (err) {
+    toast('Không kết nối được tới Robot' + (err && err.message ? ' (' + err.message + ')' : ''));
+    setTimeout(refreshStatus, 150);
+    return false;
   }
 }
 
 function setVolume(v, debounceMs) {
   const vol = Math.max(0, Math.min(100, parseInt(v, 10) || 0));
+  sliderLockUntil = Date.now() + 1800;
   currentVolume = vol;
   $('vol-slider').value = vol;
   syncSliderFill($('vol-slider'));
@@ -1289,6 +1306,7 @@ function stepVolume(delta) { setVolume(currentVolume + delta, 180); }
 
 function setOledBrightness(v, debounceMs) {
   const pct = Math.max(0, Math.min(100, parseInt(v, 10) || 0));
+  sliderLockUntil = Date.now() + 1800;
   currentBrightness = pct;
   $('bright-slider').value = pct;
   syncSliderFill($('bright-slider'));
@@ -2108,13 +2126,13 @@ function applyRobotMeta(rb) {
     $('hero-state-pill').className = 'badge ' + (online ? 'ok' : '');
   }
 
-  if (typeof rb.volume === 'number') {
+  if (typeof rb.volume === 'number' && Date.now() >= sliderLockUntil && document.activeElement !== $('vol-slider')) {
     currentVolume = rb.volume;
     $('vol-slider').value = currentVolume;
     syncSliderFill($('vol-slider'));
     $('vol-val').textContent = currentVolume + '%';
   }
-  if (typeof rb.brightness === 'number') {
+  if (typeof rb.brightness === 'number' && Date.now() >= sliderLockUntil && document.activeElement !== $('bright-slider')) {
     currentBrightness = rb.brightness;
     $('bright-slider').value = currentBrightness;
     syncSliderFill($('bright-slider'));
@@ -2246,6 +2264,13 @@ async function refreshStatus() {
 
 /* Boot & Battery-Friendly Polling (pauses on document.hidden) */
 (function init() {
+  ['vol-slider', 'bright-slider'].forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    ['pointerdown', 'touchstart'].forEach((ev) => {
+      el.addEventListener(ev, () => { sliderLockUntil = Date.now() + 2500; }, { passive: true });
+    });
+  });
   syncSliderFill($('vol-slider'));
   syncSliderFill($('bright-slider'));
   loadDynamicWatchFaces();
