@@ -1,0 +1,100 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[top=0.55in,bottom=0.55in,left=0.6in,right=0.6in]{geometry}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{hyperref}
+\usepackage{titlesec}
+
+\definecolor{accent}{HTML}{1E3A5F}
+\definecolor{muted}{HTML}{4B5563}
+\definecolor{rulegray}{HTML}{D1D5DB}
+
+\hypersetup{
+    colorlinks=true,
+    urlcolor=accent,
+    linkcolor=accent
+}
+
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0pt}
+
+\titleformat{\section}
+  {\normalsize\bfseries\color{accent}}
+  {}
+  {0em}
+  {\MakeUppercase}
+  [\vspace{-6pt}\textcolor{rulegray}{\rule{\textwidth}{0.6pt}}\vspace{-2pt}]
+
+\titlespacing*{\section}{0pt}{10pt}{5pt}
+
+\setlist[itemize]{leftmargin=1.3em, topsep=2pt, itemsep=2pt, parsep=0pt}
+
+\newcommand{\projecthead}[3]{%
+  \vspace{4pt}
+  \noindent\textbf{#1} \hfill {\small\color{muted}#2}\\
+  {\small\color{muted}\textit{#3}}\par\vspace{1pt}
+}
+
+\begin{document}
+
+% Header
+\begin{center}
+  {\LARGE\bfseries [Your Full Name]}\\[4pt]
+  {\small\color{muted}
+    AI Engineer Intern Applicant \quad|\quad
+    \href{mailto:huyhoang6altt@gmail.com}{huyhoang6altt@gmail.com} \quad|\quad
+    \href{https://github.com/TontonYuta}{github.com/TontonYuta} \quad|\quad
+    [Phone Number] \quad|\quad
+    [City, Vietnam]
+  }
+\end{center}
+\vspace{2pt}
+
+% Summary
+\section{Summary}
+Computer Science / IT student focused on applied AI systems, retrieval-augmented generation, and low-latency voice pipelines. Experienced in building end-to-end AI applications that span backend inference, multimodal document extraction, edge hardware integration, and automated testing.
+
+% Education
+\section{Education}
+\noindent\textbf{[Your University Name]} \hfill {\small\color{muted}[Expected Graduation, e.g., 2026]}\\
+{\small B.S. in [Computer Science / Information Technology] \hfill GPA: [X.XX / 4.00]}\par
+
+% Technical Skills
+\section{Technical Skills}
+\begin{itemize}[leftmargin=0em, label={}]
+  \item \textbf{AI \& NLP:} RAG (Adaptive CRAG, Hybrid BM25 + Semantic Search, Self-RAG), RAGAS evaluation, Multimodal Vision OCR, Structured Output (Pydantic), Local LLM serving (Ollama, llama.cpp), ONNX TTS (Piper, VieNeu), Edge Wake Word (ESP-SR WakeNet9 / MultiNet7).
+  \item \textbf{Backend \& Systems:} Python (FastAPI, asyncio, SQLite WAL, PostgreSQL), C++ (ESP-IDF, FreeRTOS, LVGL), REST APIs, WebSockets, Docker, Linux.
+  \item \textbf{Frontend \& Mobile:} React 19, TypeScript, Tailwind CSS, Android WebView (Java/SDK), Playwright, Pytest.
+\end{itemize}
+
+% Projects
+\section{Selected Projects}
+
+\projecthead{Clinical Ward — Healthcare AI Copilot \& Multimodal Vision System (DoAn2)}{Python, FastAPI, React 19, TypeScript}{Decoupled Clinical Decision Support (CDSS), Adaptive RAG \& Medical OCR}
+\begin{itemize}
+  \item Built a clinical AI assistant backed by an Adaptive Corrective RAG pipeline combining SQLite FTS5 / BM25 lexical retrieval, vector semantic caching, and Self-RAG verification to ground drug monograph queries and reduce hallucinations.
+  \item Implemented a multimodal medical OCR workflow using Gemini Vision with Pydantic schema validation to parse handwritten prescriptions and pharmacy invoices, feeding a multi-drug interaction (DDI) and dosage safety engine.
+  \item Designed a dual-tier exact and semantic response cache alongside a deterministic TypeScript CDSS fallback for sub-5ms offline clinical rule checks.
+  \item Verified retrieval quality and system reliability through automated evaluation and integration suites covering RAGAS metrics, clinical routing, and cold-chain domain rules.
+\end{itemize}
+
+\projecthead{Xiaozhi Ecosystem — Hybrid Edge-to-Local Voice AI \& Multi-Device Control}{C++ (ESP-IDF), Python, Android, Linux/Windows}{End-to-End Voice Assistant across ESP32-S3 Hardware, Android Gateway, and PC Local AI}
+\begin{itemize}
+  \item Engineered a multi-device voice ecosystem linking ESP32-S3 boards (284x240 LCD, 240x240 Round LCD, 128x64 OLED), an Android Termux gateway, a PC Local LLM/TTS server, and a lightweight 17 KB LineageOS remote APK.
+  \item Configured on-device quantized wake-word detection (WakeNet9 and MultiNet7 English) on ESP32-S3, routing speech interactions to local Ollama / llama.cpp models and ONNX neural TTS (Piper / VieNeu) or cloud fallback.
+  \item Developed real-time 12--20 band PCM FFT audio visualization and dynamic RGB565A8 sprite watch faces on LVGL while offloading rendering from the HTTP task to prevent stack overflows under tight internal SRAM constraints.
+  \item Built a low-latency live-pipe media streamer (yt-dlp, ffmpeg, HTTP 206 range streaming, YouTube Mix prefetching) and cross-platform PC audio/brightness control, backed by 134 automated pytest unit tests.
+\end{itemize}
+
+% Achievements / Additional
+\section{Additional}
+\begin{itemize}
+  \item Maintained clean Git workflows, cross-device OTA firmware deployment pipelines (Docker + ESP-IDF), and automated regression test suites across Python and web clients.
+  \item Comfortable working in Linux environments, debugging hardware-software bottlenecks, and reading English technical documentation.
+\end{itemize}
+
+\end{document}

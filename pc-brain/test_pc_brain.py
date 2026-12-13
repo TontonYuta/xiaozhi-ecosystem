@@ -77,3 +77,17 @@ def test_desktop_ui_and_termux_url_present():
     assert "/api/proxy/sync_state" in html
     assert "Ctrl+K" in html or "cmdk" in html.lower()
     assert server.get_termux_base_url().startswith("http")
+
+
+def test_pc_media_status_and_volume(monkeypatch):
+    import pc_media
+    monkeypatch.setattr(pc_media, "_run_quiet", lambda cmd, timeout=2.5: (0, "Volume: 0.72"))
+    st = pc_media.get_status("Test PC", "192.168.1.50")
+    assert st["screen_type"] == "pc" and st["type"] == "pc"
+    assert st["name"] == "Test PC" and st["is_playing"] is False
+    res = pc_media.set_system_volume(55)
+    assert res["ok"] is True and res["volume"] == 55
+    br = pc_media.set_system_brightness(45)
+    assert br["ok"] is True and br["brightness"] == 45
+    mk = pc_media.media_key("media_next")
+    assert "ok" in mk

@@ -593,6 +593,12 @@ body.has-mini .toast { bottom: calc(var(--nav-h) + var(--safe-b) + 74px); }
         <path d="M16 16h5v5"/>
       </svg>
     </button>
+    <button type="button" class="scan-btn" id="btn-app-reload" onclick="reloadApp()" title="Tải lại ứng dụng" aria-label="Tải lại ứng dụng">
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+        <polyline points="21 3 21 9 15 9"/>
+      </svg>
+    </button>
   </div>
 </header>
 
@@ -680,6 +686,36 @@ body.has-mini .toast { bottom: calc(var(--nav-h) + var(--safe-b) + 74px); }
         <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
       </button>
       <button type="button" class="btn primary" onclick="sendVoiceCommand()">Gửi</button>
+    </div>
+  </div>
+
+  <!-- PC Remote Controls (visible only when PC device selected) -->
+  <div class="card" id="pc-control-card" style="display:none">
+    <div class="card-head">
+      <div class="card-title">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+        <span>Điều khiển Máy tính (PC)</span>
+      </div>
+      <span class="badge ok">LAN :8890</span>
+    </div>
+    <div class="input-row" style="margin-bottom:8px">
+      <input type="text" class="input" id="pc-url-input" placeholder="Dán link YouTube / Web mở trên màn hình PC..." onkeydown="if(event.key==='Enter')pcOpenUrl()">
+      <button type="button" class="btn primary" onclick="pcOpenUrl()">Mở trên PC</button>
+    </div>
+    <div class="input-row" style="margin-bottom:10px">
+      <input type="text" class="input" id="pc-speak-input" placeholder="Nhập thông báo để PC đọc ra loa..." onkeydown="if(event.key==='Enter')pcSpeak()">
+      <button type="button" class="btn" onclick="pcSpeak()">Đọc loa PC</button>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:8px">
+      <button type="button" class="btn sm" onclick="pcAction('mute')">Tắt tiếng</button>
+      <button type="button" class="btn sm" onclick="pcAction('media_prev')">Bài trước</button>
+      <button type="button" class="btn sm" onclick="pcAction('media_play_pause')">Play/Pause</button>
+      <button type="button" class="btn sm" onclick="pcAction('media_next')">Bài sau</button>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px">
+      <button type="button" class="btn sm" onclick="pcAction('lock')">Khóa màn hình</button>
+      <button type="button" class="btn sm" onclick="if(confirm('Đưa máy tính vào chế độ ngủ (Sleep)?'))pcAction('sleep')">Ngủ (Sleep)</button>
+      <button type="button" class="btn sm" style="color:var(--danger);border-color:rgba(239,68,68,.35)" onclick="if(confirm('Xác nhận TẮT MÁY TÍNH từ xa?'))pcAction('shutdown')">Tắt máy</button>
     </div>
   </div>
 
@@ -836,9 +872,21 @@ body.has-mini .toast { bottom: calc(var(--nav-h) + var(--safe-b) + 74px); }
     <!-- Search Results -->
     <div id="search-results" class="list" style="margin-top:8px"></div>
 
+    <!-- Synced Playback Progress + Up Next -->
+    <div id="music-sync-wrap" style="margin-top:10px;display:none">
+      <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--text-3);font-variant-numeric:tabular-nums;margin-bottom:4px">
+        <span id="music-pos-txt">00:00</span>
+        <span id="music-dur-txt">--:--</span>
+      </div>
+      <div style="height:4px;background:var(--elevated);border-radius:999px;overflow:hidden">
+        <div id="music-prog-fill" style="height:100%;width:0%;background:var(--accent);transition:width 400ms linear"></div>
+      </div>
+      <div id="music-upnext-txt" style="margin-top:6px;font-size:11.5px;color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:none"></div>
+    </div>
+
     <!-- Transport Controls -->
     <div class="transport-row">
-      <button type="button" class="icon-btn" onclick="playlistNext()" title="Bài tiếp theo" aria-label="Bài tiếp theo">
+      <button type="button" class="icon-btn" onclick="playlistNext()" title="Bài tiếp theo (Tự chọn ngẫu nhiên)" aria-label="Bài tiếp theo">
         <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
       </button>
       <button type="button" class="icon-btn primary" onclick="stopAllMedia()" title="Dừng phát" aria-label="Dừng phát">
@@ -847,6 +895,7 @@ body.has-mini .toast { bottom: calc(var(--nav-h) + var(--safe-b) + 74px); }
       <button type="button" class="icon-btn" id="btn-repeat" onclick="cycleRepeat()" title="Chế độ lặp" aria-label="Chế độ lặp">
         <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
       </button>
+      <button type="button" class="btn sm primary" id="btn-autoplay" onclick="toggleAutoplay()" title="Tự động phát tiếp bài liên quan như YouTube">Tự phát: Bật</button>
     </div>
   </div>
 
@@ -1210,9 +1259,21 @@ function toast(msg) {
   toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
 }
 
+let sliderLockUntil = 0;
+
 async function api(url, opts) {
   const r = await fetch(url, Object.assign({ cache: 'no-store' }, opts || {}));
-  return r.json();
+  let data = null;
+  try {
+    data = await r.json();
+  } catch (_) {
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    throw new Error('Phản hồi không hợp lệ');
+  }
+  if (!r.ok && data && !data.error && !data.message) {
+    throw new Error('HTTP ' + r.status);
+  }
+  return data;
 }
 
 async function postJson(url, body) {
@@ -1232,6 +1293,7 @@ function getRobotFormFactorBadge(rb) {
 }
 
 function getScreenName() {
+  if (currentRobotType === 'pc') return 'Loa Máy tính (PC)';
   if (currentRobotType === 'oled') return 'OLED 128×64';
   if (currentScreenWidth >= 280) return 'Wide 284×240';
   return 'Tròn 240×240';
@@ -1263,15 +1325,20 @@ function switchTab(name, btn) {
 async function robotCtrl(payload) {
   try {
     const d = await postJson('/api/robot_control', payload);
-    toast(d.message || (d.ok ? 'Đã gửi lệnh' : (d.error || 'Lỗi kết nối robot')));
-    setTimeout(refreshStatus, 650);
-  } catch (_) {
-    toast('Không kết nối được tới Robot');
+    const ok = !!(d && (d.ok || d.success));
+    toast((d && (d.message || d.error)) || (ok ? 'Đã gửi lệnh' : 'Lỗi kết nối robot'));
+    setTimeout(refreshStatus, ok ? 650 : 120);
+    return ok;
+  } catch (err) {
+    toast('Không kết nối được tới Robot' + (err && err.message ? ' (' + err.message + ')' : ''));
+    setTimeout(refreshStatus, 150);
+    return false;
   }
 }
 
 function setVolume(v, debounceMs) {
   const vol = Math.max(0, Math.min(100, parseInt(v, 10) || 0));
+  sliderLockUntil = Date.now() + 1800;
   currentVolume = vol;
   $('vol-slider').value = vol;
   syncSliderFill($('vol-slider'));
@@ -1287,6 +1354,7 @@ function stepVolume(delta) { setVolume(currentVolume + delta, 180); }
 
 function setOledBrightness(v, debounceMs) {
   const pct = Math.max(0, Math.min(100, parseInt(v, 10) || 0));
+  sliderLockUntil = Date.now() + 1800;
   currentBrightness = pct;
   $('bright-slider').value = pct;
   syncSliderFill($('bright-slider'));
@@ -1338,6 +1406,24 @@ function setClockStyle(style) {
   robotCtrl({ action: 'set_clock_style', style });
 }
 
+async function pcAction(cmd, extra = {}) {
+  const d = await robotCtrl({ action: 'pc_action', cmd, ...extra });
+  toast(d.message || d.error || 'Đã gửi lệnh PC');
+}
+async function pcOpenUrl() {
+  const inp = $('pc-url-input');
+  const u = (inp && inp.value || '').trim();
+  if (!u) return toast('Nhập link YouTube hoặc Web');
+  await pcAction('open_url', { url: u });
+}
+async function pcSpeak() {
+  const inp = $('pc-speak-input');
+  const t = (inp && inp.value || '').trim();
+  if (!t) return toast('Nhập câu cần PC đọc');
+  await pcAction('speak', { text: t });
+  if (inp) inp.value = '';
+}
+
 function setWatchFace(style) {
   if (style === 'face' || style === 'off') {
     setDisplayMode('face');
@@ -1358,8 +1444,15 @@ function updateWatchFaceLabels() {
   const faceLbl = $('ck-face') && $('ck-face').querySelector('.wf-label');
   if (faceLbl) faceLbl.textContent = STD_CLOCK_LABELS.face;
   if ($('oled-only-ctrl')) $('oled-only-ctrl').style.display = currentRobotType === 'oled' ? 'block' : 'none';
-  const isLcd = currentRobotType !== 'oled';
+  const isPc = currentRobotType === 'pc';
+  const isLcd = currentRobotType !== 'oled' && !isPc;
+  const pcCard = $('pc-control-card');
+  if (pcCard) pcCard.style.display = isPc ? 'block' : 'none';
+  const dispCard = $('display-ctrl-card');
+  if (dispCard) dispCard.style.display = isPc ? 'none' : 'block';
   const tabsEl = $('wf-tabs');
+  const wfCard = tabsEl ? tabsEl.closest('.card') : null;
+  if (wfCard) wfCard.style.display = isPc ? 'none' : 'block';
   if (tabsEl) tabsEl.style.display = isLcd ? 'flex' : 'none';
   if ($('music-ui-mode-bar')) $('music-ui-mode-bar').style.display = isLcd ? 'flex' : 'none';
   filterWatchFacesBySeries();
@@ -1510,12 +1603,43 @@ async function stopAllMedia() {
 
 async function playlistNext() {
   const d = await postJson('/api/playlist', { action: 'next' });
-  toast(d.message || 'Đã chuyển bài tiếp theo');
+  toast(d.message || d.error || 'Đã chuyển bài tiếp theo');
 }
 
 async function cycleRepeat() {
   const d = await postJson('/api/playlist', { action: 'cycle_repeat' });
+  updatePlaylistUi({ repeat_mode: d.repeat_mode });
   toast(d.message || 'Đã đổi chế độ lặp');
+}
+
+async function toggleAutoplay() {
+  const d = await postJson('/api/playlist', { action: 'toggle_autoplay' });
+  updatePlaylistUi({ autoplay: d.autoplay });
+  toast(d.message || 'Đã đổi chế độ tự phát');
+}
+
+function updatePlaylistUi(pl) {
+  if (!pl) return;
+  const ap = $('btn-autoplay');
+  if (ap && typeof pl.autoplay === 'boolean') {
+    ap.textContent = pl.autoplay ? 'Tự phát: Bật' : 'Tự phát: Tắt';
+    ap.classList.toggle('primary', pl.autoplay);
+  }
+  const unEl = $('music-upnext-txt');
+  if (unEl) {
+    if (pl.up_next && pl.up_next.title && activeRobotPlaying) {
+      unEl.textContent = 'Sắp phát: ' + pl.up_next.title;
+      unEl.style.display = 'block';
+    } else {
+      unEl.style.display = 'none';
+    }
+  }
+  const rep = $('btn-repeat');
+  if (rep && pl.repeat_mode) {
+    rep.style.color = pl.repeat_mode === 'off' ? '' : 'var(--accent)';
+    rep.style.borderColor = pl.repeat_mode === 'off' ? '' : 'var(--accent)';
+    rep.title = pl.repeat_mode === 'one' ? 'Lặp 1 bài' : (pl.repeat_mode === 'all' ? 'Lặp toàn bộ' : 'Chế độ lặp: Tắt');
+  }
 }
 
 function renderLibrary() {
@@ -2106,13 +2230,13 @@ function applyRobotMeta(rb) {
     $('hero-state-pill').className = 'badge ' + (online ? 'ok' : '');
   }
 
-  if (typeof rb.volume === 'number') {
+  if (typeof rb.volume === 'number' && Date.now() >= sliderLockUntil && document.activeElement !== $('vol-slider')) {
     currentVolume = rb.volume;
     $('vol-slider').value = currentVolume;
     syncSliderFill($('vol-slider'));
     $('vol-val').textContent = currentVolume + '%';
   }
-  if (typeof rb.brightness === 'number') {
+  if (typeof rb.brightness === 'number' && Date.now() >= sliderLockUntil && document.activeElement !== $('bright-slider')) {
     currentBrightness = rb.brightness;
     $('bright-slider').value = currentBrightness;
     syncSliderFill($('bright-slider'));
@@ -2120,8 +2244,43 @@ function applyRobotMeta(rb) {
   }
   activeRobotPlaying = !!rb.playing;
   if (rb.now_playing) activeNowPlayingTitle = rb.now_playing;
+  syncMobileMusicTimer(!!rb.playing, Number(rb.song_position_ms || 0), Number(rb.song_duration_ms || 0));
   updateMiniBar();
 }
+
+let _mobPosMs = 0, _mobDurMs = 0, _mobPlaying = false, _mobLastTick = 0;
+function fmtMmSs(ms) {
+  const s = Math.max(0, Math.floor((ms || 0) / 1000));
+  return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+}
+function syncMobileMusicTimer(playing, posMs, durMs) {
+  _mobPlaying = playing;
+  _mobPosMs = posMs || 0;
+  _mobDurMs = durMs || 0;
+  _mobLastTick = Date.now();
+  renderMobileMusicProgress();
+}
+function renderMobileMusicProgress() {
+  const wrap = $('music-sync-wrap');
+  if (!wrap) return;
+  if (!_mobPlaying) { wrap.style.display = 'none'; return; }
+  wrap.style.display = 'block';
+  if ($('music-pos-txt')) $('music-pos-txt').textContent = fmtMmSs(_mobPosMs);
+  if ($('music-dur-txt')) $('music-dur-txt').textContent = _mobDurMs > 0 ? fmtMmSs(_mobDurMs) : '--:--';
+  if ($('music-prog-fill')) {
+    const pct = _mobDurMs > 0 ? Math.min(100, (_mobPosMs * 100) / _mobDurMs) : 0;
+    $('music-prog-fill').style.width = pct.toFixed(1) + '%';
+  }
+}
+setInterval(() => {
+  if (!_mobPlaying) return;
+  const now = Date.now();
+  const dt = now - _mobLastTick;
+  _mobLastTick = now;
+  _mobPosMs += dt;
+  if (_mobDurMs > 0 && _mobPosMs > _mobDurMs) _mobPosMs = _mobDurMs;
+  renderMobileMusicProgress();
+}, 1000);
 
 function applySyncState(st) {
   if (!st || !st.ok) return;
@@ -2130,6 +2289,7 @@ function applySyncState(st) {
     renderQuickRobotBar(knownRobots);
   }
   if (st.ram) renderRamInfo(st.ram);
+  if (st.playlist) updatePlaylistUi(st.playlist);
   if (st.robot) {
     const activeRec = knownRobots.find(r => r.active) || {};
     applyRobotMeta(Object.assign({}, activeRec, st.robot, {
@@ -2244,6 +2404,13 @@ async function refreshStatus() {
 
 /* Boot & Battery-Friendly Polling (pauses on document.hidden) */
 (function init() {
+  ['vol-slider', 'bright-slider'].forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    ['pointerdown', 'touchstart'].forEach((ev) => {
+      el.addEventListener(ev, () => { sliderLockUntil = Date.now() + 2500; }, { passive: true });
+    });
+  });
   syncSliderFill($('vol-slider'));
   syncSliderFill($('bright-slider'));
   loadDynamicWatchFaces();
@@ -2260,6 +2427,11 @@ async function refreshStatus() {
       refreshStatus();
     }
   });
+  window.reloadApp = function() {
+    const btn = document.getElementById('btn-app-reload');
+    if (btn) btn.classList.add('spinning');
+    setTimeout(() => window.location.reload(), 160);
+  };
 })();
 </script>
 </body>
