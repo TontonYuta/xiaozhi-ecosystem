@@ -1,0 +1,108 @@
+\documentclass[12pt,a4paper]{article}
+\usepackage[utf8]{vietnam}
+\usepackage{amsmath,amssymb}
+\usepackage{geometry}
+\geometry{top=2.2cm,bottom=2.2cm,left=2.2cm,right=2.2cm}
+\usepackage{setspace}
+\setstretch{1.22}
+\setlength{\parskip}{0.55em}
+\setlength{\parindent}{0pt}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage{hyperref}
+
+\definecolor{navy}{HTML}{1E3A5F}
+\definecolor{slate}{HTML}{475569}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=navy,
+    urlcolor=navy
+}
+
+\begin{document}
+
+\begin{center}
+  {\LARGE\bfseries Báo cáo kỹ thuật dự án Xiaozhi Ecosystem}\\[6pt]
+  {\large\color{slate} Hệ sinh thái trợ lý giọng nói AI lai biên -- cục bộ và điều phối đa thiết bị}\\[8pt]
+  {\small Tác giả: TontonYuta (\href{mailto:huyhoang6altt@gmail.com}{huyhoang6altt@gmail.com}) \quad|\quad Mã nguồn: \href{https://github.com/TontonYuta/xiaozhi-ecosystem}{github.com/TontonYuta/xiaozhi-ecosystem}}
+\end{center}
+\vspace{4pt}
+\rule{\textwidth}{0.5pt}
+\vspace{4pt}
+
+\section{Tổng quan và bài toán đặt ra}
+Các thiết bị trợ lý giọng nói nhỏ chạy vi điều khiển như ESP32-S3 có ưu điểm về giá thành, tiêu thụ điện năng thấp và khả năng tương tác trực tiếp qua micro, loa và màn hình. Tuy nhiên, phần cứng nhúng bị giới hạn rất chặt về bộ nhớ (SRAM nội chỉ còn khoảng 24--80 KB trống khi phát âm thanh và chạy giao diện đồ họa) nên không thể tự chạy mô hình ngôn ngữ lớn (LLM), tổng hợp giọng nói tự nhiên hay xử lý luồng đa phương tiện phức tạp.
+
+Dự án \textbf{Xiaozhi Ecosystem} giải quyết bài toán này bằng kiến trúc phân tầng lai giữa xử lý tại biên (Edge), điện thoại Android đóng vai trò cổng điều phối (Gateway), và máy tính cá nhân chạy AI cục bộ (Local LLM/TTS). Mục tiêu của hệ thống là mang lại phản hồi giọng nói tiếng Việt tự nhiên, độ trễ thấp, hoạt động ổn định dài giờ trên phần cứng thật và điều khiển thống nhất nhiều thiết bị trong cùng mạng nội bộ.
+
+\section{Kiến trúc tổng thể hệ thống}
+Hệ thống gồm bốn thành phần chính phối hợp qua HTTP REST, WebSocket và UDP Discovery trên mạng LAN:
+
+\begin{center}
+\begin{tikzpicture}[
+  node distance=0.9cm and 0.8cm,
+  blk/.style={draw=navy, rounded corners=3pt, minimum width=2.9cm, minimum height=1.0cm, align=center, font=\footnotesize},
+  arr/.style={-{Stealth[length=2.2mm]}, thick, color=navy}
+]
+  \node[blk] (edge) {3 Robot ESP32-S3\\(Wide, Tròn, OLED)};
+  \node[blk, right=of edge] (gw) {Termux Gateway (Mi 10S)\\Python :8888, Audio Cache};
+  \node[blk, right=of gw] (pc) {PC Brain \& Media (:8890)\\Ollama / llama.cpp + TTS};
+  \node[blk, below=1.0cm of gw] (app) {App điều khiển\\Mobile Web / LineageOS APK / Desktop};
+
+  \draw[arr] (edge) -- node[above, font=\scriptsize]{HTTP / Stream} (gw);
+  \draw[arr] (gw) -- node[above, font=\scriptsize]{REST / TTS / LLM} (pc);
+  \draw[arr] (app) -- node[right, font=\scriptsize]{Sync \& Control} (gw);
+\end{tikzpicture}
+\end{center}
+
+\begin{table}[h!]
+\centering
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+Thành phần & Nền tảng & Vai trò chính \\
+\midrule
+\texttt{xiaozhi-fw} & ESP32-S3 (C++ / ESP-IDF) & Wake word tại biên, phát nhạc, FFT và màn hình LVGL \\
+\texttt{termux-brain} & Android Termux (Python) & Cổng điều phối, live-pipe âm thanh, auto-discovery, kho nhạc \\
+\texttt{pc-brain} & Linux / Windows / macOS & Local LLM (Ollama/llama.cpp), ONNX TTS, loa \& độ sáng PC \\
+\texttt{android-remote} & Android 7+ / LineageOS & Ứng dụng WebView APK (17 KB) tự dò Gateway trên Wi-Fi \\
+\bottomrule
+\end{tabular}
+\caption{Các thành phần trong hệ sinh thái Xiaozhi Ecosystem}
+\end{table}
+
+\section{Các giải pháp kỹ thuật chính}
+
+\subsection{Xử lý giọng nói tại biên và AI lai}
+Trên vi điều khiển ESP32-S3, mô hình nhận diện từ khóa đánh thức chạy trực tiếp ở chế độ lượng tử hóa (ESP-SR WakeNet9 cho dòng màn hình màu và MultiNet7 tiếng Anh cho từ khóa tùy chỉnh trên OLED). Khi nhận câu hỏi, hệ thống định tuyến linh hoạt giữa bộ xử lý ý định ngoại tuyến (\texttt{offline\_brain.py}), máy chủ LLM cục bộ trên máy tính (\texttt{Ollama} hoặc \texttt{llama.cpp}), và kênh đám mây khi có mạng. Phần tổng hợp giọng nói hỗ trợ đồng bộ giữa \texttt{Piper ONNX}, \texttt{VieNeu} trên PC và \texttt{Edge-TTS}.
+
+\subsection{Tối ưu bộ nhớ và chống treo trên ESP32-S3}
+Trong quá trình thử nghiệm thực tế, việc vừa giải mã MP3 qua Wi-Fi vừa nhận gói hình ảnh mặt đồng hồ (171 KB định dạng RGB565A8) từng gây tràn ngăn xếp trên tác vụ \texttt{httpd} và xung đột với bộ hiển thị sóng nhạc toàn màn hình. Hệ thống đã được xử lý triệt để qua ba bước:
+\begin{itemize}
+  \item Tăng kích thước ngăn xếp \texttt{httpd} lên 8192 byte, mở rộng giới hạn socket và timeout nhận dữ liệu.
+  \item Đẩy toàn bộ thao tác tạo hoặc cập nhật giao diện LVGL từ \texttt{httpd} sang hàng đợi luồng chính thông qua \texttt{Application::Schedule}, đồng thời cập nhật ảnh nhân vật tại chỗ mà không hủy cây widget gốc.
+  \item Bổ sung hàm điều phối \texttt{SyncMusicDisplayMode} tự động chuyển đổi mượt mà giữa sóng nhạc toàn màn hình và sóng nhạc thu gọn 12 dải FFT trên mặt đồng hồ.
+\end{itemize}
+
+\subsection{Phát nhạc trực tuyến độ trễ thấp và tự phát tiếp theo}
+Máy chủ trên Mi 10S sử dụng mô hình \texttt{live-pipe} (\texttt{yt-dlp} kết hợp \texttt{ffmpeg}) vừa chuyển mã sang MP3, vừa lưu song song vào bộ nhớ đệm cục bộ để phục vụ HTTP Range 206 cho các lần nghe lại. Để hoạt động mượt như YouTube, luồng phát tự động tìm trước bài liên quan (\texttt{Up Next}) từ danh sách hỗn hợp của YouTube ngay khi bài hiện tại vừa bắt đầu phát, giúp việc chuyển bài gần như không có độ trễ chờ. Thời gian phát (\texttt{song\_position\_ms}, \texttt{song\_duration\_ms}) được đồng bộ hai chiều giữa robot, máy chủ Mi 10S và ứng dụng điều khiển.
+
+\subsection{Mở rộng điều khiển máy tính như một thiết bị ngang hàng}
+Bất kỳ máy tính Linux, Windows hoặc macOS nào chạy dịch vụ \texttt{pc-brain} ở cổng 8890 đều tự động được Mi 10S quét thấy trên mạng LAN và hiển thị chung danh sách với các robot. Từ điện thoại, người dùng có thể phát nhạc ra loa máy tính, điều chỉnh âm lượng và độ sáng màn hình cấp hệ điều hành, gửi phím media, mở liên kết trình duyệt hoặc đọc thông báo qua TTS.
+
+\section{Kết quả kiểm thử và vận hành thực tế}
+\begin{itemize}
+  \item \textbf{Kiểm thử tự động:} Bộ kiểm thử \texttt{pytest} gồm 134 bài test bao phủ luồng điều phối trạng thái, đồng bộ giọng nói, tự động phát tiếp theo, điều khiển thiết bị PC và API máy chủ đều đạt 100\%.
+  \item \textbf{Độ ổn định phần cứng:} Các robot ESP32-S3 sau khi cập nhật OTA hoạt động liên tục nhiều giờ (ghi nhận uptime liên tục trên 15 giờ ở Domee Wide) và chuyển đổi qua lại các chế độ hiển thị ngay trong lúc phát nhạc không còn gặp lỗi khởi động lại.
+  \item \textbf{Tính gọn nhẹ:} Ứng dụng điều khiển cài trên LineageOS có dung lượng gói APK chỉ 17 KB, tự động dò địa chỉ gateway khi đổi mạng Wi-Fi.
+\end{itemize}
+
+\section{Hướng phát triển tiếp theo}
+Trong giai đoạn tiếp theo, hệ thống có thể bổ sung bộ đo độ trễ chi tiết cho từng chặng (ASR, LLM, TTS), hỗ trợ tinh chỉnh mô hình đánh thức tiếng Việt riêng cho ESP-SR và mở rộng giao thức đồng bộ trạng thái thời gian thực qua WebSocket cho ứng dụng di động.
+
+\end{document}

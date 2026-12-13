@@ -1,43 +1,71 @@
-# Xiaozhi 3-Robot AI Ecosystem
+# Xiaozhi Ecosystem — Hệ Sinh Thái Trợ Lý Giọng Nói AI Lai Biên – Cục Bộ & Điều Phối Đa Thiết Bị
 
-Hệ sinh thái **3 Robot ESP32-S3 + Bộ não Mi 10S (Termux) + PC Agent + PC Brain Offline**, điều khiển hoàn toàn bằng **giọng nói tiếng Việt (26 MCP tools)** và **Companion App 5 tab tối ưu 60fps**.
+Hệ sinh thái trợ lý giọng nói tiếng Việt kết nối vi điều khiển **ESP32-S3**, cổng điều phối **Android Termux**, máy chủ **PC Local AI/TTS**, và ứng dụng điều khiển đa nền tảng (Mobile Web, Desktop UI, Android APK).
 
-## 1. Cấu trúc nhánh (Firmware tách biệt an toàn theo phần cứng)
+---
 
-| Nhánh | Thiết bị | Màn hình & Audio | Build dir |
-|---|---|---|---|
-| **`domee-nv3023`** | **Domee Wide** | NV3023 `284×240` Direct-DMA `esp_new_jpeg` (38.7 FPS), ES7210 dual-mic + ES8311 | `build_domee/` |
-| **`round-lcd-moji`** | **Robot Màn Tròn** | Round LCD `240×240`, ES8311 Codec | `build_moji/` |
-| **`main`** | **Robot OLED Tank** | OLED `128×64` đơn sắc, AFE `VAD_MODE_2` + `400ms` + `AGC` + `Server AEC` | `build/` |
+## 1. Kiến trúc tổng thể
 
-> Toàn bộ `termux-brain/`, `pc-agent/`, `pc-brain/` được đồng bộ giống nhau trên cả 3 nhánh; chỉ thư mục `firmware/` tách riêng theo từng bo mạch.
+```mermaid
+flowchart LR
+    subgraph Edge ["Phần cứng biên (ESP32-S3)"]
+        R1["Domee Wide (284x240 LCD)"]
+        R2["Moji Round (240x240 LCD)"]
+        R3["OLED Mimi (128x64 OLED)"]
+    end
 
-## 2. Kiến trúc Module (`termux-brain/`, `pc-agent/`, `pc-brain/`)
+    subgraph Gateway ["Cổng điều phối (Android Termux :8888)"]
+        MS["music_server.py\nLive-Pipe MP3, Up-Next Prefetch\nLAN Discovery & Device Control"]
+        SS["sync_state.py\nSingle-Source-of-Truth Sync"]
+    end
 
-### `termux-brain/` — Bộ não di động trên Xiaomi Mi 10S (`:8888`)
-- **Nhạc, Video & Bản đồ**: `music_server.py`, `oled_local_worker.py`, `oled_proxy.py`, `map_navigator.py` (Google Maps GPS thật + OSRM chỉ đường tiếng Việt).
-- **4 MCP Endpoints độc lập (26 tools)**: `termux_bridge.py`, `mcp_config.py` (tách biệt Y tế nội bộ DoAn2 & Web Y khoa, công tắc bật/tắt gọn gàng cho người dùng).
-- **Điều khiển Điện thoại Mi 10S**: `phone_device.py` (tự quét package + launcher Activity động trên HyperOS, đèn pin, cuộc gọi, danh bạ, SMS, clipboard, âm lượng, độ sáng).
-- **Multi-PC không cần cài đặt**: `pc_portable.ps1` (Windows PowerShell không cần Python) & `pc_portable.py` (macOS/Linux) tự đăng ký Heartbeat về Mi 10S.
-- **Smart TV / Mod TV & Hồng ngoại IR Blaster (30 hãng)**:
-  - `smart_tv.py` + `tv_drivers/` (`samsung_ws.py`, `lg_webos.py`, `flipper_ir.py`): DIAL YouTube Cast theo giọng nói, **SmartTube** (Android TV Mod), **TizenTube** + Wake-on-LAN (Samsung Tizen), **LG webOS** (đặt chính xác 0–100% âm lượng + Toast TV), nạp file **`.ir` Flipper-IRDB**.
-  - `ir_remote.py`: 10 hãng TV + 12 hãng Điều hòa (có đảo gió/tốc độ quạt) + 8 hãng Quạt điện qua mắt IR phần cứng của Mi 10S.
-- **Nhà thông minh IoT & Kịch bản cả phòng**:
-  - `iot_hub.py`: Home Assistant REST + Tasmota / Shelly / ESPHome / Webhook LAN (Đèn, Ổ cắm, Rèm, Cảm biến).
-  - `smart_scenes.py`: 4 kịch bản (*Xem phim / Đi ngủ / Làm việc / Về nhà*), hẹn giờ tắt TV/Điều hòa/Quạt, cài SmartTube & tăng tốc Android TV qua ADB.
-- **Mắt AI Camera**: `vision_eye.py` (`termux-camera-photo` + Gemini/OpenAI Vision — chế độ Mô tả, Đọc thuốc, Dịch chữ, Hóa đơn).
-- **Chế độ Hybrid Online / Offline**: `offline_brain.py` + `install_offline_llm.sh` (tự chuyển Offline khi mất mạng: lệnh cục bộ 0ms + **Ollama `qwen2.5:1.5b` `Q4_K_M`** ~15 tok/s trên Snapdragon 870 + Offline TTS).
-- **Companion App 5 Tab (`companion_ui.html`)**: `Nhạc` | `Màn hình` | `Thiết bị` (`Điện thoại` • `Máy tính` • `TV • ĐH` • `Nhà IoT`) | `Trợ lý` | `Cài đặt`.
+    subgraph PC ["PC Brain & Media (:8890)"]
+        LLM["Ollama / llama.cpp\nLocal LLM"]
+        TTS["Piper ONNX / VieNeu\nVietnamese TTS"]
+        PCM["pc_media.py\nSpeaker, Brightness & OS Control"]
+    end
 
-### `pc-agent/` — Điều khiển PC đa nền tảng (Windows / macOS / Linux)
-- `pc_agent.py` + `backends/{linux,macos,windows}.py` + `yt_oled_stream.py`: âm lượng, media, độ sáng, mở/đóng app, clipboard, YouTube, Focus Mode, khóa/ngủ máy, tự đăng ký Heartbeat lên Mi 10S.
+    subgraph Clients ["Ứng dụng điều khiển"]
+        MOB["companion_ui.html (Mobile)"]
+        DSK["desktop_ui.html (Desktop)"]
+        APK["Xiaozhi Remote (17 KB APK)"]
+    end
 
-### `pc-brain/` — Bộ não AI Offline trên bất kỳ PC nào (Windows / macOS / Linux)
-- `config.py`, `llm_engine.py`, `tts_engine.py`, `server.py` (OpenAI-compatible `:8890` + UDP Discovery `:8891`).
-- 1 lệnh chạy trên mọi máy: `install_pc_brain.ps1` (Windows 10/11) hoặc `install_pc_brain.sh` (Linux/macOS) — tự chọn model lượng tử hóa `Q4_K_M` theo RAM (`7B / 3B / 1.5B`).
-
-## 3. Kiểm thử tự động
-```bash
-pytest -q termux-brain/ pc-brain/ pc-agent/
+    Edge <-->|"HTTP / MP3 Range 206"| Gateway
+    Gateway <-->|"REST / Local AI"| PC
+    Clients <-->|"JSON Sync & Control"| Gateway
 ```
-Tổng cộng **133 unit tests** (`111` `termux-brain` + `4` `pc-brain` + `18` `pc-agent`).
+
+---
+
+## 2. Cấu trúc thư mục
+
+| Thư mục | Nền tảng | Mô tả |
+| :--- | :--- | :--- |
+| `termux-brain/` | Python (Android Termux) | Cổng điều phối trung tâm (:8888), streaming âm thanh `yt-dlp` + `ffmpeg`, tự động phát tiếp theo (`Up Next`), đồng bộ trạng thái và giao diện `companion_ui.html`. |
+| `pc-brain/` | Python (Linux / Windows / macOS) | Máy chủ AI cục bộ (:8890) tích hợp `Ollama`/`llama.cpp`, `Piper`/`VieNeu` TTS, giao diện `desktop_ui.html`, và module `pc_media.py` cho phép điện thoại điều khiển loa, độ sáng và phím media PC. |
+| `android-remote/` | Android (Java / SDK 34) | Mã nguồn ứng dụng **Xiaozhi Remote** APK siêu nhẹ (`17 KB`), tự động dò Gateway trên Wi-Fi để điều khiển trên các máy Android phụ (LineageOS). |
+| `docs/` | LaTeX / PDF | Báo cáo kỹ thuật tiếng Việt (`BAO_CAO_KY_THUAT_XIAOZHI.pdf`) và CV mẫu tiếng Anh (`cv_ai_engineer_intern.pdf`). |
+
+*(Phần firmware ESP32-S3 `xiaozhi-fw` nằm ở repo firmware đi kèm, hỗ trợ WakeNet9 / MultiNet7 wake word, OTA qua Wi-Fi, FFT 12–20 band thời gian thực và mặt đồng hồ LVGL RGB565A8.)*
+
+---
+
+## 3. Các điểm nổi bật về kỹ thuật
+
+- **AI Lai (Hybrid Edge–Local–Cloud):** Nhận diện từ khóa đánh thức lượng tử hóa ngay trên ESP32-S3 (`Hi Lily`, `Hi, Mimi`), xử lý hội thoại qua Local LLM (`Ollama` / `llama.cpp`) + `Offline Brain` hoặc fallback đám mây.
+- **Tối ưu phần cứng nhúng (ESP32-S3):** Đẩy tác vụ render LVGL ra khỏi `httpd`, cập nhật sprite tại chỗ để giữ an toàn SRAM (~24–80 KB trống), đồng bộ mượt mà giữa Mini Equalizer trên mặt đồng hồ và sóng nhạc toàn màn hình.
+- **Phát nhạc độ trễ thấp & YouTube Autoplay:** Chuyển mã live-pipe vừa phát vừa lưu cache cục bộ, tự tìm sẵn bài liên quan (`Up Next`) ở background và đồng bộ tiến trình `mm:ss` giữa robot và app.
+- **Điều phối thiết bị không đồng nhất:** Tự động phát hiện và điều khiển chung cả 3 dòng robot ESP32-S3 lẫn bất kỳ máy tính Linux/Windows/macOS nào chạy `pc-brain` trong cùng mạng LAN.
+
+---
+
+## 4. Chạy thử & Kiểm thử
+
+```bash
+# Chạy toàn bộ bộ kiểm thử tự động (134 unit tests)
+pytest -q termux-brain/ pc-brain/test_pc_brain.py
+
+# Khởi chạy PC Brain & Media Server (:8890)
+python3 pc-brain/server.py
+```
