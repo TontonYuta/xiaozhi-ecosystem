@@ -318,7 +318,7 @@ def _load_robots() -> None:
         if isinstance(data, dict):
             with _ROBOTS_LOCK:
                 for ip, info in data.items():
-                    if re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", str(ip)) and isinstance(info, dict):
+                    if re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}(:\d{1,5})?", str(ip)) and isinstance(info, dict):
                         rtype = str(info.get("type") or "unknown")
                         sw, sh = _resolve_screen_dims(rtype, None, info)
                         _ROBOTS[ip] = {
@@ -336,7 +336,7 @@ def _load_robots() -> None:
 
 
 def _register_robot(ip: str, status_data: dict | None = None) -> dict | None:
-    if not ip or not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", ip):
+    if not ip or not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}(:\d{1,5})?", ip):
         return None
     now = time.time()
     detected = _detect_robot_type(status_data) if status_data is not None else "unknown"
@@ -406,7 +406,7 @@ def _register_robot(ip: str, status_data: dict | None = None) -> dict | None:
 
 def _touch_robot_seen(ip: str) -> None:
     """Update last_seen for `ip` without hijacking a user-selected `_LAST_ROBOT_IP`."""
-    if not ip or not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", ip):
+    if not ip or not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}(:\d{1,5})?", ip):
         return
     now = time.time()
     with _ROBOTS_LOCK:
@@ -2262,7 +2262,7 @@ def mutate_robots(payload: dict) -> dict:
 
     if action == "select":
         ip = str(payload.get("ip", "")).strip()
-        if not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", ip):
+        if not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}(:\d{1,5})?", ip):
             return {"ok": False, "error": "Địa chỉ IP robot không hợp lệ"}
         sel_epoch = _select_active_robot_ip(ip, clear_cache=True)
         data = None
