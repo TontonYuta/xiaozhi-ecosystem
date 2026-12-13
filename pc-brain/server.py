@@ -149,6 +149,26 @@ class PcBrainHandler(BaseHTTPRequestHandler):
                 res = pc_media.set_system_volume(vol)
                 self._send_json(res, 200)
                 return
+            if act in ("set_brightness", "brightness"):
+                br = int(body.get("brightness", body.get("value", 70)))
+                res = pc_media.set_system_brightness(br)
+                self._send_json(res, 200)
+                return
+            if act == "pc_action":
+                sub = str(body.get("cmd") or body.get("sub_action") or "").strip().lower()
+                if sub == "mute":
+                    self._send_json(pc_media.toggle_mute(), 200)
+                elif sub in ("media_play_pause", "media_next", "media_prev"):
+                    self._send_json(pc_media.media_key(sub), 200)
+                elif sub == "open_url":
+                    self._send_json(pc_media.open_url(str(body.get("url") or "")), 200)
+                elif sub == "speak":
+                    self._send_json(pc_media.speak_text(str(body.get("text") or ""), tts_engine), 200)
+                elif sub in ("lock", "sleep", "shutdown"):
+                    self._send_json(pc_media.pc_power_action(sub), 200)
+                else:
+                    self._send_json({"ok": False, "error": f"Lệnh PC không hợp lệ: {sub}"}, 400)
+                return
             if act == "stop_media":
                 self._send_json(pc_media.stop_media(), 200)
                 return
@@ -222,6 +242,26 @@ class PcBrainHandler(BaseHTTPRequestHandler):
                 vol = int(body.get("volume", body.get("value", 65)))
                 res = pc_media.set_system_volume(vol)
                 self._send_json(res, 200)
+                return
+            if act in ("set_brightness", "brightness"):
+                br = int(body.get("brightness", body.get("value", 70)))
+                res = pc_media.set_system_brightness(br)
+                self._send_json(res, 200)
+                return
+            if act == "pc_action":
+                sub = str(body.get("cmd") or body.get("sub_action") or "").strip().lower()
+                if sub == "mute":
+                    self._send_json(pc_media.toggle_mute(), 200)
+                elif sub in ("media_play_pause", "media_next", "media_prev"):
+                    self._send_json(pc_media.media_key(sub), 200)
+                elif sub == "open_url":
+                    self._send_json(pc_media.open_url(str(body.get("url") or "")), 200)
+                elif sub == "speak":
+                    self._send_json(pc_media.speak_text(str(body.get("text") or ""), tts_engine), 200)
+                elif sub in ("lock", "sleep", "shutdown"):
+                    self._send_json(pc_media.pc_power_action(sub), 200)
+                else:
+                    self._send_json({"ok": False, "error": f"Lệnh PC không hợp lệ: {sub}"}, 400)
                 return
             if act == "stop_media":
                 self._send_json(pc_media.stop_media(), 200)

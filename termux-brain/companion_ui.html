@@ -689,6 +689,36 @@ body.has-mini .toast { bottom: calc(var(--nav-h) + var(--safe-b) + 74px); }
     </div>
   </div>
 
+  <!-- PC Remote Controls (visible only when PC device selected) -->
+  <div class="card" id="pc-control-card" style="display:none">
+    <div class="card-head">
+      <div class="card-title">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+        <span>Điều khiển Máy tính (PC)</span>
+      </div>
+      <span class="badge ok">LAN :8890</span>
+    </div>
+    <div class="input-row" style="margin-bottom:8px">
+      <input type="text" class="input" id="pc-url-input" placeholder="Dán link YouTube / Web mở trên màn hình PC..." onkeydown="if(event.key==='Enter')pcOpenUrl()">
+      <button type="button" class="btn primary" onclick="pcOpenUrl()">Mở trên PC</button>
+    </div>
+    <div class="input-row" style="margin-bottom:10px">
+      <input type="text" class="input" id="pc-speak-input" placeholder="Nhập thông báo để PC đọc ra loa..." onkeydown="if(event.key==='Enter')pcSpeak()">
+      <button type="button" class="btn" onclick="pcSpeak()">Đọc loa PC</button>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:8px">
+      <button type="button" class="btn sm" onclick="pcAction('mute')">Tắt tiếng</button>
+      <button type="button" class="btn sm" onclick="pcAction('media_prev')">Bài trước</button>
+      <button type="button" class="btn sm" onclick="pcAction('media_play_pause')">Play/Pause</button>
+      <button type="button" class="btn sm" onclick="pcAction('media_next')">Bài sau</button>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px">
+      <button type="button" class="btn sm" onclick="pcAction('lock')">Khóa màn hình</button>
+      <button type="button" class="btn sm" onclick="if(confirm('Đưa máy tính vào chế độ ngủ (Sleep)?'))pcAction('sleep')">Ngủ (Sleep)</button>
+      <button type="button" class="btn sm" style="color:var(--danger);border-color:rgba(239,68,68,.35)" onclick="if(confirm('Xác nhận TẮT MÁY TÍNH từ xa?'))pcAction('shutdown')">Tắt máy</button>
+    </div>
+  </div>
+
   <!-- Watch Face & Display Selector -->
   <div class="card" id="display-ctrl-card">
     <div class="card-head">
@@ -1372,6 +1402,24 @@ function setClockStyle(style) {
   robotCtrl({ action: 'set_clock_style', style });
 }
 
+async function pcAction(cmd, extra = {}) {
+  const d = await robotCtrl({ action: 'pc_action', cmd, ...extra });
+  toast(d.message || d.error || 'Đã gửi lệnh PC');
+}
+async function pcOpenUrl() {
+  const inp = $('pc-url-input');
+  const u = (inp && inp.value || '').trim();
+  if (!u) return toast('Nhập link YouTube hoặc Web');
+  await pcAction('open_url', { url: u });
+}
+async function pcSpeak() {
+  const inp = $('pc-speak-input');
+  const t = (inp && inp.value || '').trim();
+  if (!t) return toast('Nhập câu cần PC đọc');
+  await pcAction('speak', { text: t });
+  if (inp) inp.value = '';
+}
+
 function setWatchFace(style) {
   if (style === 'face' || style === 'off') {
     setDisplayMode('face');
@@ -1394,6 +1442,10 @@ function updateWatchFaceLabels() {
   if ($('oled-only-ctrl')) $('oled-only-ctrl').style.display = currentRobotType === 'oled' ? 'block' : 'none';
   const isPc = currentRobotType === 'pc';
   const isLcd = currentRobotType !== 'oled' && !isPc;
+  const pcCard = $('pc-control-card');
+  if (pcCard) pcCard.style.display = isPc ? 'block' : 'none';
+  const dispCard = $('display-ctrl-card');
+  if (dispCard) dispCard.style.display = isPc ? 'none' : 'block';
   const tabsEl = $('wf-tabs');
   const wfCard = tabsEl ? tabsEl.closest('.card') : null;
   if (wfCard) wfCard.style.display = isPc ? 'none' : 'block';

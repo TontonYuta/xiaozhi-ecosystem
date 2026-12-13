@@ -87,3 +87,7 @@ def test_pc_media_status_and_volume(monkeypatch):
     assert st["name"] == "Test PC" and st["is_playing"] is False
     res = pc_media.set_system_volume(55)
     assert res["ok"] is True and res["volume"] == 55
+    br = pc_media.set_system_brightness(45)
+    assert br["ok"] is True and br["brightness"] == 45
+    mk = pc_media.media_key("media_next")
+    assert "ok" in mk
