@@ -184,6 +184,29 @@ def _close_robot_conn() -> None:
     _ROBOT_CONN_IP = ""
 
 
+def _split_host_port(addr: str, default_port: int = 80) -> tuple[str, int]:
+    s = str(addr or "").strip()
+    if ":" in s:
+        h, p = s.rsplit(":", 1)
+        try:
+            return h.strip(), int(p.strip())
+        except ValueError:
+            return s, default_port
+    return s, default_port
+
+
+def _get_self_lan_ip(peer_ip: str = "") -> str:
+    try:
+        target = _split_host_port(peer_ip)[0] if peer_ip else "8.8.8.8"
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect((target, 80))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except Exception:
+        return "127.0.0.1"
+
+
 def _robot_request(
     ip: str,
     method: str,
@@ -211,7 +234,8 @@ def _robot_request(
         for attempt in range(attempts):
             conn = None
             try:
-                conn = http.client.HTTPConnection(ip, 80, timeout=timeout)
+                host, port = _split_host_port(ip, 80)
+                conn = http.client.HTTPConnection(host, port, timeout=timeout)
                 conn.request(method, path, body=body_bytes, headers=headers)
                 resp = conn.getresponse()
                 text = resp.read().decode("utf-8", "ignore")
@@ -232,8 +256,8 @@ def _robot_request(
 def _detect_robot_type(data: dict | None) -> str:
     if not isinstance(data, dict):
         return "unknown"
-    st = str(data.get("screen_type") or "").strip().lower()
-    if st in ("oled", "lcd"):
+    st = str(data.get("screen_type") or data.get("type") or "").strip().lower()
+    if st in ("oled", "lcd", "pc"):
         return st
     if data.get("eye_style") or data.get("display_mode") or data.get("clock_style"):
         return "oled"
@@ -262,7 +286,10 @@ def _resolve_screen_dims(
 
 
 def _default_robot_name(ip: str, rtype: str, screen_width: int = 0, screen_height: int = 0) -> str:
-    suffix = ip.rsplit(".", 1)[-1] if "." in ip else ip
+    host, _ = _split_host_port(ip)
+    suffix = host.rsplit(".", 1)[-1] if "." in host else host
+    if rtype == "pc":
+        return f"Máy tính (.{suffix})"
     if rtype == "oled":
         return f"Robot OLED (.{suffix})"
     if rtype == "lcd":
@@ -546,27 +573,29 @@ def scan_for_robot(force: bool = False) -> dict | None:
         found_all: list[tuple[str, dict]] = []
 
         def _probe(ip: str):
-            try:
-                s = socket.create_connection((ip, 80), timeout=0.35)
-                s.close()
-            except Exception:
-                return None
-            try:
-                conn = http.client.HTTPConnection(ip, 80, timeout=1.2)
-                conn.request("GET", "/api/status", headers={"Connection": "close"})
-                r = conn.getresponse()
-                txt = r.read().decode("utf-8", "ignore")
-                conn.close()
-                if r.status == 200 and '"free_sram_kb"' in txt and '"ssid"' in txt:
-                    return ip, json.loads(txt)
-            except Exception:
-                return None
-            return None
+            found: list[tuple[str, dict]] = []
+            for port, key_addr in ((80, ip), (8890, f"{ip}:8890")):
+                try:
+                    s = socket.create_connection((ip, port), timeout=0.35)
+                    s.close()
+                except Exception:
+                    continue
+                try:
+                    conn = http.client.HTTPConnection(ip, port, timeout=1.2)
+                    conn.request("GET", "/api/status", headers={"Connection": "close"})
+                    r = conn.getresponse()
+                    txt = r.read().decode("utf-8", "ignore")
+                    conn.close()
+                    if r.status == 200 and (('"free_sram_kb"' in txt and '"ssid"' in txt) or '"screen_type":"pc"' in txt or '"screen_type": "pc"' in txt):
+                        found.append((key_addr, json.loads(txt)))
+                except Exception:
+                    continue
+            return found
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=48) as ex:
-            for res in ex.map(_probe, targets):
-                if res:
-                    found_all.append(res)
+            for res_list in ex.map(_probe, targets):
+                if res_list:
+                    found_all.extend(res_list)
 
         with _ROBOT_STATE_LOCK:
             snap_epoch = _ROBOT_EPOCH
@@ -738,6 +767,26 @@ def proxy_robot_control(payload: dict, *, keep_playlist: bool = False) -> tuple[
     elif act in ("play_music", "play_radio"):
         mode = "radio" if act == "play_radio" else "music"
         _prepare_robot_transition(mode, _LAST_ROBOT_IP, keep_playlist=keep_playlist)
+        # If target is a PC (:8890), provide direct stream URL & title/artist so PC ffplay/mpv streams from Mi 10S
+        with _ROBOTS_LOCK:
+            is_pc = str((_ROBOTS.get(_LAST_ROBOT_IP) or {}).get("type") or "") == "pc"
+        if is_pc or _LAST_ROBOT_IP.endswith(":8890"):
+            song_val = str(norm_payload.get("song") or "").strip()
+            if song_val.startswith("vid:") and not norm_payload.get("url"):
+                vid = song_val[4:]
+                lan_ip = _get_self_lan_ip(_LAST_ROBOT_IP)
+                norm_payload["url"] = f"http://{lan_ip}:{PORT}/stream/{vid}.mp3"
+                meta_p = os.path.join(CACHE_DIR, f"{vid}.json")
+                if os.path.isfile(meta_p):
+                    try:
+                        with open(meta_p, encoding="utf-8") as mf:
+                            md = json.load(mf)
+                        norm_payload.setdefault("title", md.get("title") or vid)
+                        norm_payload.setdefault("artist", md.get("artist") or "YouTube")
+                        if not norm_payload.get("duration_ms") and md.get("duration"):
+                            norm_payload["duration_ms"] = int(md["duration"]) * 1000
+                    except Exception:
+                        pass
     elif act == "set_display_mode":
         _prepare_robot_transition("watch_face", _LAST_ROBOT_IP)
     elif act == "set_clock_style":

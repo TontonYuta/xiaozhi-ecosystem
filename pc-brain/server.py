@@ -25,6 +25,7 @@ from typing import Any
 from config import PcBrainConfig, load_config
 import llm_engine
 import local_tools
+import pc_media
 import tts_engine
 
 CFG: PcBrainConfig = load_config()
@@ -141,6 +142,34 @@ class PcBrainHandler(BaseHTTPRequestHandler):
                 return
             self._send_json({"ok": False, "error": "desktop_ui.html missing"}, 404)
             return
+        if path == "/api/control":
+            act = str(body.get("action") or "").strip().lower()
+            if act in ("set_volume", "volume"):
+                vol = int(body.get("volume", body.get("value", 65)))
+                res = pc_media.set_system_volume(vol)
+                self._send_json(res, 200)
+                return
+            if act == "stop_media":
+                self._send_json(pc_media.stop_media(), 200)
+                return
+            if act in ("play_music", "play_radio"):
+                url = str(body.get("url") or "").strip()
+                song = str(body.get("song") or "").strip()
+                title = str(body.get("title") or song or "Nhạc PC").strip()
+                artist = str(body.get("artist") or "YouTube").strip()
+                dur_ms = int(body.get("duration_ms") or (int(body.get("duration") or 0) * 1000))
+                if not url and song.startswith("vid:"):
+                    vid = song[4:]
+                    url = f"{get_termux_base_url()}/stream/{vid}.mp3"
+                if not url:
+                    self._send_json({"ok": False, "success": False, "error": "Thiếu URL stream nhạc cho PC"}, 400)
+                    return
+                res = pc_media.play_music(url, title=title, artist=artist, duration_ms=dur_ms)
+                self._send_json(res, 200 if res.get("ok") else 500)
+                return
+            self._send_json({"ok": True, "success": True, "message": f"PC bỏ qua lệnh {act}"}, 200)
+            return
+
         if path == "/api/desktop/config":
             self._send_json({
                 "ok": True,
@@ -155,6 +184,10 @@ class PcBrainHandler(BaseHTTPRequestHandler):
             return
         if path == "/health":
             self._send_json({"ok": True, "service": "xiaozhi-pc-brain", "name": CFG.pc_name})
+            return
+        if path == "/api/status":
+            host_ip = str(self.headers.get("Host") or "").split(":", 1)[0]
+            self._send_json(pc_media.get_status(CFG.pc_name, host_ip))
             return
         if path == "/api/pc_brain/status":
             self._send_json(build_status(CFG))
@@ -182,6 +215,34 @@ class PcBrainHandler(BaseHTTPRequestHandler):
             self._proxy_termux("POST", sub, raw_body)
             return
         body = self._read_json()
+
+        if path == "/api/control":
+            act = str(body.get("action") or "").strip().lower()
+            if act in ("set_volume", "volume"):
+                vol = int(body.get("volume", body.get("value", 65)))
+                res = pc_media.set_system_volume(vol)
+                self._send_json(res, 200)
+                return
+            if act == "stop_media":
+                self._send_json(pc_media.stop_media(), 200)
+                return
+            if act in ("play_music", "play_radio"):
+                url = str(body.get("url") or "").strip()
+                song = str(body.get("song") or "").strip()
+                title = str(body.get("title") or song or "Nhạc PC").strip()
+                artist = str(body.get("artist") or "YouTube").strip()
+                dur_ms = int(body.get("duration_ms") or (int(body.get("duration") or 0) * 1000))
+                if not url and song.startswith("vid:"):
+                    vid = song[4:]
+                    url = f"{get_termux_base_url()}/stream/{vid}.mp3"
+                if not url:
+                    self._send_json({"ok": False, "success": False, "error": "Thiếu URL stream nhạc cho PC"}, 400)
+                    return
+                res = pc_media.play_music(url, title=title, artist=artist, duration_ms=dur_ms)
+                self._send_json(res, 200 if res.get("ok") else 500)
+                return
+            self._send_json({"ok": True, "success": True, "message": f"PC bỏ qua lệnh {act}"}, 200)
+            return
 
         if path == "/api/desktop/config":
             global _TERMUX_OVERRIDE_URL

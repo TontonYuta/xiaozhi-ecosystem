@@ -86,3 +86,23 @@ def test_autoplay_toggle_and_related_next(monkeypatch):
     nxt = music_server.control_playlist({"action": "next"})
     assert nxt["ok"] is True and nxt["title"] == "Song B"
     assert len(played) == 1 and played[0]["id"] == "xyz98765432"
+
+
+def test_pc_device_detection_and_host_port(monkeypatch):
+    import music_server
+    assert music_server._split_host_port("192.168.237.163:8890") == ("192.168.237.163", 8890)
+    assert music_server._split_host_port("192.168.237.127") == ("192.168.237.127", 80)
+    assert music_server._detect_robot_type({"screen_type": "pc", "type": "pc"}) == "pc"
+    assert music_server._default_robot_name("192.168.237.163:8890", "pc") == "Máy tính (.163)"
+
+    sent = []
+    monkeypatch.setattr(music_server, "_LAST_ROBOT_IP", "192.168.237.163:8890")
+    monkeypatch.setattr(music_server, "_get_self_lan_ip", lambda peer="": "192.168.237.105")
+    monkeypatch.setattr(
+        music_server,
+        "_robot_request",
+        lambda ip, method, path, body=None, timeout=3.0: (sent.append((ip, body)), (200, '{"ok":true}'))[1],
+    )
+    code, res = music_server.proxy_robot_control({"action": "play_music", "song": "vid:abc12345678"})
+    assert code == 200 and res["ok"] is True
+    assert b"http://192.168.237.105:8888/stream/abc12345678.mp3" in sent[0][1]
