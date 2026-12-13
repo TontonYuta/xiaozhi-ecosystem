@@ -151,6 +151,9 @@ def build_sync_state(
             "battery_charging": bool(r_in.get("battery_charging", False)),
             "rssi": r_in.get("rssi"),
             "playing": bool(r_in.get("playing", False)),
+            "now_playing": str(r_in.get("now_playing") or ""),
+            "song_position_ms": int(r_in.get("song_position_ms") or 0),
+            "song_duration_ms": int(r_in.get("song_duration_ms") or 0),
             "count": int(r_in.get("count", 0)),
         },
         "voice": {

@@ -95,6 +95,7 @@ _PL_STATE: dict = {
     "queue": [],
     "index": 0,
     "current": None,
+    "up_next": None,
     "history": [],
     "monitor_only": False,
     "skip": False,
@@ -1619,7 +1620,10 @@ def play_exact_item(payload: dict) -> tuple[int, dict]:
 
     if target == "phone":
         return 200, phone_play_song(f"vid:{vid}")
-    st, body = proxy_robot_control({"action": "play_music", "song": f"vid:{vid}", "artist": ""}, keep_playlist=True)
+    ctrl_payload = {"action": "play_music", "song": f"vid:{vid}", "artist": ""}
+    if duration > 0:
+        ctrl_payload["duration_ms"] = int(duration) * 1000
+    st, body = proxy_robot_control(ctrl_payload, keep_playlist=True)
     if st == 200 and body.get("ok"):
         with _PL_LOCK:
             hist = _PL_STATE.setdefault("history", [])
@@ -1628,17 +1632,36 @@ def play_exact_item(payload: dict) -> tuple[int, dict]:
                 if len(hist) > 30:
                     del hist[:-30]
             _PL_STATE["current"] = {"id": vid, "title": title, "artist": artist, "duration": duration}
+            _PL_STATE["up_next"] = None
             if _PL_STATE.get("autoplay", True):
                 _PL_STATE["stop"] = False
                 _PL_STATE["skip"] = False
                 _PL_STATE["active"] = True
                 _PL_STATE["monitor_only"] = True
                 need_start = not _PL_WORKER_RUNNING
+                need_prefetch = True
             else:
                 need_start = False
+                need_prefetch = False
+        if need_prefetch:
+            threading.Thread(target=_prefetch_up_next_bg, args=(vid, title, artist), daemon=True).start()
         if need_start:
             threading.Thread(target=_robot_playlist_worker, daemon=True).start()
     return st, body
+
+
+def _prefetch_up_next_bg(vid: str, title: str = "", artist: str = "") -> None:
+    try:
+        picked = _fetch_youtube_related(vid, title, artist)
+        if not picked:
+            return
+        with _PL_LOCK:
+            cur = _PL_STATE.get("current") or {}
+            if cur.get("id") == vid and _PL_STATE.get("autoplay", True):
+                _PL_STATE["up_next"] = picked
+                print(f"[{_ts()}] [AUTOPLAY PREFETCH] Queued: {picked.get('title')} ({picked.get('id')})", flush=True)
+    except Exception:
+        pass
 
 
 def _fetch_youtube_related(vid: str, title: str = "", artist: str = "") -> dict | None:
@@ -1658,6 +1681,7 @@ def _fetch_youtube_related(vid: str, title: str = "", artist: str = "") -> dict 
                 "no_warnings": True,
                 "extract_flat": "in_playlist",
                 "playlistend": 12,
+                "socket_timeout": 8,
             }
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(mix_url, download=False)
@@ -1771,29 +1795,41 @@ def _robot_playlist_worker() -> None:
                 first_loop = False
 
             if not just_monitor:
+                next_dur = 0
+                next_artist = ""
                 if not vid and _PL_STATE.get("autoplay", True):
-                    cur = _PL_STATE.get("current") or {"id": _LAST_PLAYED_VID, "title": "", "artist": ""}
-                    picked = _fetch_youtube_related(cur.get("id", ""), cur.get("title", ""), cur.get("artist", ""))
+                    with _PL_LOCK:
+                        picked = _PL_STATE.pop("up_next", None)
+                        cur = _PL_STATE.get("current") or {"id": _LAST_PLAYED_VID, "title": "", "artist": ""}
+                    if not picked:
+                        picked = _fetch_youtube_related(cur.get("id", ""), cur.get("title", ""), cur.get("artist", ""))
                     if not picked:
                         with _PL_LOCK:
                             _PL_STATE["active"] = False
                         return
                     vid = picked["id"]
                     title = picked["title"]
+                    next_artist = picked.get("artist", "")
+                    next_dur = int(picked.get("duration") or 0)
                     with _PL_LOCK:
                         _PL_STATE["current"] = picked
+                        _PL_STATE["up_next"] = None
                         hist = _PL_STATE.setdefault("history", [])
                         if not hist or hist[-1] != vid:
                             hist.append(vid)
                             if len(hist) > 30:
                                 del hist[:-30]
                     print(f"[{_ts()}] [AUTOPLAY] Up Next: {title} ({vid})", flush=True)
+                    threading.Thread(target=_prefetch_up_next_bg, args=(vid, title, next_artist), daemon=True).start()
                 else:
                     print(f"[{_ts()}] [PLAYLIST] Playing ({'repeat-1' if repeat_one else 'queue'}): {title}", flush=True)
-                proxy_robot_control({"action": "play_music", "song": f"vid:{vid}", "artist": ""}, keep_playlist=True)
+                ctrl = {"action": "play_music", "song": f"vid:{vid}", "artist": ""}
+                if next_dur > 0:
+                    ctrl["duration_ms"] = next_dur * 1000
+                proxy_robot_control(ctrl, keep_playlist=True)
 
             started_playing = False
-            for _ in range(18):
+            for _ in range(35):
                 time.sleep(1.0)
                 with _PL_LOCK:
                     if _PL_STATE["stop"] or _PL_STATE["skip"]:
@@ -2269,6 +2305,7 @@ def get_brain_status() -> dict:
     dedup_items, raw_count, total_bytes = _list_cached_items()
     robot = _fetch_robot_status()
     with _PL_LOCK:
+        up_next_item = _PL_STATE.get("up_next")
         pl_info = {
             "active": _PL_STATE["active"],
             "shuffle": _PL_STATE["shuffle"],
@@ -2277,6 +2314,7 @@ def get_brain_status() -> dict:
             "repeat_mode": _PL_STATE.get("repeat_mode", "off"),
             "index": _PL_STATE["index"] + 1 if _PL_STATE["active"] else 0,
             "total": len(_PL_STATE["queue"]) if _PL_STATE["active"] else 0,
+            "up_next": {"id": up_next_item.get("id"), "title": up_next_item.get("title")} if up_next_item else None,
         }
     return {
         "music_ok": True,
@@ -3357,6 +3395,22 @@ class MusicHandler(BaseHTTPRequestHandler):
                 r_cnt = len(_ROBOTS)
             rd = r_data or {}
             r_name = str(rd.get("board_name") or rd.get("name") or r_rec.get("name") or "").strip()
+            r_playing = bool(rd.get("is_playing") or rd.get("playing", False))
+            r_pos_ms = int(rd.get("song_position_ms") or 0) if r_playing else 0
+            r_dur_ms = int(rd.get("song_duration_ms") or 0) if r_playing else 0
+            with _PL_LOCK:
+                cur_meta = _PL_STATE.get("current") or {}
+                if r_playing and r_dur_ms <= 0 and cur_meta.get("duration"):
+                    r_dur_ms = int(cur_meta["duration"]) * 1000
+                up_next_item = _PL_STATE.get("up_next")
+                pl_sync = {
+                    "active": _PL_STATE["active"],
+                    "shuffle": _PL_STATE["shuffle"],
+                    "autoplay": bool(_PL_STATE.get("autoplay", True)),
+                    "repeat_one": _PL_STATE["repeat_one"],
+                    "repeat_mode": _PL_STATE.get("repeat_mode", "off"),
+                    "up_next": {"id": up_next_item.get("id"), "title": up_next_item.get("title")} if up_next_item else None,
+                }
             r_info = {
                 "online": bool(r_data),
                 "ip": r_ip,
@@ -3366,19 +3420,16 @@ class MusicHandler(BaseHTTPRequestHandler):
                 "battery_level": rd.get("battery_level") if rd.get("battery_supported") else None,
                 "battery_charging": bool(rd.get("battery_charging", False)),
                 "rssi": rd.get("rssi"),
-                "playing": bool(rd.get("is_playing") or rd.get("playing", False)),
+                "playing": r_playing,
+                "now_playing": str(rd.get("song_title") or cur_meta.get("title") or ""),
+                "song_position_ms": r_pos_ms,
+                "song_duration_ms": r_dur_ms,
                 "count": r_cnt,
             }
             st = sync_state.build_sync_state(robot_info=r_info)
             st["robots"] = list_robots()
-            with _PL_LOCK:
-                st["playlist"] = {
-                    "active": _PL_STATE["active"],
-                    "shuffle": _PL_STATE["shuffle"],
-                    "autoplay": bool(_PL_STATE.get("autoplay", True)),
-                    "repeat_one": _PL_STATE["repeat_one"],
-                    "repeat_mode": _PL_STATE.get("repeat_mode", "off"),
-                }
+            st["playlist"] = pl_sync
+            st["server_ts"] = time.time()
             self._send_json(st, 200)
             return
 

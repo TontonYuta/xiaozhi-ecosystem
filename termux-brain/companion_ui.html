@@ -838,6 +838,18 @@ body.has-mini .toast { bottom: calc(var(--nav-h) + var(--safe-b) + 74px); }
     <!-- Search Results -->
     <div id="search-results" class="list" style="margin-top:8px"></div>
 
+    <!-- Synced Playback Progress + Up Next -->
+    <div id="music-sync-wrap" style="margin-top:10px;display:none">
+      <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--text-3);font-variant-numeric:tabular-nums;margin-bottom:4px">
+        <span id="music-pos-txt">00:00</span>
+        <span id="music-dur-txt">--:--</span>
+      </div>
+      <div style="height:4px;background:var(--elevated);border-radius:999px;overflow:hidden">
+        <div id="music-prog-fill" style="height:100%;width:0%;background:var(--accent);transition:width 400ms linear"></div>
+      </div>
+      <div id="music-upnext-txt" style="margin-top:6px;font-size:11.5px;color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:none"></div>
+    </div>
+
     <!-- Transport Controls -->
     <div class="transport-row">
       <button type="button" class="icon-btn" onclick="playlistNext()" title="Bài tiếp theo (Tự chọn ngẫu nhiên)" aria-label="Bài tiếp theo">
@@ -1553,6 +1565,15 @@ function updatePlaylistUi(pl) {
     ap.textContent = pl.autoplay ? 'Tự phát: Bật' : 'Tự phát: Tắt';
     ap.classList.toggle('primary', pl.autoplay);
   }
+  const unEl = $('music-upnext-txt');
+  if (unEl) {
+    if (pl.up_next && pl.up_next.title && activeRobotPlaying) {
+      unEl.textContent = 'Sắp phát: ' + pl.up_next.title;
+      unEl.style.display = 'block';
+    } else {
+      unEl.style.display = 'none';
+    }
+  }
   const rep = $('btn-repeat');
   if (rep && pl.repeat_mode) {
     rep.style.color = pl.repeat_mode === 'off' ? '' : 'var(--accent)';
@@ -2163,8 +2184,43 @@ function applyRobotMeta(rb) {
   }
   activeRobotPlaying = !!rb.playing;
   if (rb.now_playing) activeNowPlayingTitle = rb.now_playing;
+  syncMobileMusicTimer(!!rb.playing, Number(rb.song_position_ms || 0), Number(rb.song_duration_ms || 0));
   updateMiniBar();
 }
+
+let _mobPosMs = 0, _mobDurMs = 0, _mobPlaying = false, _mobLastTick = 0;
+function fmtMmSs(ms) {
+  const s = Math.max(0, Math.floor((ms || 0) / 1000));
+  return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+}
+function syncMobileMusicTimer(playing, posMs, durMs) {
+  _mobPlaying = playing;
+  _mobPosMs = posMs || 0;
+  _mobDurMs = durMs || 0;
+  _mobLastTick = Date.now();
+  renderMobileMusicProgress();
+}
+function renderMobileMusicProgress() {
+  const wrap = $('music-sync-wrap');
+  if (!wrap) return;
+  if (!_mobPlaying) { wrap.style.display = 'none'; return; }
+  wrap.style.display = 'block';
+  if ($('music-pos-txt')) $('music-pos-txt').textContent = fmtMmSs(_mobPosMs);
+  if ($('music-dur-txt')) $('music-dur-txt').textContent = _mobDurMs > 0 ? fmtMmSs(_mobDurMs) : '--:--';
+  if ($('music-prog-fill')) {
+    const pct = _mobDurMs > 0 ? Math.min(100, (_mobPosMs * 100) / _mobDurMs) : 0;
+    $('music-prog-fill').style.width = pct.toFixed(1) + '%';
+  }
+}
+setInterval(() => {
+  if (!_mobPlaying) return;
+  const now = Date.now();
+  const dt = now - _mobLastTick;
+  _mobLastTick = now;
+  _mobPosMs += dt;
+  if (_mobDurMs > 0 && _mobPosMs > _mobDurMs) _mobPosMs = _mobDurMs;
+  renderMobileMusicProgress();
+}, 1000);
 
 function applySyncState(st) {
   if (!st || !st.ok) return;

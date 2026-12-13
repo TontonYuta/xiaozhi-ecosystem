@@ -1764,6 +1764,12 @@
             <div class="np-text">
               <div class="np-title" id="media-np-title">--</div>
               <div class="np-artist" id="media-np-artist">Đang phát trên Robot</div>
+              <div id="media-np-progress" style="display:flex;align-items:center;gap:8px;margin-top:4px;font-size:11px;color:var(--text-3);font-variant-numeric:tabular-nums">
+                <span id="media-np-pos">00:00</span>
+                <div style="flex:1;max-width:180px;height:3px;background:var(--elevated);border-radius:999px;overflow:hidden"><div id="media-np-fill" style="height:100%;width:0%;background:var(--accent);transition:width 400ms linear"></div></div>
+                <span id="media-np-dur">--:--</span>
+                <span id="media-np-upnext" style="color:var(--text-2);margin-left:6px;display:none"></span>
+              </div>
             </div>
           </div>
           <div style="display:flex; gap:6px; align-items:center;">
@@ -2797,6 +2803,15 @@
             apBtn.classList.toggle('btn-primary', br.playlist.autoplay);
           }
         }
+        const unEl = $('media-np-upnext');
+        if (unEl) {
+          if (br.playlist && br.playlist.up_next && br.playlist.up_next.title && fullRobot && fullRobot.is_playing) {
+            unEl.textContent = '• Sắp phát: ' + br.playlist.up_next.title;
+            unEl.style.display = 'inline';
+          } else {
+            unEl.style.display = 'none';
+          }
+        }
         if (Array.isArray(br.playlist)) {
           state.playlist = br.playlist;
         }
@@ -2830,6 +2845,11 @@
       }
 
       if (st && st.ram) renderRam(st.ram);
+      syncDesktopMusicTimer(
+        !!(state.activeRobot && (state.activeRobot.is_playing || state.activeRobot.playing)),
+        Number((state.activeRobot && state.activeRobot.song_position_ms) || 0),
+        Number((state.activeRobot && state.activeRobot.song_duration_ms) || 0)
+      );
       renderRobots();
       renderHero();
       renderCachedLibrary();
@@ -3520,6 +3540,32 @@
     if (btn) btn.classList.add('spinning');
     setTimeout(() => window.location.reload(), 160);
   };
+
+  let _dkPosMs = 0, _dkDurMs = 0, _dkPlaying = false, _dkLastTick = 0;
+  function dkFmt(ms) {
+    const s = Math.max(0, Math.floor((ms || 0) / 1000));
+    return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+  }
+  function syncDesktopMusicTimer(playing, posMs, durMs) {
+    _dkPlaying = playing; _dkPosMs = posMs || 0; _dkDurMs = durMs || 0; _dkLastTick = Date.now();
+    renderDesktopMusicProgress();
+  }
+  function renderDesktopMusicProgress() {
+    if (!$('media-np-pos')) return;
+    $('media-np-pos').textContent = dkFmt(_dkPosMs);
+    $('media-np-dur').textContent = _dkDurMs > 0 ? dkFmt(_dkDurMs) : '--:--';
+    if ($('media-np-fill')) {
+      const pct = _dkDurMs > 0 ? Math.min(100, (_dkPosMs * 100) / _dkDurMs) : 0;
+      $('media-np-fill').style.width = pct.toFixed(1) + '%';
+    }
+  }
+  setInterval(() => {
+    if (!_dkPlaying) return;
+    const now = Date.now(); const dt = now - _dkLastTick; _dkLastTick = now;
+    _dkPosMs += dt;
+    if (_dkDurMs > 0 && _dkPosMs > _dkDurMs) _dkPosMs = _dkDurMs;
+    renderDesktopMusicProgress();
+  }, 1000);
 
   init();
 })();
