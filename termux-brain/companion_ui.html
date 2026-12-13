@@ -840,7 +840,7 @@ body.has-mini .toast { bottom: calc(var(--nav-h) + var(--safe-b) + 74px); }
 
     <!-- Transport Controls -->
     <div class="transport-row">
-      <button type="button" class="icon-btn" onclick="playlistNext()" title="Bài tiếp theo" aria-label="Bài tiếp theo">
+      <button type="button" class="icon-btn" onclick="playlistNext()" title="Bài tiếp theo (Tự chọn ngẫu nhiên)" aria-label="Bài tiếp theo">
         <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
       </button>
       <button type="button" class="icon-btn primary" onclick="stopAllMedia()" title="Dừng phát" aria-label="Dừng phát">
@@ -849,6 +849,7 @@ body.has-mini .toast { bottom: calc(var(--nav-h) + var(--safe-b) + 74px); }
       <button type="button" class="icon-btn" id="btn-repeat" onclick="cycleRepeat()" title="Chế độ lặp" aria-label="Chế độ lặp">
         <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
       </button>
+      <button type="button" class="btn sm primary" id="btn-autoplay" onclick="toggleAutoplay()" title="Tự động phát tiếp bài liên quan như YouTube">Tự phát: Bật</button>
     </div>
   </div>
 
@@ -1530,12 +1531,34 @@ async function stopAllMedia() {
 
 async function playlistNext() {
   const d = await postJson('/api/playlist', { action: 'next' });
-  toast(d.message || 'Đã chuyển bài tiếp theo');
+  toast(d.message || d.error || 'Đã chuyển bài tiếp theo');
 }
 
 async function cycleRepeat() {
   const d = await postJson('/api/playlist', { action: 'cycle_repeat' });
+  updatePlaylistUi({ repeat_mode: d.repeat_mode });
   toast(d.message || 'Đã đổi chế độ lặp');
+}
+
+async function toggleAutoplay() {
+  const d = await postJson('/api/playlist', { action: 'toggle_autoplay' });
+  updatePlaylistUi({ autoplay: d.autoplay });
+  toast(d.message || 'Đã đổi chế độ tự phát');
+}
+
+function updatePlaylistUi(pl) {
+  if (!pl) return;
+  const ap = $('btn-autoplay');
+  if (ap && typeof pl.autoplay === 'boolean') {
+    ap.textContent = pl.autoplay ? 'Tự phát: Bật' : 'Tự phát: Tắt';
+    ap.classList.toggle('primary', pl.autoplay);
+  }
+  const rep = $('btn-repeat');
+  if (rep && pl.repeat_mode) {
+    rep.style.color = pl.repeat_mode === 'off' ? '' : 'var(--accent)';
+    rep.style.borderColor = pl.repeat_mode === 'off' ? '' : 'var(--accent)';
+    rep.title = pl.repeat_mode === 'one' ? 'Lặp 1 bài' : (pl.repeat_mode === 'all' ? 'Lặp toàn bộ' : 'Chế độ lặp: Tắt');
+  }
 }
 
 function renderLibrary() {
@@ -2150,6 +2173,7 @@ function applySyncState(st) {
     renderQuickRobotBar(knownRobots);
   }
   if (st.ram) renderRamInfo(st.ram);
+  if (st.playlist) updatePlaylistUi(st.playlist);
   if (st.robot) {
     const activeRec = knownRobots.find(r => r.active) || {};
     applyRobotMeta(Object.assign({}, activeRec, st.robot, {

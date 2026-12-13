@@ -1766,7 +1766,11 @@
               <div class="np-artist" id="media-np-artist">Đang phát trên Robot</div>
             </div>
           </div>
-          <button type="button" class="btn btn-xs" id="btn-media-np-stop">Dừng phát</button>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <button type="button" class="btn btn-xs btn-primary" id="btn-media-np-autoplay" title="Tự động phát tiếp bài liên quan như YouTube">Tự phát: Bật</button>
+            <button type="button" class="btn btn-xs" id="btn-media-np-next" title="Chuyển sang bài tiếp theo">Bài tiếp</button>
+            <button type="button" class="btn btn-xs" id="btn-media-np-stop">Dừng phát</button>
+          </div>
         </div>
 
         <!-- Unified YouTube Search (Music & Video) -->
@@ -2786,6 +2790,13 @@
         if (Array.isArray(br.cached_items)) {
           state.cachedItems = br.cached_items;
         }
+        if (br.playlist && typeof br.playlist.autoplay === 'boolean') {
+          const apBtn = $('btn-media-np-autoplay');
+          if (apBtn) {
+            apBtn.textContent = br.playlist.autoplay ? 'Tự phát: Bật' : 'Tự phát: Tắt';
+            apBtn.classList.toggle('btn-primary', br.playlist.autoplay);
+          }
+        }
         if (Array.isArray(br.playlist)) {
           state.playlist = br.playlist;
         }
@@ -3241,6 +3252,30 @@
 
     document.querySelectorAll('[data-cmd]').forEach((btn) => {
       btn.addEventListener('click', () => runVoiceCommand(btn.dataset.cmd));
+    });
+
+    $('btn-media-np-autoplay').addEventListener('click', async () => {
+      try {
+        const d = await apiPost('/api/proxy/playlist', { action: 'toggle_autoplay' });
+        const apBtn = $('btn-media-np-autoplay');
+        if (apBtn && typeof d.autoplay === 'boolean') {
+          apBtn.textContent = d.autoplay ? 'Tự phát: Bật' : 'Tự phát: Tắt';
+          apBtn.classList.toggle('btn-primary', d.autoplay);
+        }
+        toast(d.message || 'Đã cập nhật tự phát', 'ok');
+      } catch (e) {
+        toast('Lỗi tự phát: ' + e.message, 'err');
+      }
+    });
+
+    $('btn-media-np-next').addEventListener('click', async () => {
+      try {
+        const d = await apiPost('/api/proxy/playlist', { action: 'next' });
+        toast(d.message || d.error || 'Đang chuyển bài tiếp theo...', d.ok ? 'ok' : 'err');
+        setTimeout(() => refreshAll(), 1000);
+      } catch (e) {
+        toast('Lỗi chuyển bài: ' + e.message, 'err');
+      }
     });
 
     /* Media View */
